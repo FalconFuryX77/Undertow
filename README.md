@@ -89,6 +89,8 @@ flutter run
 | Previews | `bash tool/device_test.sh integration_test/preview_device_test.dart <device>` | Photo, video and recording previews, with no readable plaintext on disk |
 | Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs, the trimmer really trims |
 
+The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.
+
 `flutter test` uninstalls the app when a device run ends, which erases its data. The `tool/` scripts therefore refuse to run if the app on the phone holds a vault (`tool/phone_guard.sh`).
 
 ## Tech Stack 🛠️

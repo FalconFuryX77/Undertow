@@ -40,6 +40,7 @@ class _BackupScreenState extends State<BackupScreen> {
   void dispose() {
     _server.dispose();
     _invite.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -442,6 +443,22 @@ class _BackupScreenState extends State<BackupScreen> {
 
   String? _note;
 
+  // Results, notes and errors are shown at the top of the list, but the
+  // controls that produce them (restore, free up space, phones) are further
+  // down. When one changes, the list goes back up so it is actually seen.
+  final _scroll = ScrollController();
+  int _feedbackShown = Object.hash(null, null, null);
+
+  void _revealFeedback() {
+    final now = Object.hash(_note, _error, _lastRun);
+    if (now == _feedbackShown) return;
+    _feedbackShown = now;
+    if (_note == null && _error == null && _lastRun == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
+    });
+  }
+
   Widget _torSwitch(bool value, ValueChanged<bool> onChanged) => UiSwitchRow(
         switchKey: const Key('backup-tor'),
         icon: Icons.vpn_lock_outlined,
@@ -538,6 +555,7 @@ class _BackupScreenState extends State<BackupScreen> {
   Widget build(BuildContext context) {
     final session = context.watch<VaultService>().session;
     final status = session == null ? const SyncStatus() : _sync.status(session);
+    _revealFeedback();
 
     // No leaving while the account is being created.
     return PopScope(
@@ -553,6 +571,7 @@ class _BackupScreenState extends State<BackupScreen> {
         ),
         body: SafeArea(
           child: ListView(
+            controller: _scroll,
             padding: const EdgeInsets.only(top: 8, bottom: 24),
             children: [
               if (!status.isConnected) ..._buildConnectForm() else ..._buildConnected(status),
