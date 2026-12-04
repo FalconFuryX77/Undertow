@@ -447,8 +447,14 @@ class UiHoldButton extends StatefulWidget {
 }
 
 class _UiHoldButtonState extends State<UiHoldButton> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: widget.duration)
-    ..addStatusListener((s) {
+  // The hold is a safety delay, not decoration: it must last its full time
+  // even when the phone has animations switched off (which would otherwise
+  // shorten it to a twentieth, and a tap would confirm).
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: widget.duration,
+    animationBehavior: AnimationBehavior.preserve,
+  )..addStatusListener((s) {
       if (s == AnimationStatus.completed && !_done) _fire();
     });
   bool _done = false;

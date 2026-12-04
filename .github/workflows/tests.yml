@@ -42,6 +42,9 @@ jobs:
           cache-dependency-path: server/requirements.txt
       - run: pip install -r server/requirements.txt
       - run: flutter pub get
+      # The analyzer also reads the sync engine package, which resolves on its own.
+      - run: dart pub get
+        working-directory: packages/sync_core
       - name: Analyze
         run: flutter analyze --no-fatal-infos
       - name: Test
