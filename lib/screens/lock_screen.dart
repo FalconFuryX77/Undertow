@@ -6,7 +6,9 @@ import 'package:provider/provider.dart';
 import '../models/vault_state.dart';
 import '../providers/unlock_provider.dart';
 import '../services/security_channel_service.dart';
+import '../theme/pin_pad.dart';
 import '../theme/ui.dart';
+import '../vault/crypto_primitives.dart';
 
 /// The hidden lock screen: type the PIN, press Unlock.
 ///
@@ -22,8 +24,9 @@ class LockScreen extends StatefulWidget {
 }
 
 class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateMixin {
-  final TextEditingController _pinController = TextEditingController();
-  final FocusNode _pinFocus = FocusNode();
+  // Typed on the app's own keypad, as bytes: no system keyboard comes up
+  // on this screen, and the PIN is never a String.
+  final PinBuffer _pin = PinBuffer();
   late final AnimationController _shake =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
   bool _wasFailed = false;
@@ -36,21 +39,20 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
 
   @override
   void dispose() {
-    _pinController.dispose();
-    _pinFocus.dispose();
+    _pin.dispose();
     _shake.dispose();
     SecurityChannelService.setSecureFlag(false);
     super.dispose();
   }
 
   Future<void> _submit() async {
-    // No trimming: setup stores exactly what was typed, so a passphrase with
-    // a leading or trailing space must be accepted exactly as typed.
-    final pin = _pinController.text;
-    if (pin.isEmpty) return;
-    _pinController.clear();
-    final ok = await context.read<UnlockProvider>().verifyPin(pin);
-    if (!ok && mounted) _pinFocus.requestFocus();
+    if (_pin.isEmpty) return;
+    final pin = _pin.take();
+    try {
+      await context.read<UnlockProvider>().verifyPin(pin);
+    } finally {
+      CryptoPrimitives.wipe(pin);
+    }
   }
 
   String _formatSeconds(int s) {
@@ -121,33 +123,16 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                   final dx = math.sin(t * math.pi * 6) * 9 * (1 - t);
                   return Transform.translate(offset: Offset(dx, 0), child: child);
                 },
-                child: TextField(
-                  enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
-                  controller: _pinController,
-                  focusNode: _pinFocus,
-                  autofocus: true,
-                  enabled: !isLockout && !isChecking,
-                  keyboardType: TextInputType.visiblePassword,
-                  obscureText: true,
-                  obscuringCharacter: '•',
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  maxLength: 64,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _submit(),
-                  style: Ui.body(size: 22).copyWith(letterSpacing: 4),
-                  decoration: InputDecoration(
-                    counterText: '',
-                    hintText: 'PIN or passphrase',
-                    hintStyle: Ui.body(color: Ui.ink3).copyWith(letterSpacing: 0),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(Ui.control),
-                      borderSide: BorderSide(color: isFailed ? Ui.alert : Colors.transparent, width: 1.2),
-                    ),
-                  ),
+                child: PinField(
+                  key: const Key('lock-pin'),
+                  buffer: _pin,
+                  hint: 'PIN or passphrase',
+                  active: !isLockout && !isChecking,
+                  error: isFailed,
                 ),
               ),
+              const SizedBox(height: 18),
+              PinPad(buffer: _pin, enabled: !isLockout && !isChecking),
               const SizedBox(height: 14),
               UiPrimaryButton(
                 label: 'Unlock',

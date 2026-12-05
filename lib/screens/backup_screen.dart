@@ -10,8 +10,10 @@ import '../sync/auto_backup.dart';
 import '../sync/outbox.dart';
 import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
+import '../vault/crypto_primitives.dart';
 import '../vault/vault_container.dart';
 import 'backup_history_screen.dart';
+import 'pin_dialogs.dart';
 import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 
@@ -42,6 +44,8 @@ class _BackupScreenState extends State<BackupScreen> {
     _server.dispose();
     _invite.dispose();
     _scroll.dispose();
+    CryptoPrimitives.wipe(_confirmedSecret);
+    _confirmedSecret = null;
     super.dispose();
   }
 
@@ -73,7 +77,10 @@ class _BackupScreenState extends State<BackupScreen> {
     var secret = _confirmedSecret;
     if (secret == null) {
       final fresh = VaultSync.newRecoverySecret();
-      if (!await _confirmRecoverySecret(VaultSync.formatRecoverySecret(fresh)) || !mounted) return;
+      if (!await _confirmRecoverySecret(VaultSync.formatRecoverySecret(fresh)) || !mounted) {
+        CryptoPrimitives.wipe(fresh); // backed out: never used
+        return;
+      }
       secret = fresh;
       _confirmedSecret = fresh;
     }
@@ -83,6 +90,8 @@ class _BackupScreenState extends State<BackupScreen> {
       await vault.whileBusy(
             () => _sync.connect(session, server: _server.text, invite: _invite.text, recoverySecret: secret!, tor: _tor),
           );
+      // The account exists: the code is on paper, not needed in memory.
+      CryptoPrimitives.wipe(secret);
       _confirmedSecret = null;
       if (mounted) setState(() => _busy = false);
     } catch (e) {
@@ -847,61 +856,24 @@ class _BackupScreenState extends State<BackupScreen> {
   /// The stop code: typed on the lock screen, it looks like a wrong PIN
   /// and wipes the queue and its login.
   Future<void> _setStopCode(VaultSession s) async {
-    final a = TextEditingController(), b = TextEditingController();
     final had = VaultSync.hasStopCode(s);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Stop code'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its '
-              'login are wiped. Your vault and your backup stay as they are. "Clear cache" in Video Trimmer\'s menu '
-              'does the same. Uploading while locked starts again the next time this vault backs up with a connection.',
-              style: AppFonts.ui(fontSize: 13, color: Ui.ink2),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('stop-code-1'),
-              controller: a,
-              obscureText: true,
-              enableSuggestions: false,
-              autocorrect: false,
-              style: AppFonts.ui(color: Ui.ink),
-              decoration: const InputDecoration(labelText: 'New stop code'),
-            ),
-            TextField(
-              key: const Key('stop-code-2'),
-              controller: b,
-              obscureText: true,
-              enableSuggestions: false,
-              autocorrect: false,
-              style: AppFonts.ui(color: Ui.ink),
-              decoration: const InputDecoration(labelText: 'Confirm'),
-            ),
-          ],
-        ),
-        actions: [
-          if (had) TextButton(onPressed: () => Navigator.pop(ctx, ''), child: const Text('Remove')),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          TextButton(
-            key: const Key('stop-code-save'),
-            onPressed: () {
-              if (a.text.length < 6 || a.text != b.text) return;
-              Navigator.pop(ctx, a.text);
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
+    // Typed on the lock screen's keypad, so set on the same keypad.
+    final result = await askNewPin(
+      context,
+      title: 'Stop code',
+      hint: 'If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its '
+          'login are wiped. Your vault and your backup stay as they are. "Clear cache" in Video Trimmer\'s menu '
+          'does the same. Uploading while locked starts again the next time this vault backs up with a connection.',
+      minLength: 6,
+      allowRemove: had,
     );
-    a.dispose();
-    b.dispose();
-    if (result == null || !mounted) return;
+    if (result == null) return;
+    if (!mounted) {
+      CryptoPrimitives.wipe(result);
+      return;
+    }
     try {
-      final inForce = await _sync.setStopCode(s, result.isEmpty ? null : result);
+      final inForce = await _sync.setStopCode(s, result.isEmpty ? null : result).whenComplete(() => CryptoPrimitives.wipe(result));
       if (mounted) {
         setState(() => _note = result.isEmpty
             ? 'Stop code removed.'

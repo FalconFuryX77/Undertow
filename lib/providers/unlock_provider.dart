@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
 import '../models/vault_state.dart';
@@ -7,6 +8,9 @@ import '../services/auth_service.dart';
 import '../services/security_channel_service.dart';
 import '../services/shake_detector.dart';
 import '../services/vault_service.dart';
+import '../vault/crypto_primitives.dart';
+import '../vault/pin_policy.dart';
+import '../vault/vault_container.dart';
 
 /// Drives unlocking and locking: PIN entry, lockout after failed attempts,
 /// auto-lock, and the hard-shake lock.
@@ -154,8 +158,21 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── PIN ─────────────────────────────────────────────────
 
-  Future<bool> verifyPin(String pin) async {
+  /// The vault now open was opened with a PIN shorter than
+  /// [PinPolicy.minLength]: the vault suggests a longer one (one line it
+  /// can dismiss). In memory only; cleared by the next lock.
+  bool shortPinSuggested = false;
+
+  void dismissShortPinSuggestion() {
+    shortPinSuggested = false;
+    notifyListeners();
+  }
+
+  /// Checks [pin] (bytes from the app's keypad), and wipes it as soon as the
+  /// vault has been tried with it.
+  Future<bool> verifyPin(Uint8List pin) async {
     if (state == UnlockState.lockout || state == UnlockState.authenticating) {
+      CryptoPrimitives.wipe(pin);
       return false;
     }
     // Busy before the first await, so a burst of submissions can't get
@@ -172,12 +189,19 @@ class UnlockProvider extends ChangeNotifier {
       // than leaving the screen stuck "authenticating".
     }
     if (lockoutEnd != null) {
+      CryptoPrimitives.wipe(pin);
       _startLockoutCountdown(max(1, lockoutEnd.difference(DateTime.now()).inSeconds));
       return false;
     }
 
+    final short = pin.length < PinPolicy.minLength;
     try {
-      final session = await _vault.unlockWithPin(pin);
+      final VaultSession? session;
+      try {
+        session = await _vault.unlockWithPin(pin);
+      } finally {
+        CryptoPrimitives.wipe(pin);
+      }
       if (session != null) {
         if (_backgrounded && _shouldLockInBackground) {
           // The app was sent to the background while the PIN was being
@@ -188,6 +212,7 @@ class UnlockProvider extends ChangeNotifier {
           unawaited(_endAfterLock(Future.value()));
           return false;
         }
+        shortPinSuggested = short;
         await _onSuccessfulUnlock();
         return true;
       }
@@ -284,6 +309,7 @@ class UnlockProvider extends ChangeNotifier {
   void removeBeforeLock(VoidCallback cb) => _beforeLock.remove(cb);
 
   void _resetLockState() {
+    shortPinSuggested = false;
     _inactivityTimer?.cancel();
     _suppressedPauseTimer?.cancel();
     _stopShakeWatch();

@@ -7,8 +7,11 @@ import 'dart:typed_data';
 import '../models/vault_item.dart';
 import 'bulk_crypto.dart';
 import 'crypto_primitives.dart';
+import 'pin_policy.dart';
 import 'platform_keys.dart';
 import 'vault_index.dart';
+
+export 'pin_policy.dart' show PinTooShortException;
 
 /// On-disk layout of the vault container.
 ///
@@ -50,6 +53,19 @@ class ContainerLayout {
   /// key. Random bytes unless a duress PIN is set.
   static const int duressSlotOffset = 64;
   static const int duressSlotLen = pinSlotLen;
+
+  /// Where a PIN slot is written first, before it replaces the one at
+  /// [pinSlotOffset], so a crash during either write leaves one whole slot.
+  /// Random bytes otherwise (it is overwritten once the real slot is in).
+  static const int pendingPinSlotOffset = 128;
+
+  /// The hardware-cost slot, in header chunk 0 after the records:
+  /// `seal(K_hw, [1, rounds u32 BE, 0…], aad="sv/hw-slot")` with K_hw from one
+  /// hardware HMAC (see VaultSession). Random in a container last written
+  /// before v3.4. Says nothing about how many vaults there are.
+  static const int hwSlotOffset = 0x8040;
+  static const int hwSlotPlain = 64;
+  static const int hwSlotLen = hwSlotPlain + sealOverhead; // 92
 
   static const int superPlainLen = 2048;
   static const int superSlotLen = superPlainLen + sealOverhead; // 2076
@@ -93,42 +109,103 @@ class VaultCrypto {
   /// Batched chunk sealing/opening and random fill (native on Android).
   final BulkCrypto bulk;
 
-  /// Unicode NFC normalisation of PINs and passphrases (identity if null).
-  final Future<String> Function(String)? normalize;
+  /// The shortest PIN the container accepts for a new PIN (the vault's, a
+  /// decoy's, the duress PIN, PINs set when moving a vault in). The app
+  /// uses [PinPolicy.minLength]; tests that use shorter PINs lower it
+  /// explicitly.
+  final int minPinLength;
+
+  /// Tests only: write PIN slots the way v3.3 and v3.4 did (one hardware
+  /// HMAC, no hardware-cost slot), and read them only that way, to build
+  /// containers like the ones those versions left on phones.
+  final bool legacyWrites;
 
   VaultCrypto({
     required this.binding,
     BulkCrypto? bulk,
     this.pinParams = KdfParams.pin,
     this.growChunks = ContainerLayout.defaultGrowChunks,
-    this.normalize,
+    this.minPinLength = PinPolicy.minLength,
+    this.legacyWrites = false,
   }) : bulk = bulk ?? defaultBulkCrypto();
 
-  Future<String> normalizePin(String pin) async => normalize == null ? pin : await normalize!(pin);
+  /// The keys a PIN can open slots with. [pin] is read, not kept or wiped
+  /// (the caller wipes it). [rounds] is the container's hardware cost, or
+  /// null if it has none yet (a container last written before v3.4).
+  ///
+  /// The PIN goes into Argon2id as `"p:" ‖ PIN` (UTF-8), as it always has,
+  /// so existing PINs give the same keys. Before v3.4 the app normalised
+  /// the PIN text (Unicode NFC) first; PINs now come from the app's own
+  /// keypad, which types only ASCII, which NFC never changes.
+  Future<PinKeys> derive(Uint8List pin, Uint8List salt, int? rounds) async {
+    final secret = Uint8List(2 + pin.length)
+      ..[0] = 0x70 // 'p'
+      ..[1] = 0x3a // ':'
+      ..setRange(2, 2 + pin.length, pin);
+    // argon2id wipes [secret].
+    final stretched = await CryptoPrimitives.argon2id(secret, salt, pinParams);
+    final keys = PinKeys._(this, stretched, Uint8List.fromList(salt));
+    try {
+      final bound = await binding.bind(stretched);
+      keys.legacy = await CryptoPrimitives.hkdf(bound, salt: salt, info: 'sv/pin-kek');
+      CryptoPrimitives.wipe(bound);
+      if (rounds != null && !legacyWrites) await keys._withRounds(rounds);
+      return keys;
+    } catch (_) {
+      keys.wipe();
+      rethrow;
+    }
+  }
 
-  /// The key-encryption key for [pin], NFC-normalised first, so the same
-  /// passphrase typed on different keyboards gives the same key.
-  Future<Uint8List> pinKek(String pin, Uint8List salt) async =>
-      _kek(utf8.encode('p:${await normalizePin(pin)}'), salt, pinParams, 'sv/pin-kek');
-
-  /// The key for [pin] exactly as typed: how PINs were used before v2.2.
-  Future<Uint8List> legacyPinKek(String pin, Uint8List salt) =>
-      _kek(utf8.encode('p:$pin'), salt, pinParams, 'sv/pin-kek');
-
-  Future<Uint8List> _kek(
-    List<int> secret,
-    Uint8List salt,
-    KdfParams params,
-    String info,
-  ) async {
-    final stretched = await CryptoPrimitives.argon2id(secret, salt, params);
-    final bound = await binding.bind(stretched);
-    final kek = await CryptoPrimitives.hkdf(bound, salt: salt, info: info);
-    CryptoPrimitives.wipe(stretched);
-    CryptoPrimitives.wipe(bound);
-    return kek;
+  void checkNewPin(Uint8List pin) {
+    if (pin.length < minPinLength) throw PinTooShortException(minPinLength);
   }
 }
+
+/// What one PIN derives: the slot keys it can open, and (until [wipe]) the
+/// Argon2id output, so the current key can still be made once the
+/// container has a hardware cost.
+class PinKeys {
+  final VaultCrypto _crypto;
+  final Uint8List _stretched;
+  final Uint8List _salt;
+
+  /// `HKDF(HMAC_db0(Argon2id(PIN)))`: PIN slots written before v3.4.
+  late final Uint8List legacy;
+
+  /// `HKDF(chain_db1(Argon2id(PIN), rounds))`: PIN slots written since.
+  Uint8List? current;
+
+  PinKeys._(this._crypto, this._stretched, this._salt);
+
+  Future<Uint8List> _withRounds(int rounds) async {
+    final c = current;
+    if (c != null) return c;
+    final chained = await _crypto.binding.chain(_stretched, rounds);
+    try {
+      return current = await CryptoPrimitives.hkdf(chained, salt: _salt, info: 'sv/pin-kek/2');
+    } finally {
+      CryptoPrimitives.wipe(chained);
+    }
+  }
+
+  /// Every key to try, the current one first.
+  List<Uint8List> get all => [?current, legacy];
+
+  void wipe() {
+    CryptoPrimitives.wipe(_stretched);
+    CryptoPrimitives.wipe(_salt);
+    try {
+      CryptoPrimitives.wipe(legacy);
+    } catch (_) {} // never set: derive failed
+    CryptoPrimitives.wipe(current);
+  }
+}
+
+/// A PIN slot that opened: which record, the vault key, and whether it
+/// needs writing again (it was under the pre-v3.4 key, or found only in
+/// the record's pending position after an interrupted write).
+typedef _PinHit = ({int record, Uint8List vk, bool rewrite});
 
 /// Every record but [record], in random order.
 List<int> _otherRecords(int record) => [
@@ -153,6 +230,52 @@ List<int> _aadFile(String id, int seq, bool last) {
     ..setUint32(0, seq)
     ..setUint8(4, last ? 1 : 0);
   return [5, ...utf8.encode(id), 0, ...b.buffer.asUint8List()];
+}
+
+/// Where [VaultSession.exportTo] writes a decrypted copy: a file, or a
+/// document the user picked (Android's storage access framework).
+abstract class ExportSink {
+  Future<void> open();
+  Future<void> write(Uint8List bytes);
+
+  /// The copy is complete.
+  Future<void> close();
+
+  /// The copy failed or was stopped: remove whatever was written.
+  Future<void> discard();
+}
+
+class FileExportSink implements ExportSink {
+  final File file;
+  RandomAccessFile? _out;
+  FileExportSink(this.file);
+
+  @override
+  Future<void> open() async => _out = await file.open(mode: FileMode.write);
+
+  // Synchronous writes for the same reason as the container IO: one cheap
+  // call per chunk instead of an event-loop round trip per chunk.
+  @override
+  Future<void> write(Uint8List bytes) async => _out!.writeFromSync(bytes);
+
+  @override
+  Future<void> close() async {
+    final o = _out;
+    _out = null;
+    if (o == null) return;
+    await o.flush();
+    await o.close();
+  }
+
+  @override
+  Future<void> discard() async {
+    final o = _out;
+    _out = null;
+    try {
+      await o?.close();
+    } catch (_) {}
+    if (await file.exists()) await file.delete();
+  }
 }
 
 /// Entry point: create a container, or unlock one with a PIN.
@@ -216,34 +339,46 @@ class VaultContainer {
     File destination,
     VaultCrypto crypto,
     Uint8List code,
-    List<String> pins,
+    List<Uint8List> pins,
   ) async {
     final session = await VaultContainer(copy, crypto)._openSession();
     try {
       final vaults = await _readTransfer(session._raf, code);
       if (pins.length != vaults.length) throw ArgumentError('one PIN per vault');
-      if (pins.toSet().length != pins.length) throw CredentialInUseException();
+      for (final pin in pins) {
+        crypto.checkNewPin(pin);
+      }
+      for (var i = 0; i < pins.length; i++) {
+        for (var j = i + 1; j < pins.length; j++) {
+          if (samePin(pins[i], pins[j])) throw CredentialInUseException();
+        }
+      }
       for (var i = 0; i < vaults.length; i++) {
         final (record, vk) = vaults[i];
         // The keys must really open their vaults before anything is written.
         await session._loadVault(record, vk, depth: 0);
       }
+      // The first vault listed is the one that was moved (the rest are its
+      // decoys): it opens at the end.
+      final (rootRecord, rootKey) = (vaults.first.$1, Uint8List.fromList(vaults.first.$2));
+      // The copy's hardware-cost slot was written on the old phone and can't
+      // be read here: this phone measures its own before any PIN is set.
       for (var i = 0; i < vaults.length; i++) {
         final (record, vk) = vaults[i];
-        final kek = await crypto.pinKek(pins[i], session._salt);
-        await session._writePinSlot(record, kek, vk);
-        CryptoPrimitives.wipe(kek);
-        CryptoPrimitives.wipe(vk);
+        final keys = await session._derive(pins[i]);
+        try {
+          await session._writePinSlot(record, await session._writeKey(keys), vk);
+        } finally {
+          keys.wipe();
+          CryptoPrimitives.wipe(vk);
+        }
       }
       await session._fillRandom(ContainerLayout.transferSlotOffset, ContainerLayout.transferSlotLen);
       await session._raf.flush();
       // A duress PIN was bound to the old phone like the PINs: it can't work
       // here, so it goes (and can be set again).
-      final kek = await crypto.pinKek(pins.first, session._salt);
-      final hit = await session._findPinRecord(kek);
-      CryptoPrimitives.wipe(kek);
-      if (hit != null) {
-        await session._loadRoot(hit.$1, hit.$2);
+      {
+        await session._loadRoot(rootRecord, rootKey);
         await session._locked(() async {
           for (final v in session._live.selfAndDescendants.toList()) {
             if (v.index.extras[VaultSession.duressKey] != true) continue;
@@ -268,13 +403,14 @@ class VaultContainer {
   static Future<VaultSession> create(
     File file,
     VaultCrypto crypto, {
-    required String pin,
+    required Uint8List pin,
     int initialChunks = ContainerLayout.defaultInitialChunks,
     void Function(double progress)? onProgress,
   }) async {
     if (initialChunks < 2) {
       throw ArgumentError('container needs at least 2 chunks');
     }
+    crypto.checkNewPin(pin);
     await file.parent.create(recursive: true);
     // Built under a temporary name and moved into place only when complete:
     // the app treats an existing container as "set up", and one cut off
@@ -298,9 +434,14 @@ class VaultContainer {
     final vk = CryptoPrimitives.randomBytes(CryptoPrimitives.keyLen);
     final building = await VaultContainer(tmp, crypto)._openSession();
     try {
-      final kek = await crypto.pinKek(pin, building._salt);
-      await building._writePinSlot(record, kek, vk);
-      CryptoPrimitives.wipe(kek);
+      // Measures this phone's hardware and writes the hardware-cost slot
+      // first, then the PIN slot under the key that depends on it.
+      final keys = await building._derive(pin);
+      try {
+        await building._writePinSlot(record, await building._writeKey(keys), vk);
+      } finally {
+        keys.wipe();
+      }
       // Set up alone: every other record is its own to give to decoys.
       final root = await _OpenVault.fresh(
         record,
@@ -337,42 +478,58 @@ class VaultContainer {
   /// [onNoMatch] then gets the PIN's stop tag ([VaultSession.stopTag]), so
   /// the caller can check it against the locked-upload stop code without
   /// another key derivation.
-  Future<VaultSession?> unlockWithPin(String pin, {Future<void> Function(Uint8List stopTag)? onNoMatch}) async {
+  ///
+  /// Every guess costs the same: one Argon2id, the container's full chain
+  /// of hardware HMACs (once it has a hardware cost) and one single
+  /// hardware HMAC, then every slot of every record tried with both keys.
+  ///
+  /// A PIN slot written before v3.4 (one hardware HMAC) is written again
+  /// under the current key once it has opened: the container gets its
+  /// hardware cost first (measured now), then the slot is replaced, each
+  /// step flushed before the next, so a crash at any point leaves a slot
+  /// that opens. [pin] is not wiped here (the caller does).
+  Future<VaultSession?> unlockWithPin(Uint8List pin, {Future<void> Function(Uint8List stopTag)? onNoMatch}) async {
     final session = await _openSession();
     try {
-      final kek = await crypto.pinKek(pin, session._salt);
-      var hit = await session._findPinRecord(kek);
-      if (hit == null && await crypto.normalizePin(pin) != pin) {
-        // Set up before PINs were normalised, with characters that
-        // normalise differently: open it with the PIN as typed, then store
-        // it under the normalised form, which every keyboard now gives.
-        final legacy = await crypto.legacyPinKek(pin, session._salt);
-        try {
-          hit = await session._findPinRecord(legacy);
-          if (hit != null) await session._writePinSlot(hit.$1, kek, hit.$2);
-        } finally {
-          CryptoPrimitives.wipe(legacy);
+      final keys = await session._derive(pin);
+      try {
+        final hit = await session._findPinRecord(keys);
+        if (hit == null) {
+          // A duress PIN: destroys the vault that set it, opens its decoy.
+          final duress = await session._findDuressSlot(keys);
+          if (duress == null && onNoMatch != null) {
+            // A stop code set before or after the upgrade: either tag.
+            for (final kek in keys.all) {
+              try {
+                await onNoMatch(await VaultSession.stopTagFor(kek));
+              } catch (_) {}
+            }
+          }
+          keys.wipe();
+          if (duress == null || !await session._executeDuress(duress.$1, duress.$2)) {
+            await session.close();
+            return null;
+          }
+          session.openedByDuress = true;
+          return session;
         }
-      }
-      if (hit == null) {
-        // A duress PIN: destroys the vault that set it, opens its decoy.
-        final duress = await session._findDuressSlot(kek);
-        if (duress == null && onNoMatch != null) {
+        if (hit.rewrite && !crypto.legacyWrites) {
           try {
-            await onNoMatch(await VaultSession.stopTagFor(kek));
-          } catch (_) {}
+            await session._writePinSlot(hit.record, await session._writeKey(keys), hit.vk);
+            session.pinSlotRewritten = true;
+          } on Exception {
+            // The upgrade couldn't be done now (the keystore refused, the
+            // disk is full): every step so far left a slot that opens, so
+            // the vault opens as it is and the upgrade is tried again at
+            // the next unlock.
+          }
         }
-        CryptoPrimitives.wipe(kek);
-        if (duress == null || !await session._executeDuress(duress.$1, duress.$2)) {
-          await session.close();
-          return null;
-        }
-        session.openedByDuress = true;
+        keys.wipe();
+        await session._loadRoot(hit.record, hit.vk);
         return session;
+      } finally {
+        keys.wipe();
       }
-      CryptoPrimitives.wipe(kek);
-      await session._loadRoot(hit.$1, hit.$2);
-      return session;
     } catch (_) {
       await session.close();
       rethrow;
@@ -382,7 +539,14 @@ class VaultContainer {
   Future<VaultSession> _openSession() async {
     final raf = await file.open(mode: FileMode.append);
     final salt = _readAt(raf, 0, ContainerLayout.saltLen);
-    return VaultSession._(this, raf, salt);
+    final session = VaultSession._(this, raf, salt);
+    try {
+      if (!crypto.legacyWrites) session._rounds = await session._readHwSlot();
+    } catch (_) {
+      await session.close();
+      rethrow;
+    }
+    return session;
   }
 }
 
@@ -484,6 +648,94 @@ class VaultSession {
   final Set<void Function()> _onAbort = {};
 
   VaultSession._(this._container, this._raf, this._salt);
+
+  /// The container's hardware cost (rounds of the hardware HMAC chain per
+  /// PIN guess), from its hardware-cost slot; null until it has one.
+  int? _rounds;
+
+  /// Tests: the hardware cost read from (or written to) this container.
+  int? get debugHardwareRounds => _rounds;
+
+  /// The PIN slot that opened this session was written again at unlock
+  /// (it was under the pre-v3.4 key). In memory only.
+  bool pinSlotRewritten = false;
+
+  /// Tests: simulates a crash at the named step of a PIN slot write
+  /// ('hw-slot', 'pending', 'main'): throws right after that step.
+  static String? debugCrashAfter;
+
+  static void _maybeCrash(String step) {
+    if (debugCrashAfter == step) throw StateError('simulated crash after $step');
+  }
+
+  static const String _hwInfo = 'sv/hw-slot';
+
+  /// One hardware HMAC: the key of the hardware-cost slot.
+  Future<Uint8List> _hwSlotKey() async {
+    final input = Uint8List.fromList([..._salt, ...utf8.encode(_hwInfo)]);
+    final mac = await _crypto.binding.chain(input, 1);
+    try {
+      return await CryptoPrimitives.hkdf(mac, salt: _salt, info: _hwInfo);
+    } finally {
+      CryptoPrimitives.wipe(mac);
+    }
+  }
+
+  /// The hardware cost stored in this container, or null if it has none
+  /// (written before v3.4, or a copy moved from another phone, whose
+  /// hardware key this phone doesn't have).
+  Future<int?> _readHwSlot() async {
+    final key = await _hwSlotKey();
+    try {
+      final sealed = _readAt(_raf, ContainerLayout.hwSlotOffset, ContainerLayout.hwSlotLen);
+      final plain = await CryptoPrimitives.tryOpen(key, sealed, utf8.encode(_hwInfo));
+      if (plain == null || plain[0] != 1) return null;
+      final rounds = ByteData.sublistView(plain, 1, 5).getUint32(0);
+      // Never written outside these bounds: anything else is not ours.
+      if (rounds < 1 || rounds > HardwareCost.maxRounds) return null;
+      return rounds;
+    } finally {
+      CryptoPrimitives.wipe(key);
+    }
+  }
+
+  /// Gives the container a hardware cost if it has none: measures one
+  /// round on this phone, and writes the slot (flushed) before any PIN slot
+  /// can depend on it. Never changes an existing one: PIN slots already
+  /// written under it would stop opening.
+  Future<int> _ensureHwSlot() async {
+    final have = _rounds;
+    if (have != null) return have;
+    final rounds = HardwareCost.roundsFor(await _crypto.binding.measureRound());
+    final plain = Uint8List(ContainerLayout.hwSlotPlain);
+    plain[0] = 1;
+    ByteData.sublistView(plain, 1, 5).setUint32(0, rounds);
+    final key = await _hwSlotKey();
+    try {
+      _writeAt(ContainerLayout.hwSlotOffset, await CryptoPrimitives.seal(key, plain, utf8.encode(_hwInfo)));
+      await _raf.flush();
+    } finally {
+      CryptoPrimitives.wipe(key);
+    }
+    _rounds = rounds;
+    _maybeCrash('hw-slot');
+    return rounds;
+  }
+
+  Future<PinKeys> _derive(Uint8List pin) => _crypto.derive(pin, _salt, _rounds);
+
+  /// The key a new PIN slot for [keys] is written under: the current one
+  /// (after giving the container a hardware cost, if it had none).
+  Future<Uint8List> _writeKey(PinKeys keys) async {
+    if (_crypto.legacyWrites) return keys.legacy;
+    return keys._withRounds(await _ensureHwSlot());
+  }
+
+  /// A duress PIN this vault set before v3.4 is still under the older,
+  /// faster key (it can't be rewritten without being typed): the vault
+  /// suggests setting it again.
+  bool get duressPinNeedsRenewal => hasDuressPin && _r.index.extras[duressV2Key] != true;
+  static const String duressV2Key = 'duress.2';
 
   /// Runs [op] as one of the [_running] operations.
   Future<T> _tracked<T>(Future<T> Function() op) {
@@ -902,25 +1154,39 @@ class VaultSession {
   /// at its next batch; then, and on any other failure, the half-written
   /// copy is deleted before the lock completes (the app's process ends
   /// right after a lock, so clean-up can't be left for later).
-  Future<void> exportTo(IndexEntry entry, File destination) => _tracked(() async {
+  ///
+  /// [before] runs first and [onFailed] after a failed copy was discarded,
+  /// both inside the export, so a lock waits for them too (the app records
+  /// each export in the vault before writing it, and drops the record if
+  /// the copy was deleted).
+  Future<void> exportTo(
+    IndexEntry entry,
+    ExportSink destination, {
+    Future<void> Function()? before,
+    Future<void> Function()? onFailed,
+  }) =>
+      _tracked(() async {
         if (_closing || _closed) throw lockedDuring('export');
-        // Synchronous writes for the same reason as the container IO: one
-        // cheap call per chunk instead of an event-loop round trip per chunk.
-        final out = await destination.open(mode: FileMode.write);
+        if (before != null) await before();
         var whole = false;
         try {
+          await destination.open();
           await for (final part in read(entry, abortOnLock: true)) {
-            out.writeFromSync(part);
+            await destination.write(part);
             CryptoPrimitives.wipe(part);
           }
-          await out.flush();
+          await destination.close();
           whole = true;
         } finally {
-          await out.close();
           if (!whole) {
             try {
-              await destination.delete();
+              await destination.discard();
             } catch (_) {}
+            if (onFailed != null) {
+              try {
+                await onFailed();
+              } catch (_) {}
+            }
           }
         }
       });
@@ -973,7 +1239,7 @@ class VaultSession {
 
   // ─── Credentials ────────────────────────────────────────────────
 
-  Future<void> changePin(String newPin) => _locked(() => _setPin(_r, newPin));
+  Future<void> changePin(Uint8List newPin) => _locked(() => _setPin(_r, newPin));
 
   /// Whether [pin] is the PIN of the vault that is open in this session.
   /// For asking again before something sensitive (changing the PIN, moving
@@ -983,15 +1249,15 @@ class VaultSession {
   /// It only compares. A duress PIN typed here destroys nothing, and a PIN
   /// that opens another vault (a decoy's, or from inside a decoy the real
   /// one) is simply "no", exactly like a wrong PIN.
-  Future<bool> isOwnPin(String pin) => _locked(() async {
-        final kek = await _crypto.pinKek(pin, _salt);
+  Future<bool> isOwnPin(Uint8List pin) => _locked(() async {
+        final keys = await _derive(pin);
         try {
-          final hit = await _findPinRecord(kek);
+          final hit = await _findPinRecord(keys);
           if (hit == null) return false;
-          CryptoPrimitives.wipe(hit.$2);
-          return hit.$1 == _r.record;
+          CryptoPrimitives.wipe(hit.vk);
+          return hit.record == _r.record;
         } finally {
-          CryptoPrimitives.wipe(kek);
+          keys.wipe();
         }
       });
 
@@ -1005,14 +1271,16 @@ class VaultSession {
   ///
   /// The host's files move to the top of its space first, leaving the
   /// bottom to the decoy ([onProgress] follows that move).
-  Future<void> createDecoy({required String pin, void Function(double)? onProgress}) {
+  Future<void> createDecoy({required Uint8List pin, void Function(double)? onProgress}) {
     return _locked(() async {
       final root = _r;
       if (root.children.isNotEmpty || root.damaged.isNotEmpty) throw StateError('decoy already exists');
       if (root.index.spares.isEmpty) throw NoFreeRecordException();
-      final kek = await _crypto.pinKek(pin, _salt);
+      _crypto.checkNewPin(pin);
+      final keys = await _derive(pin);
       try {
-        if (await _pinInUse(kek)) throw CredentialInUseException();
+        if (await _pinInUse(keys)) throw CredentialInUseException();
+        final kek = await _writeKey(keys);
         final record = root.index.spares.first;
         final vk = CryptoPrimitives.randomBytes(CryptoPrimitives.keyLen);
         final moved = await _moveToTop(root, onProgress);
@@ -1045,7 +1313,7 @@ class VaultSession {
         await _shredAfterCommit(extentsFromChunks(moved.from));
         await _writePinSlot(record, kek, vk);
       } finally {
-        CryptoPrimitives.wipe(kek);
+        keys.wipe();
       }
     });
   }
@@ -1058,18 +1326,22 @@ class VaultSession {
   /// "decoy" in its own settings, without creating anything. The PIN it was
   /// given opens nothing. It refuses only what a lone vault would refuse:
   /// its own PIN. Never reveals whether [pin] opens another vault.
-  Future<void> standInDecoySetup(String pin, {required bool shown}) {
+  Future<void> standInDecoySetup(Uint8List? pin, {required bool shown}) {
     return _locked(() async {
       final root = _r;
       if (hasDecoy) throw StateError('this vault has a real decoy');
       if (shown) {
-        final kek = await _crypto.pinKek(pin, _salt);
+        if (pin == null) throw ArgumentError('a PIN is needed');
+        _crypto.checkNewPin(pin);
+        final keys = await _derive(pin);
         try {
-          final hit = await _findPinRecord(kek);
-          if (hit != null) CryptoPrimitives.wipe(hit.$2);
-          if (hit != null && hit.$1 == root.record) throw CredentialInUseException();
+          final hit = await _findPinRecord(keys);
+          if (hit != null) CryptoPrimitives.wipe(hit.vk);
+          if (hit != null && hit.record == root.record) throw CredentialInUseException();
+          // The same hardware work a real decoy's PIN slot costs.
+          await _writeKey(keys);
         } finally {
-          CryptoPrimitives.wipe(kek);
+          keys.wipe();
         }
       }
       root.index.extras[standInDecoyKey] = shown;
@@ -1087,7 +1359,7 @@ class VaultSession {
   /// the stand-in of a vault with no record left to give one.
   bool get showsDecoy => hasDecoy || _r.index.extras[standInDecoyKey] == true;
 
-  Future<void> changeDecoyPin(String pin) =>
+  Future<void> changeDecoyPin(Uint8List pin) =>
       _locked(() => _setPin(_decoy, pin));
 
   /// Deletes the decoy vault and shreds everything it stored.
@@ -1121,6 +1393,7 @@ class VaultSession {
   Future<void> _disableSpareRecords(_OpenVault v) async {
     for (final r in v.index.spares) {
       await _fillRandom(ContainerLayout.recordOffset(r) + ContainerLayout.pinSlotOffset, ContainerLayout.pinSlotLen);
+      await _fillRandom(ContainerLayout.recordOffset(r) + ContainerLayout.pendingPinSlotOffset, ContainerLayout.pinSlotLen);
       await _fillRandom(ContainerLayout.recordOffset(r) + ContainerLayout.duressSlotOffset, ContainerLayout.duressSlotLen);
     }
     await _raf.flush();
@@ -1141,15 +1414,15 @@ class VaultSession {
   /// a MAC under the code's PIN key, so checking it there costs nothing
   /// extra and the queue never holds anything the code can be guessed from
   /// off the phone. [code] must open nothing (no PIN or duress PIN).
-  Future<Uint8List> stopTag(String code) {
+  Future<Uint8List> stopTag(Uint8List code) {
     return _locked(() async {
-      final kek = await _crypto.pinKek(code, _salt);
+      final keys = await _derive(code);
       try {
-        if (await _pinInUse(kek)) throw CredentialInUseException();
+        if (await _pinInUse(keys)) throw CredentialInUseException();
         // Awaited here: the key is wiped as soon as this block is left.
-        return await stopTagFor(kek);
+        return await stopTagFor(await _writeKey(keys));
       } finally {
-        CryptoPrimitives.wipe(kek);
+        keys.wipe();
       }
     });
   }
@@ -1163,7 +1436,7 @@ class VaultSession {
   /// superblocks and index (with every file key) are overwritten, so
   /// nothing in it can be opened again, with any PIN or code. The decoy
   /// then takes over this vault's space. Needs a decoy.
-  Future<void> setDuressPin(String pin) {
+  Future<void> setDuressPin(Uint8List pin) {
     return _locked(() async {
       final root = _r;
       // A vault showing the stand-in decoy shows a duress PIN too (so the
@@ -1171,18 +1444,25 @@ class VaultSession {
       // decoy for it to open.
       final standIn = !hasDecoy && root.index.extras[standInDecoyKey] == true;
       if (!standIn) _decoy; // throws if there's none
-      final kek = await _crypto.pinKek(pin, _salt);
+      _crypto.checkNewPin(pin);
+      final keys = await _derive(pin);
       try {
-        if (await _pinInUse(kek, ownDuress: root.record)) throw CredentialInUseException();
+        if (await _pinInUse(keys, ownDuress: root.record)) throw CredentialInUseException();
+        final kek = await _writeKey(keys);
         if (!standIn) {
           final sealed = await CryptoPrimitives.seal(kek, root.vk, _aadDuress(root.record));
           _writeAt(ContainerLayout.recordOffset(root.record) + ContainerLayout.duressSlotOffset, sealed);
           await _raf.flush();
         }
       } finally {
-        CryptoPrimitives.wipe(kek);
+        keys.wipe();
       }
       root.index.extras[duressKey] = true;
+      if (_crypto.legacyWrites) {
+        root.index.extras.remove(duressV2Key);
+      } else {
+        root.index.extras[duressV2Key] = true;
+      }
       await _commit(root);
     });
   }
@@ -1198,11 +1478,12 @@ class VaultSession {
     await _fillRandom(ContainerLayout.recordOffset(v.record) + ContainerLayout.duressSlotOffset, ContainerLayout.duressSlotLen);
     await _raf.flush();
     v.index.extras.remove(duressKey);
+    v.index.extras.remove(duressV2Key);
   }
 
-  /// The record whose duress slot opens with [kek], and that vault's key.
-  /// Tries every record, like [_findPinRecord].
-  Future<(int, Uint8List)?> _findDuressSlot(Uint8List kek) async {
+  /// The record whose duress slot opens with one of [keys], and that
+  /// vault's key. Tries every record with every key, like [_findPinRecord].
+  Future<(int, Uint8List)?> _findDuressSlot(PinKeys keys) async {
     (int, Uint8List)? hit;
     for (var r = 0; r < ContainerLayout.recordCount; r++) {
       final raw = _readAt(
@@ -1210,8 +1491,15 @@ class VaultSession {
         ContainerLayout.recordOffset(r) + ContainerLayout.duressSlotOffset,
         ContainerLayout.duressSlotLen,
       );
-      final vk = await CryptoPrimitives.tryOpen(kek, raw, _aadDuress(r));
-      if (vk != null && hit == null) hit = (r, vk);
+      for (final kek in keys.all) {
+        final vk = await CryptoPrimitives.tryOpen(kek, raw, _aadDuress(r));
+        if (vk == null) continue;
+        if (hit == null) {
+          hit = (r, vk);
+        } else {
+          CryptoPrimitives.wipe(vk);
+        }
+      }
     }
     return hit;
   }
@@ -1252,13 +1540,13 @@ class VaultSession {
 
   /// Whether [kek] opens a PIN slot, or a duress slot other than
   /// [ownDuress]'s (a new PIN must open nothing else).
-  Future<bool> _pinInUse(Uint8List kek, {int? ownDuress}) async {
-    final hit = await _findPinRecord(kek);
+  Future<bool> _pinInUse(PinKeys keys, {int? ownDuress}) async {
+    final hit = await _findPinRecord(keys);
     if (hit != null) {
-      CryptoPrimitives.wipe(hit.$2);
+      CryptoPrimitives.wipe(hit.vk);
       return true;
     }
-    final d = await _findDuressSlot(kek);
+    final d = await _findDuressSlot(keys);
     if (d != null) {
       CryptoPrimitives.wipe(d.$2);
       if (d.$1 != ownDuress) return true;
@@ -1470,44 +1758,62 @@ class VaultSession {
 
   // ─── Internals: records ─────────────────────────────────────────
 
-  Future<(int, Uint8List)?> _findPinRecord(Uint8List kek) async {
-    (int, Uint8List)? hit;
-    // Always try every record so timing doesn't reveal which ones are real.
+  /// The record whose PIN slot opens with one of [keys]. Always tries every
+  /// record, both slot positions and every key, so timing doesn't reveal
+  /// which records are in use or which key matched.
+  Future<_PinHit?> _findPinRecord(PinKeys keys) async {
+    _PinHit? hit;
     for (var r = 0; r < ContainerLayout.recordCount; r++) {
-      final slot = _readAt(
-        _raf,
-        ContainerLayout.recordOffset(r) + ContainerLayout.pinSlotOffset,
-        ContainerLayout.pinSlotLen,
-      );
-      final vk = await CryptoPrimitives.tryOpen(kek, slot, _aadPin(r));
-      if (vk != null && hit == null) hit = (r, vk);
+      for (final at in const [ContainerLayout.pinSlotOffset, ContainerLayout.pendingPinSlotOffset]) {
+        final slot = _readAt(_raf, ContainerLayout.recordOffset(r) + at, ContainerLayout.pinSlotLen);
+        for (final kek in keys.all) {
+          final vk = await CryptoPrimitives.tryOpen(kek, slot, _aadPin(r));
+          if (vk == null) continue;
+          if (hit == null) {
+            final current = keys.current != null && identical(kek, keys.current);
+            hit = (record: r, vk: vk, rewrite: !current || at != ContainerLayout.pinSlotOffset);
+          } else {
+            CryptoPrimitives.wipe(vk);
+          }
+        }
+      }
     }
     return hit;
   }
 
+  /// Writes [record]'s PIN slot without a moment where neither the old nor
+  /// the new slot is whole on disk: first into the record's pending
+  /// position (flushed), then over the slot itself (flushed), then the
+  /// pending position goes back to random bytes. Unlocking tries both
+  /// positions.
   Future<void> _writePinSlot(int record, Uint8List kek, Uint8List vk) async {
     final sealed = await CryptoPrimitives.seal(kek, vk, _aadPin(record));
-    _writeAt(
-      ContainerLayout.recordOffset(record) + ContainerLayout.pinSlotOffset,
-      sealed,
-    );
+    final base = ContainerLayout.recordOffset(record);
+    _writeAt(base + ContainerLayout.pendingPinSlotOffset, sealed);
+    await _raf.flush();
+    _maybeCrash('pending');
+    _writeAt(base + ContainerLayout.pinSlotOffset, sealed);
+    await _raf.flush();
+    _maybeCrash('main');
+    await _fillRandom(base + ContainerLayout.pendingPinSlotOffset, ContainerLayout.pinSlotLen);
     await _raf.flush();
   }
 
-  Future<void> _setPin(_OpenVault v, String pin) async {
-    final kek = await _crypto.pinKek(pin, _salt);
+  Future<void> _setPin(_OpenVault v, Uint8List pin) async {
+    _crypto.checkNewPin(pin);
+    final keys = await _derive(pin);
     try {
-      final hit = await _findPinRecord(kek);
-      if (hit != null) CryptoPrimitives.wipe(hit.$2);
-      if (hit != null && hit.$1 != v.record) throw CredentialInUseException();
-      final duress = await _findDuressSlot(kek);
+      final hit = await _findPinRecord(keys);
+      if (hit != null) CryptoPrimitives.wipe(hit.vk);
+      if (hit != null && hit.record != v.record) throw CredentialInUseException();
+      final duress = await _findDuressSlot(keys);
       if (duress != null) {
         CryptoPrimitives.wipe(duress.$2);
         throw CredentialInUseException();
       }
-      await _writePinSlot(v.record, kek, v.vk);
+      await _writePinSlot(v.record, await _writeKey(keys), v.vk);
     } finally {
-      CryptoPrimitives.wipe(kek);
+      keys.wipe();
     }
   }
 

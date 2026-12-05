@@ -28,6 +28,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:sync_core/sync_core.dart';
+import 'support/pins.dart';
 
 const server = String.fromEnvironment('SYNC_SERVER');
 
@@ -54,8 +55,8 @@ void main() {
     final rc = Directory('${(await getApplicationSupportDirectory()).parent.path}/no_backup/rc');
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/lu_${DateTime.now().microsecondsSinceEpoch}.bin');
-    final crypto = VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
-    var s = await VaultContainer.create(file, crypto, pin: 'locked-real-1', initialChunks: 64);
+    final crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
+    var s = await VaultContainer.create(file, crypto, pin: pb('locked-real-1'), initialChunks: 64);
     const fast = RetryPolicy(maxAttempts: 2, initialBackoff: Duration(milliseconds: 50), maxBackoff: Duration(milliseconds: 100));
     final sync = VaultSync(retry: fast);
     Future<void> until(Future<bool> Function() ok, String what, {int seconds = 120}) async {
@@ -102,16 +103,16 @@ void main() {
       expect(settled.unchanged, 2);
 
       // ── The stop code, typed on the lock screen ──
-      await sync.setStopCode(s, 'stop-code-77');
+      await sync.setStopCode(s, pb('stop-code-77'));
       await s.upsertItem(_item('n2', 'More', 'text/plain', VaultCategory.note).copyWith(content: 'later'));
       await offline(s);
       expect((await sync.backupAll(s)).queued, 1);
       await s.close();
       final c = VaultContainer(file, crypto);
-      expect(await c.unlockWithPin('stop-code-77', onNoMatch: outbox.stopIfMatches), isNull, reason: 'looks like a wrong PIN');
+      expect(await c.unlockWithPin(pb('stop-code-77'), onNoMatch: outbox.stopIfMatches), isNull, reason: 'looks like a wrong PIN');
       expect((await outbox.status()).armed, isFalse);
       expect(rc.existsSync(), isFalse, reason: 'queue and state shredded');
-      s = (await c.unlockWithPin('locked-real-1'))!;
+      s = (await c.unlockWithPin(pb('locked-real-1')))!;
       expect(await sync.claimQueue(s), isTrue, reason: 'the vault finds its queue gone');
       await online(s);
       expect((await sync.backupAll(s)).uploaded, 1, reason: 'what the queue lost goes directly');
@@ -130,7 +131,7 @@ void main() {
 
       // ── Another vault is opened: nothing of this one's queue is left ──
       final otherFile = File('${dir.path}/lu_other_${DateTime.now().microsecondsSinceEpoch}.bin');
-      final other = await VaultContainer.create(otherFile, crypto, pin: 'locked-other-2', initialChunks: 64);
+      final other = await VaultContainer.create(otherFile, crypto, pin: pb('locked-other-2'), initialChunks: 64);
       try {
         expect((await outbox.status()).armed, isTrue);
         await sync.claimQueue(other);

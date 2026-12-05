@@ -34,7 +34,7 @@ class VaultService {
   VaultService({VaultCrypto? crypto, Future<Directory> Function()? storageDir})
     : crypto =
           crypto ??
-          VaultCrypto(binding: defaultDeviceBinding(), normalize: platformNormalize),
+          VaultCrypto(binding: defaultDeviceBinding()),
       _dirProvider = storageDir ?? getApplicationSupportDirectory;
 
   VaultSession? get session => (_session?.isOpen ?? false) ? _session : null;
@@ -87,7 +87,7 @@ class VaultService {
 
 
   Future<VaultSession> create({
-    required String pin,
+    required Uint8List pin,
     int initialChunks = ContainerLayout.defaultInitialChunks,
     void Function(double progress)? onProgress,
   }) async {
@@ -110,7 +110,7 @@ class VaultService {
   /// upload queue checks (and if so wipes itself). Replaced in tests.
   Future<void> Function(Uint8List stopTag) onWrongPin = (tag) => const PlatformOutbox().stopIfMatches(tag);
 
-  Future<VaultSession?> unlockWithPin(String pin) async {
+  Future<VaultSession?> unlockWithPin(Uint8List pin) async {
     await lock();
     final s = await (await _container()).unlockWithPin(pin, onNoMatch: onWrongPin);
     _session = s;
