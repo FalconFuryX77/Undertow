@@ -12,6 +12,7 @@ import '../vault/vault_container.dart';
 import 'backup_screen.dart';
 import 'hidden_recorder_screen.dart';
 import 'recorder_screen.dart';
+import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 
 /// Security & Preferences Settings Screen.
@@ -330,12 +331,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 14),
                 // Hidden from accessibility services: with the copy, this
                 // code is the whole vault.
-                Semantics(
-                  label: 'Transfer code. Shown on screen only.',
-                  child: ExcludeSemantics(
-                    child: Text(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
-                  ),
-                ),
+                HiddenCode(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
               ],
             ),
             actions: [

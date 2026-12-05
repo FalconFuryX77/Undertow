@@ -12,6 +12,7 @@ import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
 import '../vault/vault_container.dart';
 import 'backup_history_screen.dart';
+import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 
 /// Backup for the vault that is currently open: connect it to a server,
@@ -1018,15 +1019,10 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
                     // Not readable by accessibility services either: any
                     // app granted that permission could read it off the
                     // screen, and this code can delete the backup.
-                    child: Semantics(
-                      label: 'Recovery code. Shown on screen only.',
-                      child: ExcludeSemantics(
-                        child: Text(
-                          widget.code,
-                          key: const Key('recovery-code'),
-                          style: AppFonts.firaCode(fontSize: 15, color: Ui.ink, height: 1.7),
-                        ),
-                      ),
+                    child: HiddenCode(
+                      widget.code,
+                      key: const Key('recovery-code'),
+                      style: AppFonts.firaCode(fontSize: 15, color: Ui.ink, height: 1.7),
                     ),
                   ),
                 ]

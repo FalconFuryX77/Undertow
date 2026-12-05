@@ -15,6 +15,7 @@ import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
+import 'package:gesture_unlock/theme/hidden_code.dart';
 import 'package:gesture_unlock/theme/ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -253,7 +254,7 @@ void main() {
       await tapWhenReady(t, find.text('Connect'));
       // The code is shown and confirmed before the account is created.
       await waitFor(t, find.byKey(const Key('recovery-code')));
-      final code = t.widget<Text>(find.byKey(const Key('recovery-code'))).data!;
+      final code = t.widget<HiddenCode>(find.byKey(const Key('recovery-code'))).code;
       expect(RegExp(r'^([0-9a-f]{4} ){15}[0-9a-f]{4}$').hasMatch(code), isTrue);
       await tapWhenReady(t, find.byKey(const Key('recovery-written')));
       // The code is hidden now; two of its groups are asked for.
