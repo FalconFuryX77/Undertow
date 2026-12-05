@@ -1,5 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../theme/pin_pad.dart';
+import '../vault/crypto_primitives.dart';
+import '../vault/pin_policy.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_service.dart';
@@ -35,17 +40,20 @@ class _SetupScreenState extends State<SetupScreen> {
     SecurityChannelService.setSecureFlag(true);
   }
 
-  static const int _minPinLen = 6;
+  static const int _minPinLen = PinPolicy.minLength;
 
-  final TextEditingController _pinController = TextEditingController();
-  final TextEditingController _pinConfirmController = TextEditingController();
+  // The PIN is typed on the app's own keypad, as bytes (see PinPad).
+  final PinBuffer _pin = PinBuffer();
+  final PinBuffer _pinConfirm = PinBuffer();
+
+  /// Which of the two PIN boxes the keypad types into.
+  bool _typingConfirm = false;
 
   final TextEditingController _server = TextEditingController();
   final TextEditingController _code = TextEditingController();
 
   String? _errorMessage;
   bool _busy = false;
-  bool _showPin = false;
   double? _progress;
   String _progressText = 'Preparing secure storage…';
 
@@ -59,8 +67,8 @@ class _SetupScreenState extends State<SetupScreen> {
 
   @override
   void dispose() {
-    _pinController.dispose();
-    _pinConfirmController.dispose();
+    _pin.dispose();
+    _pinConfirm.dispose();
     _server.dispose();
     _code.dispose();
     SecurityChannelService.setSecureFlag(false);
@@ -85,19 +93,35 @@ class _SetupScreenState extends State<SetupScreen> {
         return;
       }
     }
-    final pin = _pinController.text;
-    if (pin.length < _minPinLen) {
-      setState(() => _errorMessage = 'Use at least $_minPinLen characters. Longer is much stronger.');
+    if (_pin.length < _minPinLen) {
+      setState(() {
+        _typingConfirm = false;
+        _errorMessage = 'Use at least $_minPinLen digits. Longer is much stronger.';
+      });
       return;
     }
-    if (pin != _pinConfirmController.text) {
-      setState(() => _errorMessage = 'The two entries do not match.');
+    if (!_typingConfirm) {
+      // "Next": on to the confirmation box.
+      setState(() {
+        _typingConfirm = true;
+        _errorMessage = null;
+      });
       return;
     }
-    _createVault(pin);
+    if (!_pin.sameAs(_pinConfirm)) {
+      _pinConfirm.clear();
+      setState(() {
+        _typingConfirm = true;
+        _errorMessage = 'The two entries do not match.';
+      });
+      return;
+    }
+    _pinConfirm.clear();
+    _createVault(_pin.take());
   }
 
-  Future<void> _createVault(String pin) async {
+  /// [pin] is wiped once the vault is made (or making it failed).
+  Future<void> _createVault(Uint8List pin) async {
     final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
     FocusScope.of(context).unfocus();
@@ -107,14 +131,17 @@ class _SetupScreenState extends State<SetupScreen> {
       _progress = 0;
     });
     try {
-      final session = await vault.create(
-        pin: pin,
-        onProgress: (p) {
-          if (mounted) setState(() => _progress = p);
-        },
-      );
-      _pinController.clear();
-      _pinConfirmController.clear();
+      final VaultSession session;
+      try {
+        session = await vault.create(
+          pin: pin,
+          onProgress: (p) {
+            if (mounted) setState(() => _progress = p);
+          },
+        );
+      } finally {
+        CryptoPrimitives.wipe(pin);
+      }
 
       await unlock.onSetupComplete();
       if (!mounted) return;
@@ -180,6 +207,8 @@ class _SetupScreenState extends State<SetupScreen> {
           _errorMessage = e is SyncSetupException ? e.message : 'The restore stopped: $e. Try again to carry on.';
         });
       }
+    } finally {
+      CryptoPrimitives.wipe(secret);
     }
   }
 
@@ -223,7 +252,7 @@ class _SetupScreenState extends State<SetupScreen> {
                     ? 'Enter the backup server and your recovery code, then a PIN for the vault on this phone '
                         '(it can differ from the old one).'
                     : 'This PIN encrypts your files, so there is no reset if you forget it. '
-                        'Use $_minPinLen or more characters. A passphrase is best.',
+                        'Use $_minPinLen or more digits. A passphrase ("abc" on the keypad) is best.',
                 style: Ui.body(color: Ui.ink2, size: 15),
               ),
               const SizedBox(height: 28),
@@ -241,19 +270,28 @@ class _SetupScreenState extends State<SetupScreen> {
                 const SizedBox(height: 8),
               ],
               if (_restoreInto == null) ...[
-                _pinField(_pinController, '$_minPinLen+ digits or a passphrase', TextInputAction.next),
-                const SizedBox(height: 12),
-                _pinField(_pinConfirmController, 'Confirm PIN', TextInputAction.done, onSubmitted: (_) => _submit()),
-              ],
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: _busy ? null : () => setState(() => _showPin = !_showPin),
-                  style: TextButton.styleFrom(foregroundColor: Ui.ink2),
-                  icon: Icon(_showPin ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 18),
-                  label: Text(_showPin ? 'Hide' : 'Show', style: Ui.detail()),
+                PinField(
+                  key: const Key('setup-pin'),
+                  buffer: _pin,
+                  hint: '$_minPinLen+ digits or a passphrase',
+                  active: !_typingConfirm,
+                  onTap: () => _typeInto(confirm: false),
                 ),
-              ),
+                const SizedBox(height: 12),
+                PinField(
+                  key: const Key('setup-pin-confirm'),
+                  buffer: _pinConfirm,
+                  hint: 'Confirm PIN',
+                  active: _typingConfirm,
+                  onTap: () => _typeInto(confirm: true),
+                ),
+                const SizedBox(height: 14),
+                PinPad(
+                  key: const Key('setup-pad'),
+                  buffer: _typingConfirm ? _pinConfirm : _pin,
+                  enabled: !_busy,
+                ),
+              ],
               if (_busy) ...[
                 const SizedBox(height: 8),
                 ClipRRect(
@@ -286,7 +324,9 @@ class _SetupScreenState extends State<SetupScreen> {
                 child: ElevatedButton(
                   onPressed: _busy ? null : _submit,
                   child: Text(
-                    _restoreInto != null ? 'Try again' : (_restore ? 'Restore vault' : 'Create vault'),
+                    _restoreInto != null
+                        ? 'Try again'
+                        : (!_typingConfirm ? 'Next' : (_restore ? 'Restore vault' : 'Create vault')),
                     key: const Key('setup-submit'),
                   ),
                 ),
@@ -354,29 +394,10 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
-  Widget _pinField(
-    TextEditingController controller,
-    String hint,
-    TextInputAction action, {
-    ValueChanged<String>? onSubmitted,
-  }) {
-    return TextField(
-      enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
-      controller: controller,
-      enabled: !_busy,
-      keyboardType: TextInputType.visiblePassword,
-      obscureText: !_showPin,
-      autocorrect: false,
-      enableSuggestions: false,
-      maxLength: 64,
-      textInputAction: action,
-      onSubmitted: onSubmitted,
-      style: Ui.body(size: 20).copyWith(letterSpacing: _showPin ? 0.5 : 4),
-      decoration: InputDecoration(
-        counterText: '',
-        hintText: hint,
-        hintStyle: Ui.body(color: Ui.ink3, size: 15).copyWith(letterSpacing: 0),
-      ),
-    );
+  /// Makes the keypad type into the PIN box or the confirmation box (and
+  /// puts away the system keyboard, if a restore field had it up).
+  void _typeInto({required bool confirm}) {
+    FocusScope.of(context).unfocus();
+    setState(() => _typingConfirm = confirm);
   }
 }

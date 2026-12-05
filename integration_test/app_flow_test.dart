@@ -22,6 +22,8 @@ import 'package:provider/provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'support/pins.dart';
+
 /// Optional: --dart-define=SYNC_SERVER=http://127.0.0.1:8080 also drives the
 /// Backup screen against a running sync server.
 const syncServer = String.fromEnvironment('SYNC_SERVER');
@@ -90,8 +92,25 @@ void main() {
   Future<void> confirmPin(WidgetTester t, String pin) async {
     await waitFor(t, find.byKey(const Key('confirm-pin')));
     await settle(t, 400);
-    await t.enterText(find.byKey(const Key('confirm-pin')), pin);
+    await typePin(t, pin);
     await tapWhenReady(t, find.byKey(const Key('confirm-pin-ok')));
+  }
+
+  /// A new PIN, twice, on the keypad of the new-PIN dialog.
+  Future<void> newPin(WidgetTester t, String pin) async {
+    await waitFor(t, find.byKey(const Key('new-pin-ok')));
+    await settle(t, 400);
+    await typePin(t, pin);
+    await tapWhenReady(t, find.byKey(const Key('new-pin-ok'))); // Next
+    await typePin(t, pin);
+    await tapWhenReady(t, find.byKey(const Key('new-pin-ok'))); // Save
+  }
+
+  /// The system keyboard is not up (the PIN screens draw their own keypad).
+  void expectNoSystemKeyboard(WidgetTester t, String where) {
+    expect(find.byType(EditableText), findsNothing, reason: '$where: no text field to bring up the keyboard');
+    final insets = t.binding.platformDispatcher.views.first.viewInsets.bottom;
+    expect(insets, 0, reason: '$where: the system keyboard is not on screen');
   }
 
   /// The covert entrance: three quick taps on the cover app's title.
@@ -109,7 +128,9 @@ void main() {
   Future<void> enterPin(WidgetTester t, String pin) async {
     await waitFor(t, find.text('Unlock'));
     await settle(t, 500);
-    await t.enterText(find.byType(TextField).last, pin);
+    await typePin(t, pin);
+    await settle(t, 300);
+    expectNoSystemKeyboard(t, 'lock screen');
     await tapWhenReady(t, find.text('Unlock'));
   }
 
@@ -129,9 +150,11 @@ void main() {
 
     // ── Setup (PIN only in this build) ──
     await waitFor(t, find.text('Set your vault PIN'));
-    final fields = find.byType(TextField);
-    await t.enterText(fields.at(0), realPin);
-    await t.enterText(fields.at(1), realPin);
+    await settle(t, 500);
+    await typePin(t, realPin);
+    expectNoSystemKeyboard(t, 'setup');
+    await tapWhenReady(t, find.text('Next'));
+    await typePin(t, realPin);
     final setupClock = Stopwatch()..start();
     await tapWhenReady(t, find.text('Create vault'));
     await waitFor(t, find.text('Add'), timeout: const Duration(seconds: 90));
@@ -179,10 +202,7 @@ void main() {
     await waitFor(t, find.text('Set up a decoy vault'));
     await tapWhenReady(t, find.text('Set up a decoy vault'));
     await confirmPin(t, realPin);
-    await waitFor(t, find.text('Save'));
-    await t.enterText(find.widgetWithText(TextField, 'New PIN'), decoyPin);
-    await t.enterText(find.widgetWithText(TextField, 'Confirm'), decoyPin);
-    await tapWhenReady(t, find.text('Save'));
+    await newPin(t, decoyPin);
     await waitFor(t, find.text('Change decoy PIN'), timeout: const Duration(seconds: 30));
     await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
     await waitFor(t, find.text('Add'));
@@ -302,10 +322,7 @@ void main() {
     await tapWhenReady(t, find.text('Set up a duress PIN'));
     await confirmPin(t, realPin);
     await tapWhenReady(t, find.byKey(const Key('duress-understood')));
-    await waitFor(t, find.text('Save'));
-    await t.enterText(find.widgetWithText(TextField, 'New PIN'), duressPin);
-    await t.enterText(find.widgetWithText(TextField, 'Confirm'), duressPin);
-    await tapWhenReady(t, find.text('Save'));
+    await newPin(t, duressPin);
     await waitFor(t, find.text('Change duress PIN'), timeout: const Duration(seconds: 30));
     await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
     await waitFor(t, find.text('Add'));

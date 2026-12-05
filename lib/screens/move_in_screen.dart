@@ -9,6 +9,9 @@ import '../providers/unlock_provider.dart';
 import '../services/vault_mover.dart';
 import '../services/vault_service.dart';
 import '../theme/app_fonts.dart';
+import '../theme/pin_pad.dart';
+import '../vault/crypto_primitives.dart';
+import '../vault/pin_policy.dart';
 import '../vault/vault_container.dart';
 import '../cover/trimmer_home_screen.dart';
 import 'vault_home_screen.dart';
@@ -36,7 +39,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
   }
 
   final TextEditingController _code = TextEditingController();
-  final List<TextEditingController> _pins = [];
+  // One PIN per vault in the file, typed on the app's keypad as bytes.
+  final List<PinBuffer> _pins = [];
+  int _typing = 0;
   File? _copy;
   int? _vaults;
   bool _busy = false;
@@ -46,8 +51,8 @@ class _MoveInScreenState extends State<MoveInScreen> {
   @override
   void dispose() {
     _code.dispose();
-    for (final c in _pins) {
-      c.dispose();
+    for (final b in _pins) {
+      b.dispose();
     }
     final copy = _copy;
     // Left without finishing: don't leave the copy behind.
@@ -99,9 +104,13 @@ class _MoveInScreenState extends State<MoveInScreen> {
       setState(() {
         _vaults = n;
         _error = null;
+        for (final b in _pins) {
+          b.dispose();
+        }
+        _typing = 0;
         _pins
           ..clear()
-          ..addAll([for (var i = 0; i < n; i++) TextEditingController()]);
+          ..addAll([for (var i = 0; i < n; i++) PinBuffer()]);
       });
     } on FormatException {
       setState(() => _error = "That transfer code doesn't open this file.");
@@ -116,15 +125,19 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final code = VaultMover.parseCode(_code.text);
     final copy = _copy;
     if (code == null || copy == null) return;
-    final pins = _pins.map((c) => c.text).toList();
-    if (pins.any((p) => p.length < 6)) {
-      setState(() => _error = 'Use at least 6 characters for each PIN.');
+    if (_pins.any((p) => p.length < PinPolicy.minLength)) {
+      setState(() => _error = 'Use at least ${PinPolicy.minLength} digits for each PIN.');
       return;
     }
-    if (pins.toSet().length != pins.length) {
-      setState(() => _error = 'Each vault needs its own PIN.');
-      return;
+    for (var i = 0; i < _pins.length; i++) {
+      for (var j = i + 1; j < _pins.length; j++) {
+        if (_pins[i].sameAs(_pins[j])) {
+          setState(() => _error = 'Each vault needs its own PIN.');
+          return;
+        }
+      }
     }
+    final pins = [for (final b in _pins) b.take()];
     setState(() {
       _busy = true;
       _error = null;
@@ -133,9 +146,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
       await VaultContainer.completeTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins);
       _vaults = -1; // done: the copy is now the container
       final session = await vaults.unlockWithPin(pins.first);
-      for (final c in _pins) {
-        c.clear();
-      }
       _code.clear();
       await unlock.onSetupComplete();
       if (!mounted || session == null) return;
@@ -160,6 +170,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
           _busy = false;
           _error = 'The vault could not be moved in: $e';
         });
+      }
+    } finally {
+      for (final p in pins) {
+        CryptoPrimitives.wipe(p);
       }
     }
   }
@@ -207,8 +221,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
       1 => 'The file made with "Move to another phone or app" on the other phone or app.',
       2 => 'The code that was shown once, when the file was made.',
       _ => n == 1
-          ? 'For the vault on this phone. It can be the old one.'
-          : 'This file holds $n vaults: the one it was moved from, and its decoy. They can keep their old PINs.',
+          ? 'For the vault on this phone. It can be the old one, if it has at least ${PinPolicy.minLength} digits.'
+          : 'This file holds $n vaults: the one it was moved from, and its decoy. They can keep their old PINs '
+              'if those have at least ${PinPolicy.minLength} digits.',
     };
     return Scaffold(
       appBar: AppBar(
@@ -237,8 +252,21 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 _button('Continue', 'move-in-code-ok', _checkCode),
               ] else ...[
                 for (var i = 0; i < n; i++)
-                  _field(_pins[i], i == 0 ? 'PIN for the vault' : (i == 1 ? 'PIN for its decoy' : 'PIN for decoy $i'),
-                      key: 'move-in-pin-$i', obscure: true),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: PinField(
+                      key: Key('move-in-pin-$i'),
+                      buffer: _pins[i],
+                      hint: i == 0 ? 'PIN for the vault' : (i == 1 ? 'PIN for its decoy' : 'PIN for decoy $i'),
+                      active: _typing == i,
+                      onTap: () {
+                        FocusScope.of(context).unfocus();
+                        setState(() => _typing = i);
+                      },
+                    ),
+                  ),
+                PinPad(buffer: _pins[_typing.clamp(0, n - 1)], enabled: !_busy),
+                const SizedBox(height: 14),
                 _button('Move in', 'move-in-finish', _finish),
               ],
               if (_busy) ...[

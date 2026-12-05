@@ -28,6 +28,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'support/pins.dart';
 
 /// [jpeg] with every APP1 segment replaced by a minimal EXIF block that
 /// says [orientation].
@@ -73,7 +74,7 @@ void main() {
 
     const pin = 'camera-test-1';
     final svc = VaultService(storageDir: () async => dir);
-    await svc.create(pin: pin, initialChunks: 512);
+    await svc.create(pin: pb(pin), initialChunks: 512);
     final vault = VaultProvider(vaultService: svc);
     final unlock = UnlockProvider(vaultService: svc);
 
@@ -257,7 +258,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await hold(3);
     expect(await VaultRecorder.pending(), hasLength(1), reason: 'the cut-off video waits, encrypted');
-    await svc.unlockWithPin(pin);
+    await svc.unlockWithPin(pb(pin));
     expect(await vault.importRecordings(), 1);
     expect(items(VaultCategory.video), hasLength(2));
     final second = items(VaultCategory.video).firstWhere((i) => i.id != video.id);

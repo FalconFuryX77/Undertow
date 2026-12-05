@@ -24,3 +24,17 @@ How it was made:
   (k × 7) & 0xff.
 
 Nothing in it is real data or personal.
+
+`v34.bin` is a container written by the v3.4 code before Stage 3b (commit
+`0408d37`): PIN slots under one hardware HMAC, no hardware-cost slot.
+`test/pin_hardware_test.dart` opens it with the current code and checks the
+upgrade.
+
+- Device binding: `FixedDeviceBinding()` (all zeros), `KdfParams.testing`,
+  `growChunks: 8`, `initialChunks: 24` (1,572,864 bytes).
+- The real vault, PIN `real-pin-34`, holds `r0`: 70,000 bytes, byte k is
+  (k x 3) & 0xff. It hosts a decoy and has a duress PIN, `duress-pin-34`.
+- The decoy, PIN `decoy-pin-34`, holds `d0`: 100,000 bytes, byte k is
+  (k x 7) & 0xff.
+
+Nothing in it is real data or personal.

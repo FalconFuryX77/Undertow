@@ -5,10 +5,12 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/vault/bulk_crypto.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'support/pins.dart';
 
 /// A lock (a shake above all) must not wait for a long copy to finish
 /// (P7): imports, exports and moving the vault out stop at their next step.
@@ -83,24 +85,24 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('panic_lock');
     containerFile = File('${tmp.path}/c.bin');
     bulk = _GatedBulk();
-    crypto = VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8, bulk: bulk);
+    crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8, bulk: bulk);
   });
 
   tearDown(() async {
     await tmp.delete(recursive: true);
   });
 
-  Future<VaultSession> open() async => (await VaultContainer(containerFile, crypto).unlockWithPin(pin))!;
+  Future<VaultSession> open() async => (await VaultContainer(containerFile, crypto).unlockWithPin(pb(pin)))!;
 
   test('a lock stops an export at its next batch and deletes the half-written copy before the lock is done', () async {
-    final s = await VaultContainer.create(containerFile, crypto, pin: pin, initialChunks: 64);
+    final s = await VaultContainer.create(containerFile, crypto, pin: pb(pin), initialChunks: 64);
     final src = await sourceFile('big.bin', bigSize);
     final entry = await s.importFile(src, _meta('big'));
 
     final out = File('${tmp.path}/export.bin');
     bulk.gate = Completer<void>();
     bulk.opens = 0;
-    final export = s.exportTo(entry, out);
+    final export = s.exportTo(entry, FileExportSink(out));
     final exportResult = export.then<Object?>((_) => null, onError: (Object e) => e);
     await bulk.reached.future; // the second batch is being decrypted
     expect(await out.exists(), isTrue, reason: 'the first batch was written');
@@ -115,8 +117,37 @@ void main() {
     expect(bulk.opens, lessThanOrEqualTo(2), reason: 'no batch decrypted after the lock');
   });
 
+  test('an export the vault listed before writing is taken off the list again when a lock stops it', () async {
+    final s = await VaultContainer.create(containerFile, crypto, pin: pb(pin), initialChunks: 64);
+    final src = await sourceFile('big.bin', bigSize);
+    final entry = await s.importFile(src, _meta('big'));
+    final out = File('${tmp.path}/export2.bin');
+    final record = ExportRecord(id: 'e1', location: out.uri.toString(), title: 'big', at: DateTime(2026), size: bigSize);
+    bulk.gate = Completer<void>();
+    bulk.opens = 0;
+    final export = s.exportTo(
+      entry,
+      FileExportSink(out),
+      before: () => ExportLog.add(s, record),
+      onFailed: () => ExportLog.remove(s, record.id),
+    );
+    final exportResult = export.then<Object?>((_) => null, onError: (Object e) => e);
+    await bulk.reached.future;
+    expect(ExportLog.records(s).single.id, 'e1', reason: 'listed before the first byte was written');
+
+    final closing = s.close();
+    bulk.gate!.complete();
+    await closing;
+    expect(await exportResult, isA<StateError>());
+    expect(await out.exists(), isFalse);
+    bulk.gate = null;
+    final again = await open();
+    expect(ExportLog.records(again), isEmpty, reason: 'the deleted copy is not listed');
+    await again.close();
+  });
+
   test('a lock stops moving the vault out at once, and the code is never handed out', () async {
-    final s = await VaultContainer.create(containerFile, crypto, pin: pin, initialChunks: 32);
+    final s = await VaultContainer.create(containerFile, crypto, pin: pb(pin), initialChunks: 32);
     final copying = Completer<void>();
     final started = Completer<void>();
     var aborted = 0;
@@ -142,7 +173,7 @@ void main() {
   });
 
   test('a copy out queued behind a lock never starts', () async {
-    final s = await VaultContainer.create(containerFile, crypto, pin: pin, initialChunks: 32);
+    final s = await VaultContainer.create(containerFile, crypto, pin: pb(pin), initialChunks: 32);
     final src = await sourceFile('a.bin', 3 * ContainerLayout.chunkPayload);
     // Something long in the queue first, then the copy out, then the lock.
     final import = s.importFile(src, _meta('a')).then((_) {}, onError: (Object _) {});
@@ -156,7 +187,7 @@ void main() {
   });
 
   test('a lock stops a long import at its next batch; the vault opens as before', () async {
-    final s = await VaultContainer.create(containerFile, crypto, pin: pin, initialChunks: 64);
+    final s = await VaultContainer.create(containerFile, crypto, pin: pb(pin), initialChunks: 64);
     await s.upsertItem(_meta('note').copyWith(content: 'kept'));
     final src = await sourceFile('big.bin', bigSize);
 

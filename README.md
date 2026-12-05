@@ -21,7 +21,8 @@ SHA-256 of the signing certificate:
 
 ## How it protects your files 🔐
 
-* **Your PIN is the key.** Nothing about it is stored. The PIN (Unicode-normalised, so every keyboard gives the same key) goes through Argon2id (64 MiB) and then an HMAC under a non-exportable key in the phone's secure hardware (Android Keystore / StrongBox), so a copied vault can't be brute-forced on another machine.
+* **Your PIN is the key.** Nothing about it is stored. The PIN goes through Argon2id (64 MiB) and then a chain of HMAC operations under a non-exportable key in the phone's secure hardware (Android Keystore; StrongBox where it is fast enough), measured to take about a second on your phone. So a copied vault can't be brute-forced on another machine, and every guess on the phone itself, right or wrong, costs that second. On Android 15 and later the key works only while the phone is unlocked. Vaults from earlier versions are upgraded the first time their PIN is typed (see the [changelog](CHANGELOG.md)).
+* **The app's own keypad.** PINs are typed on a keypad the app draws, never through the phone's keyboard app, and kept as bytes that are wiped once used. It shows only dots, nothing changes on screen when a key is pressed, and nothing is given to accessibility services. New PINs need at least 8 digits; a passphrase (letters and symbols on the keypad) is stronger.
 * **Everything opens inside the app**, and nothing decrypted is ever written to storage:
   * **Video and audio** play through the phone's own media engine, fed from a private stream on `127.0.0.1` (random port, 256-bit secret path, closed with the player). Video goes full screen in landscape.
   * **PDFs and images** are decoded by Android in an *isolated process*: its own throwaway user id with no permissions, no network and no access to the vault. A booby-trapped file that compromises the decoder gets nothing. Password-protected PDFs open; on Android 15+ PDFs can be searched.
@@ -34,6 +35,8 @@ SHA-256 of the signing certificate:
 * **Decoys.** A second PIN opens a separate, ordinary-looking vault, and a decoy can have a decoy of its own (up to four vaults). No vault records whether it's "real": each follows the same rules and protects the vaults below it without being able to see the ones above.
 * **Duress PIN** (opt-in, behind a warning). Entered on the lock screen, it erases the vault that set it, for good, and opens its decoy as if it were the only vault.
 * **Rollback detection.** Restoring an older copy of the vault file is noticed and reported at the next unlock.
+* **Exports you can find and delete.** An export goes where you choose, and the vault lists it (Settings → What I exported), where the copy can be deleted later.
+* **This phone** (Settings): whether a screen lock is set, where the vault's hardware key lives, which apps can read the screen, which keyboard is in use, and how old the security patch is.
 * **Secure delete.** Deleted files and old index copies are overwritten with random data, and their keys are dropped. (Flash wear-levelling makes the overwrite best effort; the keys are gone either way.)
 * **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. Every lock also ends the app's process, so what can't be wiped (text such as the typed PIN) goes with it; the hidden recorder runs apart and carries on. It also locks on app switch or inactivity, and Android's cloud and device-to-device backups are off.
 
@@ -79,10 +82,13 @@ flutter run
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Unit / widget (desktop) | `flutter test` | Container format (including the format 1 migration, chains of decoys, duress), crypto, tamper detection, unlock flow, lockout, backup against a real server (history, pruning, previews, restore, Tor) |
+| Unit / widget (desktop) | `flutter test` | Container format (including the format 1 migration, the v3.4 upgrade with crashes at every step, chains of decoys, duress), the hardware cost of a guess, the minimum PIN length, the keypad, crypto, tamper detection, unlock flow, lockout, exports and their list, backup against a real server (history, pruning, previews, restore, Tor) |
 | Sync engine | `cd packages/sync_core && dart test` | End to end against the real server through a flaky link; dedup, resume, padding, chain checks, pruning |
 | Sync server | `cd server && python -m pytest -q -s` | API, auth, append-only, log ordering, recovery, resumability |
-| On-device core | `bash tool/device_test.sh integration_test/vault_device_test.dart <device>` | Real Keystore binding, native AES-GCM, production Argon2id, NFC, timings |
+| On-device core | `bash tool/device_test.sh integration_test/vault_device_test.dart <device>` | Real Keystore binding and the hardware chain (measured), upgrading a vault written the v3.4 way, a wrong PIN costing the full chain, native AES-GCM, production Argon2id, exports through the native writer, "This phone", timings |
+| Stage 3b in the app | `bash tool/stage3b_shots.sh <device>` | A vault left by v3.4 opened through the keypad and upgraded, the suggestions, "This phone", an export listed and deleted from the vault, earlier exports removed; screenshots into `build/tmp/stage3b_shots/` |
+| Exports into picked documents | `bash tool/saf_export_test.sh <device>` | Presses Save in Android's own picker: an export into a `content://` document, listed, deleted, reported gone; a lock during such an export deletes it before the lock completes |
+| Upload cut off by a lock | `bash tool/lock_upload_test.sh <device> [server log]` | Needs the sync server on the PC's port 8080. A lock ends the process mid-upload (Home); without the app being opened, the queue's background job finishes in a new process; the vault then finds everything on the server |
 | On-device UI flow | `bash tool/device_test.sh integration_test/app_flow_test.dart <device> [--dart-define=SYNC_SERVER=…]` | Setup → note → lock → covert reopen → wrong PIN → decoy → duress PIN → sandboxed image, screenshot protection; with a server, backup |
 | Viewers | `bash tool/device_test.sh integration_test/viewers_device_test.dart <device>` | Video/audio over the private stream, PDFs (locked, search), office files, text editing, tampered file refused, nothing left behind |
 | Recorder | `bash tool/recorder_phone_test.sh <device>` | Volume triggers with the screen on and off, the assistant button, recording while locked, staging format, moving into the vault |
@@ -95,7 +101,7 @@ flutter run
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.
 
-Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start), which process each part of the app runs in, and finding a waiting recording's owner from public keys alone. They are run by hand too; CI does not run them.
+Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start), which process each part of the app runs in, finding a waiting recording's owner from public keys alone, and that a background upload whose connection goes quiet ends by its deadline. They are run by hand too; CI does not run them.
 
 `flutter test` uninstalls the app when a device run ends, which erases its data. The `tool/` scripts therefore refuse to run if the app on the phone holds a vault (`tool/phone_guard.sh`).
 

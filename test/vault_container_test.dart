@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -8,6 +9,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'support/pins.dart';
 
 VaultItem _meta(String id, String title) => VaultItem(
   id: id,
@@ -34,7 +36,7 @@ void main() {
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('vault_test');
     containerFile = File('${tmp.path}/c.bin');
-    crypto = VaultCrypto(
+    crypto = VaultCrypto(minPinLength: 1, 
       binding: FixedDeviceBinding(),
       pinParams: KdfParams.testing,
       growChunks: 8,
@@ -49,7 +51,7 @@ void main() {
       VaultContainer.create(
         containerFile,
         crypto,
-        pin: pin,
+        pin: pb(pin),
         initialChunks: chunks,
       );
 
@@ -57,26 +59,26 @@ void main() {
     test("asking for the PIN again: only this vault's own PIN is yes, and nothing is destroyed", () async {
       final s = await createVault(chunks: 64);
       await s.upsertItem(_meta('n1', 'real note').copyWith(content: 'x'));
-      await s.createDecoy(pin: '111222');
-      await s.setDuressPin('duress-9');
+      await s.createDecoy(pin: pb('111222'));
+      await s.setDuressPin(pb('duress-9'));
 
-      expect(await s.isOwnPin('482913'), isTrue);
-      expect(await s.isOwnPin('000000'), isFalse, reason: 'a wrong PIN');
-      expect(await s.isOwnPin('111222'), isFalse, reason: "the decoy's PIN is not this vault's");
-      expect(await s.isOwnPin('duress-9'), isFalse, reason: 'the duress PIN');
+      expect(await s.isOwnPin(pb('482913')), isTrue);
+      expect(await s.isOwnPin(pb('000000')), isFalse, reason: 'a wrong PIN');
+      expect(await s.isOwnPin(pb('111222')), isFalse, reason: "the decoy's PIN is not this vault's");
+      expect(await s.isOwnPin(pb('duress-9')), isFalse, reason: 'the duress PIN');
       // The duress PIN typed into a confirmation must not have fired.
       expect(s.entries.map((e) => e.item.title), contains('real note'));
       await s.close();
       final c = VaultContainer(containerFile, crypto);
-      final again = await c.unlockWithPin('482913');
+      final again = await c.unlockWithPin(pb('482913'));
       expect(again, isNotNull, reason: 'the real vault must still exist');
       expect(again!.entries.map((e) => e.item.title), contains('real note'));
       await again.close();
 
       // Inside the decoy, the real PIN is just a wrong PIN.
-      final d = (await c.unlockWithPin('111222'))!;
-      expect(await d.isOwnPin('111222'), isTrue);
-      expect(await d.isOwnPin('482913'), isFalse);
+      final d = (await c.unlockWithPin(pb('111222')))!;
+      expect(await d.isOwnPin(pb('111222')), isTrue);
+      expect(await d.isOwnPin(pb('482913')), isFalse);
       await d.close();
     });
 
@@ -86,8 +88,8 @@ void main() {
       await s.close();
 
       final c = VaultContainer(containerFile, crypto);
-      expect(await c.unlockWithPin('000000'), isNull);
-      final s2 = await c.unlockWithPin('482913');
+      expect(await c.unlockWithPin(pb('000000')), isNull);
+      final s2 = await c.unlockWithPin(pb('482913'));
       expect(s2, isNotNull);
       expect(s2!.entries.single.item.content, 'secret note');
       await s2.close();
@@ -109,7 +111,7 @@ void main() {
     test('a different device cannot unlock even with the right PIN', () async {
       final s = await createVault();
       await s.close();
-      final otherDevice = VaultCrypto(
+      final otherDevice = VaultCrypto(minPinLength: 1, 
         binding: FixedDeviceBinding(Uint8List.fromList(List.filled(32, 9))),
         pinParams: KdfParams.testing,
       );
@@ -117,51 +119,36 @@ void main() {
         await VaultContainer(
           containerFile,
           otherDevice,
-        ).unlockWithPin('482913'),
+        ).unlockWithPin(pb('482913')),
         isNull,
       );
     });
 
-    test('passphrases are NFC-normalised; older un-normalised ones still open and get re-stored', () async {
-      // A stand-in for Android's normaliser: composes e + combining acute.
-      Future<String> nfc(String s) async => s.replaceAll('é', 'é');
-      final normalising = VaultCrypto(
-        binding: FixedDeviceBinding(),
-        pinParams: KdfParams.testing,
-        growChunks: 8,
-        normalize: nfc,
-      );
-      const decomposed = 'café secret';
-      const composed = 'café secret';
-      // Set up by an older version: the PIN used exactly as typed.
-      final old = await VaultContainer.create(containerFile, crypto, pin: decomposed, initialChunks: 16);
-      await old.close();
-      expect(await VaultContainer(containerFile, normalising).unlockWithPin(composed), isNull,
-          reason: 'not yet re-stored under the normalised form');
-      final s = (await VaultContainer(containerFile, normalising).unlockWithPin(decomposed))!;
-      await s.close();
-      // Now either keyboard's form opens it.
-      for (final pin in [composed, decomposed]) {
-        final again = await VaultContainer(containerFile, normalising).unlockWithPin(pin);
-        expect(again, isNotNull, reason: pin);
-        await again!.close();
+    test('a PIN typed as bytes gives exactly the key the text path gave (existing vaults keep opening)', () async {
+      // What v3.4 and earlier computed from the PIN as a String: "p:" + text,
+      // UTF-8, through Argon2id, one hardware HMAC, HKDF.
+      final salt = Uint8List.fromList(List.generate(32, (i) => i));
+      final binding = FixedDeviceBinding();
+      Future<Uint8List> oldKek(String pin) async {
+        final stretched = await CryptoPrimitives.argon2id(utf8.encode('p:$pin'), salt, KdfParams.testing);
+        return CryptoPrimitives.hkdf(await binding.bind(stretched), salt: salt, info: 'sv/pin-kek');
       }
-      // A vault set up now opens with both forms from the start.
-      await containerFile.delete();
-      final fresh = await VaultContainer.create(containerFile, normalising, pin: composed, initialChunks: 16);
-      await fresh.close();
-      final viaOther = await VaultContainer(containerFile, normalising).unlockWithPin(decomposed);
-      expect(viaOther, isNotNull);
-      await viaOther!.close();
+
+      for (final pin in ['482913', 'correct horse battery', r'P@ss w0rd!~`|\\']) {
+        final keys = await crypto.derive(pb(pin), salt, null);
+        expect(keys.legacy, await oldKek(pin), reason: pin);
+        expect(keys.current, isNull, reason: 'no hardware cost given');
+        keys.wipe();
+      }
     });
 
     test('changing the PIN retires the old one', () async {
       final s = await createVault();
-      await s.changePin('99887766');
+      await s.changePin(pb('99887766'));
       await s.close();
       final c = VaultContainer(containerFile, crypto);
-      expect(await c.unlockWithPin('482913'), isNull);
-      final s2 = await c.unlockWithPin('99887766');
+      expect(await c.unlockWithPin(pb('482913')), isNull);
+      final s2 = await c.unlockWithPin(pb('99887766'));
       expect(s2, isNotNull);
       await s2!.close();
     });
@@ -176,7 +163,7 @@ void main() {
       expect(await s.readAll(entry), await src.readAsBytes());
 
       final out = File('${tmp.path}/out.bin');
-      await s.exportTo(entry, out);
+      await s.exportTo(entry, FileExportSink(out));
       expect(await out.readAsBytes(), await src.readAsBytes());
       await s.close();
     });
@@ -211,7 +198,7 @@ void main() {
       final s2 = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('482913'))!;
+      ).unlockWithPin(pb('482913')))!;
       await expectLater(
         s2.readAll(s2.entryById('a')!),
         throwsA(isA<TamperedDataException>()),
@@ -245,7 +232,7 @@ void main() {
       final s2 = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('482913'))!;
+      ).unlockWithPin(pb('482913')))!;
       await expectLater(
         s2.readAll(s2.entryById('a')!),
         throwsA(isA<TamperedDataException>()),
@@ -279,7 +266,7 @@ void main() {
         await s.delete('gone');
         await s.upsertItem(s.entryById('keep')!.item.copyWith(title: 'renamed after delete'));
         await s.close();
-        final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+        final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
         expect(s2.entries.map((e) => e.item.id), ['keep']);
         expect(await s2.readAll(s2.entryById('keep')!), await File('${tmp.path}/keep').readAsBytes());
         await s2.close();
@@ -305,7 +292,7 @@ void main() {
       final newChunks = fresh.extents.expand((e) => e.chunks).toSet();
       expect(oldExtents.where(newChunks.contains), isEmpty, reason: 'written to fresh chunks');
       await s.close();
-      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
       expect(await s2.readAll(s2.entryById('t')!), edited);
       expect(s2.entryById('t')!.item.title, 'notes v2.txt');
       expect(await s2.readAll(s2.entryById('other')!), await File('${tmp.path}/other').readAsBytes());
@@ -319,7 +306,7 @@ void main() {
       expect(e.byteLength, data.length);
       expect(await s.readRange(e, 65500, 20), data.sublist(65500, 65520));
       await s.close();
-      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
       expect(await s2.readAll(s2.entryById('m')!), data);
       await s2.close();
     });
@@ -335,7 +322,7 @@ void main() {
       final s2 = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('482913'))!;
+      ).unlockWithPin(pb('482913')))!;
       expect((await s2.readAll(s2.entryById('a')!)).length, 65508 * 6);
       await s2.close();
     });
@@ -351,7 +338,7 @@ void main() {
       final s2 = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('482913'))!;
+      ).unlockWithPin(pb('482913')))!;
       expect(s2.entries.length, 30);
       await s2.close();
     });
@@ -389,7 +376,7 @@ void main() {
       await s.putExtra('a', 1);
       await s.putExtras({'a': null, 'b': {'x': 2}, 'c': [3]});
       await s.close();
-      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
       expect(s2.extras.containsKey('a'), isFalse);
       expect(s2.extras['b'], {'x': 2});
       expect(s2.extras['c'], [3]);
@@ -399,14 +386,14 @@ void main() {
 
   group('review fixes', () {
     Future<VaultSession> reopen(String pin) async =>
-        (await VaultContainer(containerFile, crypto).unlockWithPin(pin))!;
+        (await VaultContainer(containerFile, crypto).unlockWithPin(pb(pin)))!;
 
     test('setup builds the container under a temporary name and leaves none behind', () async {
       final s = await createVault();
       expect(await File('${containerFile.path}.tmp').exists(), isFalse);
       await s.importBytes(Uint8List.fromList([1, 2, 3]), _meta('x', 'x'));
       await s.close();
-      final r = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+      final r = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
       expect(await r.readAll(r.entryById('x')!), [1, 2, 3]);
       await r.close();
     });
@@ -417,7 +404,7 @@ void main() {
       // had to grow the file.
       final s = await createVault(chunks: 64);
       await s.importFile(await sourceFile('r1', 65508 * 4), _meta('r1', 'r1'));
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       await s.importFile(await sourceFile('r2', 65508 * 4, seed: 2), _meta('r2', 'r2'));
       await s.importFile(await sourceFile('r3', 65508 * 2, seed: 3), _meta('r3', 'r3'));
       await s.close();
@@ -434,7 +421,7 @@ void main() {
     test('a lock arriving mid-save never loses the edit (with a decoy)', () async {
       for (var round = 0; round < 6; round++) {
         final s = await createVault(chunks: 32);
-        await s.createDecoy(pin: '111222');
+        await s.createDecoy(pin: pb('111222'));
         await s.importBytes(Uint8List.fromList(List.filled(90000, 1)), _meta('t', 't.txt'));
         final edited = Uint8List.fromList(List.filled(70000 + round, 2));
         final item = s.entryById('t')!.item;
@@ -518,12 +505,12 @@ void main() {
         await sourceFile('real', 70000),
         _meta('real', 'real-file'),
       );
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       expect(s.hasDecoy, isTrue);
       await s.close();
 
       final c = VaultContainer(containerFile, crypto);
-      final d = (await c.unlockWithPin('111222'))!;
+      final d = (await c.unlockWithPin(pb('111222')))!;
       expect(d.entries, isEmpty);
       expect(d.hasDecoy, isFalse);
       await d.close();
@@ -534,36 +521,36 @@ void main() {
       // it shows the stand-in.
       final pins = ['482913', 'pin-a-1', 'pin-b-2', 'pin-c-3'];
       final s = await createVault(chunks: 24);
-      await s.createDecoy(pin: pins[1]);
+      await s.createDecoy(pin: pb(pins[1]));
       await s.close();
       for (var i = 1; i < 3; i++) {
-        final v = (await VaultContainer(containerFile, crypto).unlockWithPin(pins[i]))!;
-        await v.createDecoy(pin: pins[i + 1]);
+        final v = (await VaultContainer(containerFile, crypto).unlockWithPin(pb(pins[i])))!;
+        await v.createDecoy(pin: pb(pins[i + 1]));
         await v.close();
       }
-      final d = (await VaultContainer(containerFile, crypto).unlockWithPin(pins[3]))!;
+      final d = (await VaultContainer(containerFile, crypto).unlockWithPin(pb(pins[3])))!;
       expect(d.canManageDecoy, isFalse);
       expect(d.showsDecoy, isFalse, reason: 'looks like a lone vault');
       // The real PIN is accepted like any free PIN: no "already in use".
-      await d.standInDecoySetup('482913', shown: true);
+      await d.standInDecoySetup(pb('482913'), shown: true);
       expect(d.showsDecoy, isTrue);
       // Its own PIN is refused, as a lone vault refuses its own.
-      await expectLater(d.standInDecoySetup(pins[3], shown: true), throwsA(isA<CredentialInUseException>()));
-      await d.standInDecoySetup('765432', shown: true);
+      await expectLater(d.standInDecoySetup(pb(pins[3]), shown: true), throwsA(isA<CredentialInUseException>()));
+      await d.standInDecoySetup(pb('765432'), shown: true);
       // A duress PIN too, like a vault with a real decoy.
-      await d.setDuressPin('duress-x');
+      await d.setDuressPin(pb('duress-x'));
       expect(d.hasDuressPin, isTrue);
       await d.close();
       final c = VaultContainer(containerFile, crypto);
-      expect(await c.unlockWithPin('765432'), isNull, reason: 'the stand-in PIN opens nothing');
-      expect(await c.unlockWithPin('duress-x'), isNull, reason: 'nor does its duress PIN, which destroys nothing');
-      final d2 = (await c.unlockWithPin(pins[3]))!;
+      expect(await c.unlockWithPin(pb('765432')), isNull, reason: 'the stand-in PIN opens nothing');
+      expect(await c.unlockWithPin(pb('duress-x')), isNull, reason: 'nor does its duress PIN, which destroys nothing');
+      final d2 = (await c.unlockWithPin(pb(pins[3])))!;
       expect(d2.hasDuressPin, isTrue);
-      await d2.standInDecoySetup('', shown: false);
+      await d2.standInDecoySetup(pb(''), shown: false);
       expect(d2.showsDecoy, isFalse);
       expect(d2.hasDuressPin, isFalse);
       await d2.close();
-      final r = (await c.unlockWithPin('482913'))!;
+      final r = (await c.unlockWithPin(pb('482913')))!;
       expect(r.hasDecoy, isTrue, reason: 'the real vault is untouched');
       await r.close();
     });
@@ -571,7 +558,7 @@ void main() {
     test('decoy cannot reuse the real PIN', () async {
       final s = await createVault();
       await expectLater(
-        s.createDecoy(pin: '482913'),
+        s.createDecoy(pin: pb('482913')),
         throwsA(isA<CredentialInUseException>()),
       );
       await s.close();
@@ -581,14 +568,14 @@ void main() {
       final s = await createVault(chunks: 12);
       final realSrc = await sourceFile('real', 65508 * 3, seed: 5);
       await s.importFile(realSrc, _meta('real', 'real'));
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       await s.close();
 
       // Fill the decoy past its ceiling so it has to grow the container.
       final d = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('111222'))!;
+      ).unlockWithPin(pb('111222')))!;
       for (var i = 0; i < 4; i++) {
         await d.importFile(
           await sourceFile('d$i', 65508 * 3, seed: 10 + i),
@@ -600,7 +587,7 @@ void main() {
       final r = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('482913'))!;
+      ).unlockWithPin(pb('482913')))!;
       expect(
         await r.readAll(r.entryById('real')!),
         await realSrc.readAsBytes(),
@@ -615,7 +602,7 @@ void main() {
       final d2 = (await VaultContainer(
         containerFile,
         crypto,
-      ).unlockWithPin('111222'))!;
+      ).unlockWithPin(pb('111222')))!;
       for (var i = 0; i < 4; i++) {
         expect((await d2.readAll(d2.entryById('d$i')!)).length, 65508 * 3);
       }
@@ -624,11 +611,11 @@ void main() {
 
     test('removing the decoy retires its PIN', () async {
       final s = await createVault();
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       await s.removeDecoy();
       await s.close();
       expect(
-        await VaultContainer(containerFile, crypto).unlockWithPin('111222'),
+        await VaultContainer(containerFile, crypto).unlockWithPin(pb('111222')),
         isNull,
       );
     });
@@ -637,9 +624,9 @@ void main() {
       test('a damaged decoy ($damage) never locks the real vault out, nor gets overwritten', () async {
         final s = await createVault(chunks: 32);
         await s.importBytes(Uint8List(5000), _meta('r1', 'real'));
-        await s.createDecoy(pin: '111222');
+        await s.createDecoy(pin: pb('111222'));
         await s.close();
-        final d = (await VaultContainer(containerFile, crypto).unlockWithPin('111222'))!;
+        final d = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('111222')))!;
         await d.importBytes(Uint8List.fromList(List.generate(200000, (i) => i % 251)), _meta('d1', 'decoy file'));
         final decoyRecord = d.debugChunks.keys.single;
         final decoyIndex = d.debugChunks[decoyRecord]!.index;
@@ -662,7 +649,7 @@ void main() {
         await raf.close();
         final before = await containerFile.readAsBytes();
 
-        final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+        final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
         expect(s2.hasDecoy, isTrue);
         expect(s2.decoyDamaged, isTrue);
         expect((await s2.readAll(s2.entryById('r1')!)).length, 5000);
@@ -681,17 +668,17 @@ void main() {
           expect(after.sublist(o, o + ContainerLayout.chunkSize), before.sublist(o, o + ContainerLayout.chunkSize),
               reason: 'chunk $c may be the decoy\'s and must be untouched');
         }
-        await expectLater(s2.changeDecoyPin('333444'), throwsA(isA<VaultCorruptedException>()));
+        await expectLater(s2.changeDecoyPin(pb('333444')), throwsA(isA<VaultCorruptedException>()));
         // It can be removed and set up again.
         await s2.removeDecoy();
         expect(s2.hasDecoy, isFalse);
-        await s2.createDecoy(pin: '555666');
+        await s2.createDecoy(pin: pb('555666'));
         await s2.close();
-        expect(await VaultContainer(containerFile, crypto).unlockWithPin('111222'), isNull);
-        final d2 = (await VaultContainer(containerFile, crypto).unlockWithPin('555666'))!;
+        expect(await VaultContainer(containerFile, crypto).unlockWithPin(pb('111222')), isNull);
+        final d2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('555666')))!;
         expect(d2.entries, isEmpty);
         await d2.close();
-        final s3 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+        final s3 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
         expect(s3.decoyDamaged, isFalse);
         expect(s3.entries, hasLength(6));
         await s3.close();
@@ -702,15 +689,15 @@ void main() {
       final s = await createVault(chunks: 32);
       final photo = Uint8List.fromList(List.generate(150000, (i) => i % 253));
       await s.importBytes(photo, _meta('p1', 'photo.jpg'));
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       await s.close();
-      final d = (await VaultContainer(containerFile, crypto).unlockWithPin('111222'))!;
+      final d = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('111222')))!;
       await d.importBytes(Uint8List.fromList([1, 2, 3]), _meta('d1', 'decoy.txt'));
       await d.close();
 
       final original = await containerFile.readAsBytes();
       final copy = File('${tmp.path}/moved.bin');
-      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin('482913'))!;
+      final s2 = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
       final code = await s2.exportForTransfer((offset, slot) async {
         final bytes = await containerFile.readAsBytes();
         bytes.setRange(offset, offset + slot.length, slot);
@@ -721,28 +708,28 @@ void main() {
       expect(await containerFile.readAsBytes(), original, reason: 'the container itself is untouched');
 
       // The other phone: a different hardware key.
-      final other = VaultCrypto(
+      final other = VaultCrypto(minPinLength: 1, 
         binding: FixedDeviceBinding(Uint8List.fromList(List.filled(32, 7))),
         pinParams: KdfParams.testing,
         growChunks: 8,
       );
-      expect(await VaultContainer(copy, other).unlockWithPin('482913'), isNull,
+      expect(await VaultContainer(copy, other).unlockWithPin(pb('482913')), isNull,
           reason: 'PINs are bound to the old phone');
       await expectLater(VaultContainer.transferVaultCount(copy, Uint8List(16)), throwsFormatException);
       expect(await VaultContainer.transferVaultCount(copy, code), 2);
       final dest = File('${tmp.path}/other/thumbnails.cache');
       await expectLater(
-        VaultContainer.completeTransfer(copy, dest, other, code, ['same', 'same']),
+        VaultContainer.completeTransfer(copy, dest, other, code, [pb('same'), pb('same')]),
         throwsA(isA<CredentialInUseException>()),
       );
-      await VaultContainer.completeTransfer(copy, dest, other, code, ['new-real-pin', 'new-decoy-pin']);
+      await VaultContainer.completeTransfer(copy, dest, other, code, [pb('new-real-pin'), pb('new-decoy-pin')]);
       expect(await copy.exists(), isFalse);
 
-      final real = (await VaultContainer(dest, other).unlockWithPin('new-real-pin'))!;
+      final real = (await VaultContainer(dest, other).unlockWithPin(pb('new-real-pin')))!;
       expect(await real.readAll(real.entryById('p1')!), photo);
       expect(real.hasDecoy, isTrue);
       await real.close();
-      final decoy = (await VaultContainer(dest, other).unlockWithPin('new-decoy-pin'))!;
+      final decoy = (await VaultContainer(dest, other).unlockWithPin(pb('new-decoy-pin')))!;
       expect(decoy.entries.single.item.id, 'd1');
       await decoy.close();
       // The transfer slot is gone: the code no longer opens anything.
@@ -752,14 +739,14 @@ void main() {
     test('with or without a decoy, the file has the same shape', () async {
       final s = await createVault();
       final sizeNoDecoy = await containerFile.length();
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       expect(await containerFile.length(), sizeNoDecoy);
       await s.close();
     });
   });
 
   group('format 2', () {
-    Future<VaultSession?> tryOpen(String pin) => VaultContainer(containerFile, crypto).unlockWithPin(pin);
+    Future<VaultSession?> tryOpen(String pin) => VaultContainer(containerFile, crypto).unlockWithPin(pb(pin));
     Future<VaultSession> open(String pin) async => (await tryOpen(pin))!;
     Uint8List pattern(int n, int mult) => Uint8List.fromList(List.generate(n, (k) => (k * mult) & 0xff));
 
@@ -801,7 +788,7 @@ void main() {
       // The migrated vault can replace its decoy with one that can nest.
       await r2.removeDecoy();
       expect(r2.canManageDecoy, isTrue);
-      await r2.createDecoy(pin: 'new-decoy');
+      await r2.createDecoy(pin: pb('new-decoy'));
       await r2.close();
       expect(await tryOpen('decoy-pin-v1'), isNull);
       final d2 = await open('new-decoy');
@@ -816,7 +803,7 @@ void main() {
       final pins = ['482913', 'pin-a-1', 'pin-b-2', 'pin-c-3'];
       final s = await createVault(chunks: 24);
       await s.importBytes(pattern(150000, 3), _meta('f0', 'f0'));
-      await s.createDecoy(pin: pins[1]);
+      await s.createDecoy(pin: pb(pins[1]));
       await s.close();
       for (var i = 1; i < 4; i++) {
         final v = await open(pins[i]);
@@ -825,7 +812,7 @@ void main() {
         await v.importBytes(pattern(150000, 3 + i), _meta('f$i', 'f$i'));
         if (i < 3) {
           expect(v.canManageDecoy, isTrue);
-          await v.createDecoy(pin: pins[i + 1]);
+          await v.createDecoy(pin: pb(pins[i + 1]));
         } else {
           expect(v.canManageDecoy, isFalse, reason: 'four records, four vaults');
         }
@@ -869,7 +856,7 @@ void main() {
       }
       final r2 = await open(pins[0]);
       expect(r2.entries, hasLength(3));
-      await r2.createDecoy(pin: 'again-1');
+      await r2.createDecoy(pin: pb('again-1'));
       await r2.close();
       await (await open('again-1')).close();
     });
@@ -882,7 +869,7 @@ void main() {
       }
       expect(s.debugChunks.values.single.all.reduce(min), lessThan(5), reason: 'a lone vault fills from the bottom');
       final progress = <double>[];
-      await s.createDecoy(pin: '111222', onProgress: progress.add);
+      await s.createDecoy(pin: pb('111222'), onProgress: progress.add);
       expect(progress.last, 1.0);
       final host = s.debugChunks.values.first.all;
       expect(host.reduce(min), greaterThan(20), reason: 'now at the top');
@@ -909,16 +896,16 @@ void main() {
     test('the duress PIN destroys the vault that set it and opens its decoy, which takes its space', () async {
       final s = await createVault(chunks: 32);
       await s.importBytes(pattern(200000, 3), _meta('secret', 'secret'));
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       expect(s.hasDuressPin, isFalse);
       // It can't be a PIN that opens something, and nothing can take it.
-      await expectLater(s.setDuressPin('482913'), throwsA(isA<CredentialInUseException>()));
-      await expectLater(s.setDuressPin('111222'), throwsA(isA<CredentialInUseException>()));
-      await s.setDuressPin('999000');
-      await s.setDuressPin('999000');
+      await expectLater(s.setDuressPin(pb('482913')), throwsA(isA<CredentialInUseException>()));
+      await expectLater(s.setDuressPin(pb('111222')), throwsA(isA<CredentialInUseException>()));
+      await s.setDuressPin(pb('999000'));
+      await s.setDuressPin(pb('999000'));
       expect(s.hasDuressPin, isTrue);
-      await expectLater(s.changeDecoyPin('999000'), throwsA(isA<CredentialInUseException>()));
-      await expectLater(s.changePin('999000'), throwsA(isA<CredentialInUseException>()));
+      await expectLater(s.changeDecoyPin(pb('999000')), throwsA(isA<CredentialInUseException>()));
+      await expectLater(s.changePin(pb('999000')), throwsA(isA<CredentialInUseException>()));
       await s.close();
       final d = await open('111222');
       await d.importBytes(pattern(100000, 5), _meta('decoy', 'decoy'));
@@ -963,12 +950,12 @@ void main() {
     test('a duress PIN inside a chain leaves the vaults above it alone', () async {
       final s = await createVault(chunks: 48);
       await s.importBytes(pattern(300000, 3), _meta('top', 'top'));
-      await s.createDecoy(pin: 'pin-a-1');
+      await s.createDecoy(pin: pb('pin-a-1'));
       await s.close();
       final a = await open('pin-a-1');
       await a.importBytes(pattern(150000, 4), _meta('a', 'a'));
-      await a.createDecoy(pin: 'pin-b-2');
-      await a.setDuressPin('duress-a');
+      await a.createDecoy(pin: pb('pin-b-2'));
+      await a.setDuressPin(pb('duress-a'));
       await a.close();
       final b0 = await open('pin-b-2');
       await b0.importBytes(pattern(100000, 5), _meta('b', 'b'));
@@ -998,15 +985,15 @@ void main() {
 
     test('the duress PIN needs a decoy, goes with it, and can be removed', () async {
       final s = await createVault();
-      await expectLater(s.setDuressPin('999000'), throwsStateError);
-      await s.createDecoy(pin: '111222');
-      await s.setDuressPin('999000');
+      await expectLater(s.setDuressPin(pb('999000')), throwsStateError);
+      await s.createDecoy(pin: pb('111222'));
+      await s.setDuressPin(pb('999000'));
       await s.removeDuressPin();
       expect(s.hasDuressPin, isFalse);
       await s.close();
       expect(await tryOpen('999000'), isNull);
       final s2 = await open('482913');
-      await s2.setDuressPin('999000');
+      await s2.setDuressPin(pb('999000'));
       await s2.removeDecoy();
       expect(s2.hasDuressPin, isFalse);
       await s2.close();
@@ -1017,11 +1004,11 @@ void main() {
     test('moving a chain of decoys moves them all; a duress PIN, bound to the old phone, stays behind', () async {
       final s = await createVault(chunks: 32);
       await s.importBytes(pattern(100000, 3), _meta('top', 'top'));
-      await s.createDecoy(pin: 'pin-a-1');
-      await s.setDuressPin('duress-0');
+      await s.createDecoy(pin: pb('pin-a-1'));
+      await s.setDuressPin(pb('duress-0'));
       await s.close();
       final a = await open('pin-a-1');
-      await a.createDecoy(pin: 'pin-b-2');
+      await a.createDecoy(pin: pb('pin-b-2'));
       await a.close();
 
       final copy = File('${tmp.path}/moved.bin');
@@ -1032,22 +1019,22 @@ void main() {
         await copy.writeAsBytes(bytes, flush: true);
       });
       await s2.close();
-      final other = VaultCrypto(
+      final other = VaultCrypto(minPinLength: 1, 
         binding: FixedDeviceBinding(Uint8List.fromList(List.filled(32, 7))),
         pinParams: KdfParams.testing,
         growChunks: 8,
       );
       expect(await VaultContainer.transferVaultCount(copy, code), 3);
       final dest = File('${tmp.path}/other/c.bin');
-      await VaultContainer.completeTransfer(copy, dest, other, code, ['n0', 'n1', 'n2']);
+      await VaultContainer.completeTransfer(copy, dest, other, code, [pb('n0'), pb('n1'), pb('n2')]);
       final c = VaultContainer(dest, other);
-      final r = (await c.unlockWithPin('n0'))!;
+      final r = (await c.unlockWithPin(pb('n0')))!;
       expect(await r.readAll(r.entryById('top')!), pattern(100000, 3));
       expect(r.hasDuressPin, isFalse);
       await r.close();
-      expect(await c.unlockWithPin('duress-0'), isNull);
+      expect(await c.unlockWithPin(pb('duress-0')), isNull);
       for (final p in ['n1', 'n2']) {
-        await (await c.unlockWithPin(p))!.close();
+        await (await c.unlockWithPin(pb(p)))!.close();
       }
     });
   });

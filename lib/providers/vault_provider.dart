@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 import '../models/vault_item.dart';
 import '../recorder/vault_recorder.dart';
+import '../services/export_store.dart';
 import '../services/vault_service.dart';
 import '../vault/vault_container.dart';
 import '../viewers/file_kind.dart';
@@ -473,23 +473,32 @@ class VaultProvider extends ChangeNotifier {
     return entry.item;
   }
 
-  /// Writes a decrypted copy to [destinationDir]. This deliberately leaves
-  /// plaintext outside the vault, so only call it on explicit user request.
-  Future<File?> exportFile(VaultItem item, Directory destinationDir) async {
+  /// Writes a decrypted copy into [destination] (a document the user picked
+  /// at [location]). This deliberately leaves plaintext outside the vault, so
+  /// only call it on explicit user request.
+  ///
+  /// The copy is listed in the vault ("What I exported", see [ExportLog])
+  /// before a byte is written, so no copy exists that the vault doesn't
+  /// know of; on failure, or if the vault locks meanwhile, the half-written
+  /// copy is deleted and the entry removed, before the lock completes.
+  Future<bool> exportFile(VaultItem item, ExportSink destination, {required String location}) async {
     final session = _session;
     final entry = session.entryById(item.id);
-    if (entry == null || entry.fileKey == null) return null;
-    // Never overwrite an earlier export with the same name.
-    final base = p.basenameWithoutExtension(item.title);
-    final ext = p.extension(item.title);
-    var out = File(p.join(destinationDir.path, '$base$ext'));
-    for (var n = 1; await out.exists(); n++) {
-      out = File(p.join(destinationDir.path, '$base ($n)$ext'));
-    }
-    // On failure, or if the vault locks meanwhile, exportTo deletes the
-    // half-written copy itself, before the lock completes.
-    await _vault.whileBusy(() => session.exportTo(entry, out));
-    return out;
+    if (entry == null || entry.fileKey == null) return false;
+    final record = ExportRecord(
+      id: _uuid.v4(),
+      location: location,
+      title: item.title,
+      at: DateTime.now(),
+      size: entry.byteLength,
+    );
+    await _vault.whileBusy(() => session.exportTo(
+          entry,
+          destination,
+          before: () => ExportLog.add(session, record),
+          onFailed: () => ExportLog.remove(session, record.id),
+        ));
+    return true;
   }
 
   Future<void> deleteItem(VaultItem item) async {

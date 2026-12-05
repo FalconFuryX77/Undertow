@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
 import '../models/vault_state.dart';
@@ -7,6 +8,10 @@ import '../services/auth_service.dart';
 import '../services/security_channel_service.dart';
 import '../services/shake_detector.dart';
 import '../services/vault_service.dart';
+import '../vault/crypto_primitives.dart';
+import '../vault/pin_policy.dart';
+import '../vault/platform_keys.dart' show KeystoreUnavailableException;
+import '../vault/vault_container.dart';
 
 /// Drives unlocking and locking: PIN entry, lockout after failed attempts,
 /// auto-lock, and the hard-shake lock.
@@ -154,12 +159,30 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── PIN ─────────────────────────────────────────────────
 
-  Future<bool> verifyPin(String pin) async {
+  /// The vault now open was opened with a PIN shorter than
+  /// [PinPolicy.minLength]: the vault suggests a longer one (one line it
+  /// can dismiss). In memory only; cleared by the next lock.
+  bool shortPinSuggested = false;
+
+  /// The last check failed because the phone's keystore did not answer (not
+  /// a wrong PIN, not counted). The lock screen says so.
+  bool keystoreTrouble = false;
+
+  void dismissShortPinSuggestion() {
+    shortPinSuggested = false;
+    notifyListeners();
+  }
+
+  /// Checks [pin] (bytes from the app's keypad), and wipes it as soon as the
+  /// vault has been tried with it.
+  Future<bool> verifyPin(Uint8List pin) async {
     if (state == UnlockState.lockout || state == UnlockState.authenticating) {
+      CryptoPrimitives.wipe(pin);
       return false;
     }
     // Busy before the first await, so a burst of submissions can't get
     // several guesses in flight at once.
+    keystoreTrouble = false;
     state = UnlockState.authenticating;
     notifyListeners();
     // A lockout may have started while a vault was open (refused PIN
@@ -172,12 +195,19 @@ class UnlockProvider extends ChangeNotifier {
       // than leaving the screen stuck "authenticating".
     }
     if (lockoutEnd != null) {
+      CryptoPrimitives.wipe(pin);
       _startLockoutCountdown(max(1, lockoutEnd.difference(DateTime.now()).inSeconds));
       return false;
     }
 
+    final short = pin.length < PinPolicy.minLength;
     try {
-      final session = await _vault.unlockWithPin(pin);
+      final VaultSession? session;
+      try {
+        session = await _vault.unlockWithPin(pin);
+      } finally {
+        CryptoPrimitives.wipe(pin);
+      }
       if (session != null) {
         if (_backgrounded && _shouldLockInBackground) {
           // The app was sent to the background while the PIN was being
@@ -188,10 +218,21 @@ class UnlockProvider extends ChangeNotifier {
           unawaited(_endAfterLock(Future.value()));
           return false;
         }
+        shortPinSuggested = short;
         await _onSuccessfulUnlock();
         return true;
       }
-    } catch (_) {}
+    } on KeystoreUnavailableException {
+      // Not a wrong PIN: the phone's keystore failed. Counting it would let
+      // a flaky keystore lock the owner out of a vault it can't even test.
+      keystoreTrouble = true;
+      state = UnlockState.locked;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      // Anything else (a damaged or missing vault file) counts as a failed
+      // attempt, as before.
+    }
     try {
       await _onFailedAttempt();
     } finally {
@@ -284,6 +325,7 @@ class UnlockProvider extends ChangeNotifier {
   void removeBeforeLock(VoidCallback cb) => _beforeLock.remove(cb);
 
   void _resetLockState() {
+    shortPinSuggested = false;
     _inactivityTimer?.cancel();
     _suppressedPauseTimer?.cancel();
     _stopShakeWatch();

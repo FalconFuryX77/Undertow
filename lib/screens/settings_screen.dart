@@ -14,6 +14,10 @@ import 'hidden_recorder_screen.dart';
 import 'recorder_screen.dart';
 import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
+import '../vault/crypto_primitives.dart';
+import 'export_log_screen.dart';
+import 'phone_screen.dart';
+import 'pin_dialogs.dart';
 
 /// Security & Preferences Settings Screen.
 ///
@@ -79,13 +83,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _guarded(Future<void> Function() action) async {
     final session = _session;
     if (session == null) return;
-    final pin = await showDialog<String>(context: context, builder: (_) => const _CurrentPinDialog());
-    if (pin == null || !mounted) return;
+    final pin = await askCurrentPin(context);
+    if (pin == null) return;
+    if (!mounted) {
+      CryptoPrimitives.wipe(pin);
+      return;
+    }
     final bool ok;
     try {
       ok = await session.isOwnPin(pin);
     } catch (_) {
       return; // the vault locked while the PIN was being checked
+    } finally {
+      CryptoPrimitives.wipe(pin);
     }
     if (!mounted) return;
     if (!ok) {
@@ -96,11 +106,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await action();
   }
 
-  /// Asks for a new PIN twice. Returns null if cancelled.
-  Future<String?> _askNewPin(String title, String hint) => showDialog<String>(
-    context: context,
-    builder: (_) => _NewPinDialog(title: title, hint: hint),
-  );
+  /// Asks for a new PIN twice (as bytes; wiped by the caller). Returns null
+  /// if cancelled.
+  Future<Uint8List?> _askNewPin(String title, String hint) => askNewPin(context, title: title, hint: hint);
 
   Future<void> _runPinChange({required bool decoy}) async {
     final pin = await _askNewPin(
@@ -110,8 +118,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : 'Your files are re-protected under the new PIN immediately.',
     );
     final session = _session;
-    if (pin == null || session == null) return;
+    if (pin == null) return;
     try {
+      if (session == null) return;
       if (decoy) {
         if (session.hasDecoy) {
           await session.changeDecoyPin(pin);
@@ -120,12 +129,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
       } else {
         await session.changePin(pin);
+        if (mounted) context.read<UnlockProvider>().dismissShortPinSuggestion();
       }
       _toast('PIN updated.');
     } on CredentialInUseException {
       await _refused();
     } catch (e) {
       _toast('Could not change PIN: $e', error: true);
+    } finally {
+      CryptoPrimitives.wipe(pin);
     }
   }
 
@@ -137,7 +149,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'Fill it with believable files after creating it.',
     );
     final session = _session;
-    if (pin == null || session == null) return;
+    if (pin == null) return;
+    if (session == null) {
+      CryptoPrimitives.wipe(pin);
+      return;
+    }
     // This vault's files move up to leave the decoy the bottom of the
     // container; on a full vault that takes a while.
     final progress = ValueNotifier<double>(0);
@@ -181,6 +197,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       _toast('Could not create decoy: $e', error: true);
     } finally {
+      CryptoPrimitives.wipe(pin);
       timer.cancel();
       if (shown && mounted) Navigator.of(context).pop();
       progress.dispose();
@@ -217,8 +234,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'Different from your PIN and your decoy PIN. Entering it erases this vault.',
     );
     final session = _session;
-    if (pin == null || session == null) return;
+    if (pin == null) return;
     try {
+      if (session == null) return;
       await session.setDuressPin(pin);
       if (mounted) setState(() {});
       _toast('Duress PIN set.');
@@ -226,6 +244,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await _refused();
     } catch (e) {
       _toast('Could not set the duress PIN: $e', error: true);
+    } finally {
+      CryptoPrimitives.wipe(pin);
     }
   }
 
@@ -353,7 +373,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (session.hasDecoy) {
       await session.removeDecoy();
     } else {
-      await session.standInDecoySetup('', shown: false);
+      await session.standInDecoySetup(null, shown: false);
     }
     if (mounted) setState(() {});
     _toast('Decoy vault removed.');
@@ -462,6 +482,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _guarded(_moveOut),
             ),
           ]),
+          UiGroup(label: 'This phone', children: [
+            UiRow(
+              key: const Key('settings-phone'),
+              icon: Icons.phone_android_rounded,
+              title: 'This phone',
+              detail: 'Screen lock, secure hardware, apps that can read the screen',
+              onTap: () => open(const PhoneScreen()),
+            ),
+            UiRow(
+              key: const Key('settings-exports'),
+              icon: Icons.ios_share_rounded,
+              title: 'What I exported',
+              detail: 'Decrypted copies outside the vault, and deleting them',
+              onTap: () => open(const ExportLogScreen()),
+            ),
+          ]),
           UiGroup(label: 'Locking', children: [
             UiSwitchRow(
               icon: Icons.swap_horiz_rounded,
@@ -502,197 +538,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ]),
           const UiGroup(label: "How it's protected", dividerIndent: 16, children: [
             UiRow(title: 'Files', detail: 'AES-256-GCM in 64 KB pieces; any change to them is detected', chevron: false),
-            UiRow(title: 'Keys', detail: "Your PIN, stretched with Argon2id and bound to this phone's secure hardware", chevron: false),
+            UiRow(
+                title: 'Keys',
+                detail: "Your PIN, stretched with Argon2id, then about a second of work in this phone's secure hardware for every try",
+                chevron: false),
             UiRow(title: 'Panic', detail: 'Shake hard, or tap the power icon, to lock at once and clear the keys', chevron: false),
             UiRow(title: 'Cover', detail: 'A working video trimmer; three taps on its title open this lock screen', chevron: false),
           ]),
         ],
       ),
-    );
-  }
-}
-
-/// "Enter a new PIN twice" dialog. It owns its text controllers so they are
-/// disposed only when the dialog itself is gone. Disposing them as soon as
-/// `showDialog` returns breaks the fields during the closing animation.
-/// Asks for the open vault's PIN before something sensitive.
-class _CurrentPinDialog extends StatefulWidget {
-  const _CurrentPinDialog();
-
-  @override
-  State<_CurrentPinDialog> createState() => _CurrentPinDialogState();
-}
-
-class _CurrentPinDialogState extends State<_CurrentPinDialog> {
-  final _c = TextEditingController();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('Your PIN', style: AppFonts.ui(color: Ui.ink, fontWeight: FontWeight.w500)),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text("Type this vault's PIN to continue.", style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
-          const SizedBox(height: 16),
-          TextField(
-            key: const Key('confirm-pin'),
-            enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
-            enableSuggestions: false,
-            autocorrect: false,
-            autofocus: true,
-            controller: _c,
-            keyboardType: TextInputType.visiblePassword,
-            obscureText: true,
-            maxLength: 64,
-            textAlign: TextAlign.center,
-            style: AppFonts.ui(fontSize: 18, color: Ui.ink, letterSpacing: 4),
-            onSubmitted: (v) => Navigator.pop(context, v),
-            decoration: InputDecoration(
-              counterText: '',
-              filled: true,
-              fillColor: Ui.raised,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        TextButton(
-          key: const Key('confirm-pin-ok'),
-          onPressed: () => Navigator.pop(context, _c.text),
-          child: const Text('Continue'),
-        ),
-      ],
-    );
-  }
-}
-
-class _NewPinDialog extends StatefulWidget {
-  final String title;
-  final String hint;
-  const _NewPinDialog({required this.title, required this.hint});
-
-  @override
-  State<_NewPinDialog> createState() => _NewPinDialogState();
-}
-
-class _NewPinDialogState extends State<_NewPinDialog> {
-  final _a = TextEditingController();
-  final _b = TextEditingController();
-  String? _error;
-
-  @override
-  void dispose() {
-    _a.dispose();
-    _b.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (_a.text.length < 6) {
-      setState(() => _error = 'Use at least 6 characters.');
-    } else if (_a.text != _b.text) {
-      setState(() => _error = 'PINs do not match.');
-    } else {
-      Navigator.pop(context, _a.text);
-    }
-  }
-
-  Widget _field(TextEditingController c, String hint) => TextField(
-    enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
-    controller: c,
-    keyboardType: TextInputType.visiblePassword,
-    obscureText: true,
-    maxLength: 64,
-    style: AppFonts.ui(
-      fontSize: 18,
-      color: Ui.ink,
-      letterSpacing: 4,
-    ),
-    textAlign: TextAlign.center,
-    decoration: InputDecoration(
-      counterText: '',
-      hintText: hint,
-      hintStyle: AppFonts.ui(
-        fontSize: 13,
-        letterSpacing: 0,
-        color: Ui.ink3,
-      ),
-      filled: true,
-      fillColor: Ui.raised,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-    ),
-  );
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(
-        widget.title,
-        style: AppFonts.ui(
-          color: Ui.ink,
-          fontWeight: FontWeight.w500,
-        ),
-      ),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              widget.hint,
-              style: AppFonts.ui(fontSize: 13, color: Ui.ink2),
-            ),
-            const SizedBox(height: 16),
-            _field(_a, 'New PIN'),
-            const SizedBox(height: 10),
-            _field(_b, 'Confirm'),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: AppFonts.ui(
-                  fontSize: 12,
-                  color: Ui.alert,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(
-            'Cancel',
-            style: AppFonts.ui(color: Ui.ink2),
-          ),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Ui.signal,
-            foregroundColor: Ui.canvas,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-          onPressed: _submit,
-          child: Text(
-            'Save',
-            style: AppFonts.ui(fontWeight: FontWeight.w500),
-          ),
-        ),
-      ],
     );
   }
 }

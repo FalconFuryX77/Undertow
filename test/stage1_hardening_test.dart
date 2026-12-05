@@ -51,7 +51,7 @@ void main() {
     await SecurityChannelService.clearAll();
     tmp = await Directory.systemTemp.createTemp('stage1_hardening');
     vault = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
     unlock = UnlockProvider(

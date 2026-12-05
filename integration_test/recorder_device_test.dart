@@ -24,6 +24,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
+import 'support/pins.dart';
 
 /// Whether the script can press a *hardware-level* volume key with the
 /// screen off (an emulator, as root). Keys injected with `input keyevent`
@@ -47,7 +48,7 @@ void main() {
 
     const pin = 'recorder-test-1';
     final svc = VaultService(storageDir: () async => dir);
-    var session = await svc.create(pin: pin, initialChunks: 256);
+    var session = await svc.create(pin: pb(pin), initialChunks: 256);
     final vault = VaultProvider(vaultService: svc);
     final unlock = UnlockProvider(vaultService: svc);
     final pub = await RecordingKeys.publicKey(session);
@@ -193,7 +194,7 @@ void main() {
         reason: "another vault's key can't open it");
     expect(await VaultRecorder.pending(), hasLength(1), reason: 'and leaves it in place');
 
-    session = (await svc.unlockWithPin(pin))!;
+    session = (await svc.unlockWithPin(pb(pin)))!;
     expect(await vault.importRecordings(), 1);
     expect(await VaultRecorder.pending(), isEmpty);
     expect(recordings(), hasLength(6));
@@ -297,7 +298,7 @@ void main() {
 
     // ── 4. The recorder belongs to the vault that was open last ──
     const otherPin = 'recorder-other-2';
-    await svc.session!.createDecoy(pin: otherPin);
+    await svc.session!.createDecoy(pin: pb(otherPin));
     final mine = await RecordingKeys.publicKey(svc.session!);
     await VaultRecorder.arm(mine, vibrate: false, alwaysListen: true);
     await svc.session!.putExtra(RecordingKeys.armedKey, true);
@@ -311,7 +312,7 @@ void main() {
 
     // Another vault is opened: the recording stops and is kept, the
     // recorder is off, and that vault can neither read nor delete it.
-    expect(await svc.unlockWithPin(otherPin), isNotNull);
+    expect(await svc.unlockWithPin(pb(otherPin)), isNotNull);
     await vault.claimRecorder();
     await until((s) => !s.armed && !s.recording, 'the recorder to stop for another vault', pump: false);
     expect(await vault.importRecordings(), 0);
@@ -321,7 +322,7 @@ void main() {
 
     // Its own vault: armed again by itself, and the recording moves in,
     // named as captured while locked.
-    expect(await svc.unlockWithPin(pin), isNotNull);
+    expect(await svc.unlockWithPin(pb(pin)), isNotNull);
     await vault.claimRecorder();
     final back = await until((s) => s.armed, 'its own vault to arm the recorder again', pump: false);
     expect(back.armedKey, await RecordingKeys.id(svc.session!));

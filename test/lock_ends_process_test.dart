@@ -14,6 +14,7 @@ import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
+import 'support/pins.dart';
 
 /// Every lock of an open vault ends the app's main process once the vault
 /// has closed (P1). The process end itself is Android's (MainActivity
@@ -51,10 +52,10 @@ void main() {
     auth = AuthService();
     ends = [];
     vault = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
-    await vault.create(pin: pin, initialChunks: 16);
+    await vault.create(pin: pb(pin), initialChunks: 16);
     await vault.lock();
   });
 
@@ -71,7 +72,7 @@ void main() {
 
   test('the lock button ends the process, after the vault has closed', () async {
     final unlock = newUnlock();
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     unlock.lockVault();
     await eventually(() => ends.isNotEmpty, 'an end request');
     expect(ends, [false], reason: 'asked once, and only once the vault was closed');
@@ -81,7 +82,7 @@ void main() {
   test('a shake (panic lock) ends the process', () async {
     final accel = StreamController<AccelerometerEvent>.broadcast();
     final unlock = newUnlock(accel: accel.stream);
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     accel.add(AccelerometerEvent(32.0, 18.0, 9.8));
     await eventually(() => ends.isNotEmpty, 'an end request');
     expect(unlock.state, isNot(UnlockState.unlocked));
@@ -92,7 +93,7 @@ void main() {
 
   test('switching away from an open vault ends the process', () async {
     final unlock = newUnlock();
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     unlock.onAppPaused();
     await eventually(() => ends.isNotEmpty, 'an end request');
     expect(ends, [false]);
@@ -103,7 +104,7 @@ void main() {
     await auth.setInactivityTimeout(1);
     final unlock = newUnlock();
     await unlock.reloadSettings();
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     await eventually(() => ends.isNotEmpty, 'an end request after the timeout');
     expect(vault.isUnlocked, isFalse);
     expect(ends, [false]);
@@ -115,7 +116,7 @@ void main() {
     unlock.onAppPaused(); // cover in the background: no vault, no end
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(ends, isEmpty);
-    expect(await unlock.verifyPin(pin), isFalse);
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
     await eventually(() => ends.isNotEmpty, 'an end request');
     expect(ends, [false]);
     unlock.dispose();
@@ -146,7 +147,7 @@ void main() {
       authService: auth,
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
     );
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     unlock.lockVault();
     await eventually(() => !vault.isUnlocked, 'the lock');
     await Future<void>.delayed(const Duration(milliseconds: 400));

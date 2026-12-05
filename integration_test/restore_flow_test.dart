@@ -16,6 +16,7 @@ import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
+import 'support/pins.dart';
 
 const syncServer = String.fromEnvironment('SYNC_SERVER');
 const syncInvite = String.fromEnvironment('SYNC_INVITE', defaultValue: 'dev-invite');
@@ -32,7 +33,7 @@ void main() {
     final tmp = await Directory('${(await getTemporaryDirectory()).path}/oldphone_${DateTime.now().microsecondsSinceEpoch}')
         .create();
     final old = VaultService(storageDir: () async => tmp);
-    final s = await old.create(pin: 'old-phone-pin', initialChunks: 256);
+    final s = await old.create(pin: pb('old-phone-pin'), initialChunks: 256);
     final photo = Uint8List.fromList(List.generate(400000, (i) => (i * 31) & 0xff));
     final now = DateTime.now();
     await s.importBytes(
@@ -99,11 +100,12 @@ void main() {
     await t.enterText(find.byKey(const Key('restore-server')), syncServer);
     // As written on paper: spaces, any case.
     await t.enterText(find.byKey(const Key('restore-code')), code.toUpperCase());
-    final pins = find.byWidgetPredicate((w) => w is TextField && w.obscureText);
-    await t.enterText(pins.at(0), 'new-phone-pin');
-    await t.enterText(pins.at(1), 'new-phone-pin');
-    await t.pump();
-    await tap(find.byKey(const Key('setup-submit')));
+    // The PIN on the app's keypad: tapping its box puts the keyboard away.
+    await tap(find.byKey(const Key('setup-pin')));
+    await typePin(t, 'new-phone-pin');
+    await tap(find.byKey(const Key('setup-submit'))); // Next
+    await typePin(t, 'new-phone-pin');
+    await tap(find.byKey(const Key('setup-submit'))); // Restore vault
     // The vault opens with the restored items.
     await waitFor(find.text('Contacts'), seconds: 120);
     await waitFor(find.text('Checkpoint.jpg'));
