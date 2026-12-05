@@ -236,6 +236,10 @@ class SyncApi {
   /// (the app's locked upload), whose records are not confirmed yet.
   bool get confirmsAppends => true;
 
+  /// Whether what this API reports as stored can be checked ([stored],
+  /// [getPiece]). False for one that only queues for later.
+  bool get canCheckPieces => true;
+
   /// The SHA-256 (hex) of what the server holds under each of [ids] that it
   /// has, or null if this server doesn't say (one older than Stage 4a).
   Future<Map<String, String>?> stored(List<String> ids) async {

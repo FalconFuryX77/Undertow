@@ -319,7 +319,7 @@ class SyncEngine {
   /// piece came from a full login, or the server is older than Stage 4a)
   /// throws [UntrustedPieceException], so the file is not marked backed up.
   Future<void> _verifyStored(List<String> ids, Future<Uint8List> Function(String id) reseal, {bool manifest = false}) async {
-    if (ids.isEmpty) return;
+    if (ids.isEmpty || !api.canCheckPieces) return;
     final digests = await api.stored(ids);
     for (final id in ids) {
       final held = digests?[id];
@@ -350,6 +350,37 @@ class SyncEngine {
         rethrow;
       }
     }
+  }
+
+  /// For pieces sent by someone else (the app's locked queue): which of
+  /// [expected] (name → SHA-256 of what was sealed) the server lacks, and
+  /// which it holds something else under that doesn't open with this
+  /// backup's keys (junk). Nothing is replaced here: without the content,
+  /// the file has to be backed up again, and that upload replaces it.
+  Future<({List<String> missing, List<String> junk})> checkStored(Map<String, String> expected) async {
+    final ids = expected.keys.toList();
+    final missing = (await _withRetry(() => api.missing(ids), () {})).toSet();
+    final digests = await _withRetry(() => api.stored([for (final id in ids) if (!missing.contains(id)) id]), () {});
+    final junk = <String>[];
+    for (final id in ids) {
+      if (missing.contains(id) || digests?[id] == expected[id]) continue;
+      try {
+        // A manifest or a piece: whichever it opens as is genuine.
+        final bytes = await _withRetry(() => api.getPiece(id), () {});
+        try {
+          await codec.open(id, bytes);
+        } on IntegrityException {
+          await codec.open(id, bytes, manifest: true);
+        }
+      } on IntegrityException {
+        junk.add(id);
+      } on ApiException catch (e) {
+        if (e.status != 404) rethrow;
+        missing.add(id);
+      }
+    }
+    junkPieces.addAll(junk);
+    return (missing: missing.toList(), junk: junk);
   }
 
   /// Fetches and opens piece [id]. If what the server serves under the name
