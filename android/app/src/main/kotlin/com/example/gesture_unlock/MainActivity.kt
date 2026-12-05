@@ -136,6 +136,16 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                // What the window is set to, so a device test can check it.
+                "windowState" -> result.success(
+                    mapOf(
+                        "autofill" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            window.decorView.importantForAutofill
+                        } else {
+                            -1
+                        },
+                    ),
+                )
                 // For lockouts: time since boot can't be moved from Settings
                 // the way the wall clock can.
                 "clock" -> result.success(

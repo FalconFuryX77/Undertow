@@ -44,7 +44,7 @@ abstract class BulkCrypto {
   });
 }
 
-/// Pure-Dart implementation (desktop, tests, iOS for now).
+/// Pure-Dart implementation (desktop, tests).
 class DartBulkCrypto implements BulkCrypto {
   const DartBulkCrypto();
 

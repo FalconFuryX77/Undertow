@@ -18,6 +18,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Lets vault screens hide other apps' floating windows (Android 12+),
+         so none can sit over the PIN field. Granted at install; without it
+         the request is silently ignored. -->
+    <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS"/>
     <!-- Saving trimmed clips to Movies on Android 9 and older. (Newer
          versions need no storage permission: videos are picked with the
          photo picker and saved through MediaStore.) -->

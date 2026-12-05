@@ -26,9 +26,9 @@ SHA-256 of the signing certificate:
   * **Video and audio** play through the phone's own media engine, fed from a private stream on `127.0.0.1` (random port, 256-bit secret path, closed with the player). Video goes full screen in landscape.
   * **PDFs and images** are decoded by Android in an *isolated process*: its own throwaway user id with no permissions, no network and no access to the vault. A booby-trapped file that compromises the decoder gets nothing. Password-protected PDFs open; on Android 15+ PDFs can be searched.
   * **Word (`.docx` and old `.doc`), spreadsheets (`.xlsx`, `.ods`), slides (`.pptx`, `.odp`), `.odt` and text** are read by memory-safe Dart code with limits against zip bombs. Text files can be edited in place.
-  * Text copied out of the vault is marked sensitive (kept out of clipboard previews) and cleared after a minute or when the vault locks.
+  * The vault has its own clipboard. Copy and paste inside the vault never touch the phone's clipboard, which the keyboard and other apps can read. Text from outside can be pasted in ("Paste from phone"), and leaves only through "Copy to phone", which marks it sensitive (kept out of clipboard previews) and removes it after a minute or when the vault locks.
 * **Capture straight into the vault.** Take photos and record video and audio from inside the vault; nothing touches the gallery. Photos and videos keep their metadata as evidence: when, where (if location is allowed) and with which phone. Or arm the *hidden recorder*: with the screen off, press volume-down or volume-up 2–6 times (your choice) to start and stop recording, or use the phone's assistant button. Recordings are encrypted as they're captured to a key only the vault can open, so recording works while the vault is locked, the phone can't play them back, and they move into the vault at the next unlock. Recording keys rotate daily.
-* **No screenshots, no keyboard learning.** Vault screens are blocked from screenshots, screen recording and the recent-apps preview, and the keyboard is told not to learn anything typed in the vault.
+* **No screenshots, no keyboard learning.** Vault screens are blocked from screenshots, screen recording and the recent-apps preview, and the keyboard is told not to learn anything typed in the vault. On Android 12 and later, other apps' floating windows are hidden while a vault screen is showing.
 * **Authenticated encryption.** Files are streamed in 64 KB chunks, each sealed with AES-256-GCM under a per-file key. Any modified, swapped, reordered or truncated chunk is detected and refused, never shown.
 * **One container, no tells.** Every vault and all metadata live in a single pre-allocated file of ciphertext and random filler, with no headers or markers. Its size doesn't track how much you store, and there are always 4 key slots whether 1 or 4 are in use.
 * **Decoys.** A second PIN opens a separate, ordinary-looking vault, and a decoy can have a decoy of its own (up to four vaults). No vault records whether it's "real": each follows the same rules and protects the vaults below it without being able to see the ones above.
@@ -57,7 +57,7 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * Unlock is PIN-only by design: a finger can be pressed to a sensor by force, and it can't tell the real vault from a decoy.
 * The hidden recorder shows up the way Android requires: the green microphone dot while recording, and the app listed as running while armed. If music or a video is playing, the volume keys control that instead. On Samsung phones, set the app's battery use to Unrestricted.
 * On Android 7–10, images are decoded inside the app instead of the isolated process, and PDFs can't be opened.
-* Android only. The iOS project in this repository is out of date and does not run the vault.
+* Android only. There is no iOS version: iOS works too differently for this design to carry over, and it would need its own.
 
 ### Design docs
 * [Threat model](docs/THREAT_MODEL.md): who this protects against, what each adversary still learns, and what's out of scope.
@@ -87,6 +87,7 @@ flutter run
 | Recorder | `bash tool/recorder_phone_test.sh <device>` | Volume triggers with the screen on and off, the assistant button, recording while locked, staging format, moving into the vault |
 | Camera | `bash tool/camera_test.sh <device>` | Photos and video into the vault with their metadata and place, front camera, preview orientation |
 | Previews | `bash tool/device_test.sh integration_test/preview_device_test.dart <device>` | Photo, video and recording previews, with no readable plaintext on disk |
+| Window protections | `bash tool/hardening_test.sh <device>` | From outside the app: screenshots blocked and other apps' floating windows hidden on vault screens and not on the cover, autofill off, launch switches from other apps ignored |
 | Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs, the trimmer really trims |
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.

@@ -212,7 +212,7 @@ the 256-bit path in the URL they can't read from it.
   observed. A long passphrase is harder to shoulder-surf than 6 digits.
 - **Proving the decoy is the only vault.** Deniability means "can't be proven",
   not "will be believed".
-- **iOS.** It currently runs PIN-only, with a software device-binding secret.
+- **iOS.** There is no iOS version.
 
 ## 5. Assumptions
 
@@ -231,7 +231,7 @@ the 256-bit path in the URL they can't read from it.
 | Duress PIN | Destroys the vault that set it, at once and for good. Someone who saw the vault before, or imaged the phone, may notice it's gone. A vault above the destroyed one shows its decoy as damaged. |
 | Hidden recorder visible to other apps | While armed with the screen off, the recorder holds an active media session. Apps with notification access (smartwatch companions, automation apps) can see it, and could start a recording with volume commands. |
 | Rollback guard | A rolled-back container is detected from a small state file kept beside it (sealed under the hardware binding). Rolling back the container *and* that file together isn't detected. |
-| Clipboard | Copied text is marked sensitive and cleared after a minute or on lock, but a keyboard's own clipboard history may keep it. The recovery code can't be copied. |
+| Clipboard | Copy inside the vault stays in the vault's own clipboard, in the app's memory, and is dropped on lock. Text sent out with "Copy to phone" is marked sensitive and cleared after a minute or on lock, but a keyboard's own clipboard history may keep it. Text pasted in from outside stays on the phone's clipboard, and in any keyboard history, as it was. The recovery code can't be copied. |
 | Backup accounts per vault (by design) | Each vault that backs up has its own account, so whoever runs the server can count them (from the same address, unless over Tor). Acceptable because the server is yours; nothing on the phone shows it, and a decoy's recovery code can only reach the decoy's account. See [SYNC_DESIGN.md §11](SYNC_DESIGN.md#11-decoys-and-sync). |
 | Pruning with several phones | Freeing up server space deletes pieces that only old versions used. If another phone backs up the same content at that very moment and finds those pieces still there, its new version can lose them; a restore then refuses that file (every file is checked end to end) rather than return it wrong. |
 | Moving a vault | Anyone holding the moved copy *and* its transfer code can open the vaults in it without a PIN until the new phone finishes the move. The code is shown once and never stored. |

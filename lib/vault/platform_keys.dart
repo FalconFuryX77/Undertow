@@ -32,8 +32,8 @@ class AndroidDeviceBinding implements DeviceBinding {
   }
 }
 
-/// Fallback for platforms without a native implementation (iOS for now,
-/// desktop, tests). The secret lives in the platform secure storage, which is
+/// Fallback for platforms without a native implementation (desktop,
+/// tests). The secret lives in the platform secure storage, which is
 /// weaker than a hardware-bound key but still not inside the container.
 class SoftwareDeviceBinding implements DeviceBinding {
   static const _storageKey = 'db_k';

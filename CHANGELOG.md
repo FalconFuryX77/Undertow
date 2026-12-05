@@ -15,8 +15,8 @@ Every item here was a flaw in all earlier versions. If you run one, upgrade.
   an open vault was enough, so an app able to drive the screen (one granted
   the Accessibility permission) could have copied the whole vault out.
 - **security** The recovery code and the transfer code are no longer
-  readable by accessibility services. A screen reader announces that the
-  code is on screen only.
+  readable by accessibility services, and a screen reader says nothing for
+  them.
 - **security** Holding to confirm (shred a file, remove a decoy, close a
   backup account) could be triggered by a tap when the phone's animations
   were switched off. It now always takes its full time.
@@ -26,6 +26,13 @@ Every item here was a flaw in all earlier versions. If you run one, upgrade.
 - **security** Text copied from the text and Word viewers went to the
   ordinary clipboard, which a lock never clears, and the menu offered
   Share. Both viewers now use the vault's clipboard and offer neither.
+- **security** The vault now has its own clipboard. Before, Copy inside the
+  vault put the text on the phone's clipboard for up to a minute, where the
+  keyboard and the app in front could read it. Copy, Cut and Paste now stay
+  in the app's memory, dropped on lock. Text from outside can still be
+  pasted in ("Paste from phone"; the phone's clipboard is left as it was),
+  and text leaves only through a separate "Copy to phone", marked sensitive
+  and removed after a minute or on lock.
 - **security** The readable copy the file picker makes of an imported file
   could be left in the app's cache if the vault locked while the picker was
   open, or if the app was killed mid-import. It is now removed in both
@@ -50,6 +57,11 @@ Every item here was a flaw in all earlier versions. If you run one, upgrade.
   6-digit PIN holds, what the app's storage and memory reveal, Tor and
   upload-while-locked, and how many keystore keys exist.
 - Tests now run automatically on every change.
+- The unused iOS project is removed. Undertow is Android only; an iOS
+  version would need its own design.
+- The app now declares the `HIDE_OVERLAY_WINDOWS` permission (granted at
+  install, no prompt), which Android needs before it will hide other apps'
+  floating windows.
 
 Not fixed in this release, and marked "Not yet" in the threat model: the
 upload-while-locked queue and deniability, keys left in memory after a
