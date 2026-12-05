@@ -222,6 +222,28 @@ class VaultProvider extends ChangeNotifier {
             await VaultRecorder.discard(p.id);
             continue;
           }
+          if (r.photo) {
+            // From the capture keys. Its own date is the moment it was taken.
+            final name = 'Photo ${_stamp(r.startedAt)}$mark.jpg';
+            await _vault.whileBusy(
+              () => session.importBytes(
+                r.data,
+                VaultItem(
+                  id: _uuid.v4(),
+                  title: name,
+                  category: VaultCategory.image,
+                  mimeType: 'image/jpeg',
+                  fileSizeBytes: r.data.length,
+                  createdAt: r.startedAt,
+                  updatedAt: DateTime.now(),
+                  tags: ['camera', tag, if (!startedHere) whileLockedTag],
+                ),
+              ),
+            );
+            await VaultRecorder.discard(p.id);
+            moved++;
+            continue;
+          }
           final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}$mark.${r.ext}';
           await _vault.whileBusy(
             () => session.importBytes(

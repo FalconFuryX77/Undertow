@@ -92,6 +92,16 @@ object RecordingFormat {
     const val REC_PLACE = 0x13
     const val PLACE_LEN = 1 + 8 + 8 + 8 + 4
 
+    /** A photo from the capture keys: type, when (ms), JPEG length; then its parts. */
+    const val REC_PHOTO = 0x20
+    const val REC_PHOTO_PART = 0x21
+
+    /** A photo is written a megabyte per segment. */
+    const val PHOTO_PART = 1024 * 1024
+
+    /** Larger than any JPEG a phone camera makes; a reader refuses more. */
+    const val MAX_PHOTO = 64 * 1024 * 1024
+
     /** Largest segment a reader accepts. */
     const val MAX_SEGMENT = 16 * 1024 * 1024
 
@@ -503,7 +513,7 @@ class Recording(
 
 object RecordingReader {
     /** What a staged file holds, as far as its first segment tells. */
-    enum class Kind { AUDIO, VIDEO, EMPTY }
+    enum class Kind { AUDIO, VIDEO, PHOTO, EMPTY }
 
     /**
      * Whether [file] belongs to the vault with this key pair, and if so what
@@ -516,10 +526,40 @@ object RecordingReader {
             val kind = when (first.firstOrNull()?.toInt()) {
                 RecordingFormat.REC_START, RecordingFormat.REC_TRACK -> Kind.VIDEO
                 RecordingFormat.REC_CONFIG, RecordingFormat.REC_FRAME -> Kind.AUDIO
+                RecordingFormat.REC_PHOTO -> Kind.PHOTO
                 else -> Kind.EMPTY
             }
             first.fill(0)
             return kind
+        }
+    }
+
+    /**
+     * Decrypts a staged photo: when it was taken and its JPEG. Null if it
+     * isn't this vault's, or isn't whole (the phone died while it was being
+     * written): half a JPEG is of no use.
+     */
+    fun openPhoto(file: File, publicKey: ByteArray?, privateKey: ByteArray): Pair<Long, ByteArray>? {
+        val r = SegmentReader.open(file, publicKey, privateKey) ?: return null
+        r.use {
+            val head = it.next() ?: return null
+            if (head.size != 13 || head[0].toInt() != RecordingFormat.REC_PHOTO) return null
+            val b = ByteBuffer.wrap(head, 1, 12)
+            val takenAt = b.long
+            val length = b.int
+            if (length <= 0 || length > RecordingFormat.MAX_PHOTO) return null
+            val jpeg = ByteArray(length)
+            var off = 0
+            while (off < length) {
+                val part = it.next() ?: return null
+                if (part.size < 5 || part[0].toInt() != RecordingFormat.REC_PHOTO_PART) return null
+                val n = ByteBuffer.wrap(part, 1, 4).int
+                if (n != part.size - 5 || off + n > length) return null
+                System.arraycopy(part, 5, jpeg, off, n)
+                part.fill(0)
+                off += n
+            }
+            return takenAt to jpeg
         }
     }
 
