@@ -1,0 +1,102 @@
+# Runs the three test suites that need no phone, on every pull request and
+# on every push to master. The on-device tests (integration_test/, tool/)
+# need an emulator or a phone and are run by hand; see README "Tests".
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+    paths-ignore:
+      - "site/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The version the releases are built with.
+  FLUTTER_VERSION: "3.38.5"
+
+jobs:
+  app:
+    name: App (analyze, unit and widget tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      # The backup tests start the real sync server (python + uvicorn).
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - run: pip install -r server/requirements.txt
+      - run: flutter pub get
+      # The analyzer also reads the sync engine package, which resolves on its own.
+      - run: dart pub get
+        working-directory: packages/sync_core
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+      - name: Test
+        run: |
+          flutter test 2>&1 | tee test.log
+          # Those tests skip themselves when the server can't start. Here
+          # that would hide a failure, so a skip fails the run.
+          if grep -q "python sync server not available" test.log; then
+            echo "::error::The backup tests were skipped: the sync server did not start."
+            exit 1
+          fi
+
+  sync-engine:
+    name: Sync engine (analyze, end to end against the server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/sync_core
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - run: pip install -r ../../server/requirements.txt
+      - run: dart pub get
+      - name: Analyze
+        run: dart analyze
+      - name: Test
+        run: dart test
+
+  server:
+    name: Sync server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: server/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Test
+        run: python -m pytest -q

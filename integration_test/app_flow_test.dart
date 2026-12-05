@@ -15,6 +15,7 @@ import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
+import 'package:gesture_unlock/theme/ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -74,6 +75,14 @@ void main() {
     await settle(t, 300);
     await t.tap(f);
     await t.pump();
+  }
+
+  /// Scrolls the screen's list until [f] is built, then taps it. For rows
+  /// far down a long list, which a lazy list doesn't build until scrolled to.
+  Future<void> scrollToAndTap(WidgetTester t, Finder f) async {
+    await settle(t, 400);
+    await t.scrollUntilVisible(f, 300, scrollable: find.byType(Scrollable).first, maxScrolls: 40);
+    await tapWhenReady(t, f);
   }
 
   /// The covert entrance: three quick taps on the cover app's title.
@@ -226,7 +235,8 @@ void main() {
     // ── Backup screen: connect to a server and back the vault up ──
     if (syncServer.isNotEmpty) {
       await tapWhenReady(t, find.byTooltip('Settings'));
-      await tapWhenReady(t, find.text('Backup'));
+      // The row, not the group label above it, which reads 'Backup' too.
+      await tapWhenReady(t, find.widgetWithText(UiRow, 'Backup'));
       await waitFor(t, find.text('Connect'));
       await settle(t, 500);
       await t.enterText(find.widgetWithText(TextField, 'Server address'), syncServer);
@@ -261,11 +271,11 @@ void main() {
       // Automatic backup is on by default once connected.
       expect(t.widget<Switch>(find.byKey(const Key('auto-backup'))).value, isTrue);
       // Restoring finds nothing missing.
-      await tapWhenReady(t, find.byKey(const Key('restore-missing')));
+      await scrollToAndTap(t, find.byKey(const Key('restore-missing')));
       await tapWhenReady(t, find.byKey(const Key('restore-latest')));
       await waitFor(t, find.textContaining('Nothing to restore'), timeout: const Duration(seconds: 60));
       // The account's phones: just this one.
-      await tapWhenReady(t, find.byKey(const Key('devices-load')));
+      await scrollToAndTap(t, find.byKey(const Key('devices-load')));
       await waitFor(t, find.text('This phone'));
       expect(find.text('Another phone'), findsNothing);
       await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
