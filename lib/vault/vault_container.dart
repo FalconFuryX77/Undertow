@@ -930,6 +930,26 @@ class VaultSession {
 
   Future<void> changePin(String newPin) => _locked(() => _setPin(_r, newPin));
 
+  /// Whether [pin] is the PIN of the vault that is open in this session.
+  /// For asking again before something sensitive (changing the PIN, moving
+  /// the vault out, decoy and duress settings): an unlocked vault alone
+  /// proves only that someone, or some app driving the screen, has it open.
+  ///
+  /// It only compares. A duress PIN typed here destroys nothing, and a PIN
+  /// that opens another vault (a decoy's, or from inside a decoy the real
+  /// one) is simply "no", exactly like a wrong PIN.
+  Future<bool> isOwnPin(String pin) => _locked(() async {
+        final kek = await _crypto.pinKek(pin, _salt);
+        try {
+          final hit = await _findPinRecord(kek);
+          if (hit == null) return false;
+          CryptoPrimitives.wipe(hit.$2);
+          return hit.$1 == _r.record;
+        } finally {
+          CryptoPrimitives.wipe(kek);
+        }
+      });
+
   // ─── Decoy vault ────────────────────────────────────────────────
 
   /// Creates a decoy vault, opened with [pin], in a record this vault has

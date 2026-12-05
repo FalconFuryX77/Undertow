@@ -85,6 +85,14 @@ void main() {
     await tapWhenReady(t, f);
   }
 
+  /// Sensitive settings ask for the open vault's PIN first.
+  Future<void> confirmPin(WidgetTester t, String pin) async {
+    await waitFor(t, find.byKey(const Key('confirm-pin')));
+    await settle(t, 400);
+    await t.enterText(find.byKey(const Key('confirm-pin')), pin);
+    await tapWhenReady(t, find.byKey(const Key('confirm-pin-ok')));
+  }
+
   /// The covert entrance: three quick taps on the cover app's title.
   Future<void> openLockScreen(WidgetTester t) async {
     final title = find.byKey(const Key('cover-title'));
@@ -169,6 +177,7 @@ void main() {
     await tapWhenReady(t, find.byTooltip('Settings'));
     await waitFor(t, find.text('Set up a decoy vault'));
     await tapWhenReady(t, find.text('Set up a decoy vault'));
+    await confirmPin(t, realPin);
     await waitFor(t, find.text('Save'));
     await t.enterText(find.widgetWithText(TextField, 'New PIN'), decoyPin);
     await t.enterText(find.widgetWithText(TextField, 'Confirm'), decoyPin);
@@ -290,6 +299,7 @@ void main() {
     //    vault for good ──
     await tapWhenReady(t, find.byTooltip('Settings'));
     await tapWhenReady(t, find.text('Set up a duress PIN'));
+    await confirmPin(t, realPin);
     await tapWhenReady(t, find.byKey(const Key('duress-understood')));
     await waitFor(t, find.text('Save'));
     await t.enterText(find.widgetWithText(TextField, 'New PIN'), duressPin);

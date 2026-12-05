@@ -4,7 +4,7 @@ An encrypted vault for Android, hidden inside a working video trimmer, built wit
 
 Website: **https://falconfuryx77.github.io/Undertow/** · **[Watch the demo](https://falconfuryx77.github.io/Undertow/#video)** (every feature, filmed in the real app)
 
-**Status: v3.2.1, an early release.** It works end to end on emulators and real phones and is covered by the tests below. Each release goes through an adversarial review of the whole codebase for bugs and security issues, with a regression test for every fix; what that review found but didn't fix is listed in the [threat model](docs/THREAT_MODEL.md#6-known-gaps-and-open-decisions). None of that replaces an independent audit, which it hasn't had yet ([audit brief](docs/AUDIT_BRIEF.md)). Don't make it the only copy of anything that matters.
+**Status: v3.2.2, an early release, with known gaps.** Two reviews in November and December 2026 found security problems in every earlier version; v3.2.2 fixes the first batch ([changelog](CHANGELOG.md)), so **upgrade if you run anything older**. Several findings are still open, mostly around uploading while locked, what a seized phone's storage and memory can reveal, and what a hostile backup server can do. They are marked **Not yet** in the [threat model](docs/THREAT_MODEL.md) and are being worked through. The suites below run on every change, but they do not yet cover everything this page describes. None of that replaces an independent audit, which it hasn't had yet ([audit brief](docs/AUDIT_BRIEF.md)). Don't make it the only copy of anything that matters.
 
 ## Install 📲
 
@@ -57,7 +57,7 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * Unlock is PIN-only by design: a finger can be pressed to a sensor by force, and it can't tell the real vault from a decoy.
 * The hidden recorder shows up the way Android requires: the green microphone dot while recording, and the app listed as running while armed. If music or a video is playing, the volume keys control that instead. On Samsung phones, set the app's battery use to Unrestricted.
 * On Android 7–10, images are decoded inside the app instead of the isolated process, and PDFs can't be opened.
-* iOS uses a software device-binding secret; the hardware binding is Android-only.
+* Android only. The iOS project in this repository is out of date and does not run the vault.
 
 ### Design docs
 * [Threat model](docs/THREAT_MODEL.md): who this protects against, what each adversary still learns, and what's out of scope.

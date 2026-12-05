@@ -54,6 +54,32 @@ void main() {
       );
 
   group('PIN protects the data', () {
+    test("asking for the PIN again: only this vault's own PIN is yes, and nothing is destroyed", () async {
+      final s = await createVault(chunks: 64);
+      await s.upsertItem(_meta('n1', 'real note').copyWith(content: 'x'));
+      await s.createDecoy(pin: '111222');
+      await s.setDuressPin('duress-9');
+
+      expect(await s.isOwnPin('482913'), isTrue);
+      expect(await s.isOwnPin('000000'), isFalse, reason: 'a wrong PIN');
+      expect(await s.isOwnPin('111222'), isFalse, reason: "the decoy's PIN is not this vault's");
+      expect(await s.isOwnPin('duress-9'), isFalse, reason: 'the duress PIN');
+      // The duress PIN typed into a confirmation must not have fired.
+      expect(s.entries.map((e) => e.item.title), contains('real note'));
+      await s.close();
+      final c = VaultContainer(containerFile, crypto);
+      final again = await c.unlockWithPin('482913');
+      expect(again, isNotNull, reason: 'the real vault must still exist');
+      expect(again!.entries.map((e) => e.item.title), contains('real note'));
+      await again.close();
+
+      // Inside the decoy, the real PIN is just a wrong PIN.
+      final d = (await c.unlockWithPin('111222'))!;
+      expect(await d.isOwnPin('111222'), isTrue);
+      expect(await d.isOwnPin('482913'), isFalse);
+      await d.close();
+    });
+
     test('right PIN unlocks, wrong PIN does not', () async {
       final s = await createVault();
       await s.upsertItem(_meta('n1', 'hello').copyWith(content: 'secret note'));
