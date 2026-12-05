@@ -1015,10 +1015,18 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
                     ),
                     // Not selectable: the clipboard (and keyboard clipboard
                     // history) is the last place this code should end up.
-                    child: Text(
-                      widget.code,
-                      key: const Key('recovery-code'),
-                      style: AppFonts.firaCode(fontSize: 15, color: Ui.ink, height: 1.7),
+                    // Not readable by accessibility services either: any
+                    // app granted that permission could read it off the
+                    // screen, and this code can delete the backup.
+                    child: Semantics(
+                      label: 'Recovery code. Shown on screen only.',
+                      child: ExcludeSemantics(
+                        child: Text(
+                          widget.code,
+                          key: const Key('recovery-code'),
+                          style: AppFonts.firaCode(fontSize: 15, color: Ui.ink, height: 1.7),
+                        ),
+                      ),
                     ),
                   ),
                 ]

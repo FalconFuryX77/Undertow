@@ -4,8 +4,9 @@ Status legend: **Built** = in the code today · **Server** = built and tested
 on the server or in the sync engine, with no app screen for it yet ·
 **Planned** = designed in [SYNC_DESIGN.md](SYNC_DESIGN.md), not built yet.
 
-Backup in the app is manual today (Settings → Backup). Automatic background
-upload and in-app restore are Planned.
+Backup, automatic upload, upload while locked, and in-app restore are all
+built (Settings → Backup). Where a row below says **Not yet**, the code does
+not deliver that property today, whatever earlier versions of this page said.
 
 ## 1. Who this is for
 
@@ -56,7 +57,8 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 |---|---|
 | Decoy vault opened by its own PIN, typed into the same field as the real one | Built |
 | No fingerprint unlock: a finger can be pressed to the sensor by force, and a fingerprint can't choose between the real vault and the decoy | Built |
-| Nothing in the decoy's UI, settings or storage shows that another vault exists | Built |
+| Nothing in the decoy's UI or settings shows that another vault exists | Built |
+| Nothing in the app's storage shows that another vault exists | **Not yet.** With root on the phone, the upload-while-locked queue and the rollback record can each show that more than one vault exists, and both survive a duress PIN. Being redesigned. |
 | Container has 4 key records whether 1 or 2 are in use; unused ones are random bytes | Built |
 | Decoy can never be made to reveal the real vault's key: only the real vault knows about the decoy, not the other way round | Built |
 | A decoy can host a real decoy of its own, up to four vaults in a chain; every vault follows the same rules, so none can tell whether it is someone's decoy | Built |
@@ -107,18 +109,25 @@ after forcing an unlock of the phone itself, with time and tools.
   something was recorded (not what, or for which vault).
 - While the hidden recorder is armed, Android lists the app as running, and
   the system privacy log records microphone use.
-- The keystore holds one key (`db0`) regardless of setup. (Keys from the old
-  fingerprint unlock, `k0`–`k3`, are deleted on start.)
+- The keystore holds the device-binding key (`db0`), a key the settings
+  storage creates at first start, and, once upload-while-locked has been
+  used, its key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`,
+  are deleted on start.)
 - If the phone is seized **while the vault is unlocked**, keys are in RAM.
   Dart can't guarantee every copy is wiped. Locking (or the panic shake) closes
-  the session and wipes the copies we control.
+  the session and wipes the vault, index and file keys. It does **not yet**
+  clear everything: the backup keys, note text and the PIN as typed can
+  remain in the app's memory until the app process ends, so a phone seized
+  switched on after a lock is weaker than one that was powered off.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
-- A weak PIN can still be guessed *on the device*. Argon2id makes each guess
-  cost one to a few seconds, so all 1 million 6-digit PINs can be tried within
-  a few weeks. The app's lockout only slows the app's own UI, not someone
-  running the derivation directly on a rooted phone. A passphrase is strongly
-  recommended.
+- A weak PIN can still be guessed by someone with root on the phone. The
+  slow step (Argon2id) does not depend on the phone, so it can be computed
+  on other hardware; only a fast keyed step has to run on the phone itself.
+  Earlier versions of this page said working through all 1 million 6-digit
+  PINs takes "a few weeks". That was too optimistic: expect hours to days
+  (an estimate; it has not been measured). The app's lockout only slows the
+  app's own UI. Use a passphrase.
 - A hardware-keystore vulnerability on a given phone model would weaken the
   device binding back to "Argon2id only".
 
@@ -151,7 +160,7 @@ ISP, state-level monitoring, or a hostile Wi-Fi network.
 |---|---|
 | Release builds accept only `https://` servers (the server needs a TLS proxy in front; the reference stack doesn't include one). The one exception is plain `http://` to the phone's own `127.0.0.1`, which only reaches a server through a USB tunnel and never crosses a network | Built |
 | Padded piece sizes | Built |
-| Routing over Tor | Not planned yet |
+| Routing over Tor (through Orbot), per vault | Built for backups made with the vault open. **Not yet** for upload-while-locked: its queue keeps the connection settings it was armed with, so turning Tor on does not reach it until it is re-armed. An onion address always goes through Tor (v3.2.2). |
 
 **What the observer learns:** the phone talks to the sync server's address, when,
 and roughly how much. The cover app should have a plausible reason to talk to a
@@ -184,7 +193,7 @@ that opens it, hoping to reach the vault's keys.
 | Word documents and text are parsed by memory-safe Dart code, with size limits against zip bombs and no DTD processing | Built |
 | Audio and video are unpacked by ExoPlayer's Java extractors (memory-safe) and decoded by Android's media codecs, which run in their own sandboxed system process | Built (platform) |
 | A file that fails its integrity check is refused, not opened | Built |
-| Images are decoded inside the app process by Flutter's native codecs | **Not sandboxed yet** |
+| Images are decoded in the isolated renderer process on Android 11 and later; on older Android, inside the app process by Flutter's codecs | Built (Android 11+) |
 
 **What the attacker still gets:** a PDF renderer exploit can read the one
 document it was given. Reaching the vault would take a second bug that
@@ -234,5 +243,7 @@ the 256-bit path in the URL they can't read from it.
 Closed since the review of 2026-11-16: duress PIN, rollback detection, PIN
 normalisation, recording-key rotation (daily, with structureless staging
 files), clipboard handling, padded backup log records, chain-head checks,
-restore "as of" a time and ignoring a revoked phone, manifests for very large
-files, sandboxed image decoding, and nested decoys.
+restore "as of" a time, manifests for very large
+files, sandboxed image decoding, and nested decoys. ("Ignoring a revoked
+phone's changes" was listed here before; the engine can do it but no screen
+offers it yet.)

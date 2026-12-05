@@ -67,7 +67,7 @@ cd server
 docker compose -p vaultsync -f docker-compose.yml -f docker-compose.local.yml up -d --build db api
 ```
 
-- API: `http://localhost:8080` (`/health`, `/docs`)
+- API: `http://localhost:8080` (`/health`; there is no docs page, on purpose)
 - Stored pieces: `D:/VaultSyncServer/pieces/<account>/` by default; set
   `SYNC_DATA_DIR` to put them elsewhere. Every file there is ciphertext.
 - Stop it with `docker compose -p vaultsync down` (add `-v` to also drop the

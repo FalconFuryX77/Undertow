@@ -18,6 +18,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, delete, select, update
+from sqlalchemy import delete as sa_delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -38,7 +39,8 @@ from .security import (
     verify_signature,
 )
 
-PIECE_ID = re.compile(r"^[0-9a-f]{64}$")
+# \Z, not $: "$" also matches just before a trailing newline.
+PIECE_ID = re.compile(r"[0-9a-f]{64}\Z")
 MAX_MISSING_BATCH = 1000
 MAX_PAGE = 1000
 
@@ -157,7 +159,9 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             "Set it to a secret of your own before exposing the server.",
             "empty" if not settings.invite_codes else "the development code 'dev-invite'",
         )
-    app = FastAPI(title="Vault sync server", version="1")
+    # No interactive docs or schema: they would tell anyone who finds the
+    # address what this server is and list every route, without logging in.
+    app = FastAPI(title="server", version="1", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = settings
     app.state.blobs = blobs
 
@@ -300,9 +304,17 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         db.commit()
         return {"account_id": acct.id, "append_only": acct.append_only}
 
+    def purge_expired(db) -> None:
+        """Expired logins and challenges are useless to the server, and kept
+        they are a record of every time a phone signed in."""
+        now = utcnow()
+        db.execute(sa_delete(Token).where(Token.expires_at < now))
+        db.execute(sa_delete(Challenge).where(Challenge.expires_at < now))
+
     @app.post("/v1/challenges")
     def challenge(body: ChallengeRequest, db: DB):
         account_or_404(db, body.account_id)
+        purge_expired(db)
         nonce = new_nonce()
         db.add(
             Challenge(
@@ -443,7 +455,12 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         pub_b64 = b64e(pub)
         if not verify_signature(pub, sig, signed_message(f"lookup:{pub_b64}", "-", str(body.ts), b"")):
             raise HTTPException(401, "bad signature")
-        rows = db.scalars(select(Account).where(cast(Account.recovery_keys, String).like(f"%{pub_b64}%"))).all()
+        # Oldest first, always: the app takes the newest when there are two.
+        rows = db.scalars(
+            select(Account)
+            .where(cast(Account.recovery_keys, String).like(f"%{pub_b64}%"))
+            .order_by(Account.created_at, Account.id)
+        ).all()
         return {"accounts": [a.id for a in rows if pub_b64 in a.recovery_keys]}
 
     @app.delete("/v1/accounts/{account_id}", status_code=204)
@@ -585,7 +602,12 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         m = re.fullmatch(r"\s*sha-256=:([A-Za-z0-9+/=]+):\s*", piece_digest)
         if not m:
             raise HTTPException(400, "Piece-Digest must be sha-256=:<base64>:")
-        expected_digest = base64.b64decode(m.group(1))
+        try:
+            expected_digest = base64.b64decode(m.group(1), validate=True)
+        except ValueError:
+            raise HTTPException(400, "Piece-Digest must be sha-256=:<base64>:")
+        if len(expected_digest) != 32:
+            raise HTTPException(400, "Piece-Digest must be sha-256=:<base64>:")
         # Read the whole part before touching the staging file: a part cut
         # off mid-way leaves the offset exactly where it was.
         part = await request.body()

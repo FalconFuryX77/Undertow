@@ -3,6 +3,58 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## v3.2.2 (unreleased): first batch of fixes from the December review
+
+Every item here was a flaw in all earlier versions. If you run one, upgrade.
+
+- **security** Another app on the phone could start the app with engine
+  switches that made it write what it draws to disk. The app now takes no
+  switches from outside.
+- **security** Changing the PIN, setting up or removing a decoy or a duress
+  PIN, and moving the vault out now ask for the vault's PIN again. Before,
+  an open vault was enough, so an app able to drive the screen (one granted
+  the Accessibility permission) could have copied the whole vault out.
+- **security** The recovery code and the transfer code are no longer
+  readable by accessibility services. A screen reader announces that the
+  code is on screen only.
+- **security** Holding to confirm (shred a file, remove a decoy, close a
+  backup account) could be triggered by a tap when the phone's animations
+  were switched off. It now always takes its full time.
+- **security** Messages left by vault screens ("Encrypted report.pdf…")
+  stayed on the cover app for several seconds after a lock. A lock now
+  clears them.
+- **security** Text copied from the text and Word viewers went to the
+  ordinary clipboard, which a lock never clears, and the menu offered
+  Share. Both viewers now use the vault's clipboard and offer neither.
+- **security** The readable copy the file picker makes of an imported file
+  could be left in the app's cache if the vault locked while the picker was
+  open, or if the app was killed mid-import. It is now removed in both
+  cases, and swept at start-up.
+- **security** An onion backup address was contacted directly, and for an
+  `http://` address unencrypted, when the Tor switch was off. Onion
+  addresses now always go through Tor.
+- **security** Setup, restore and move-in screens block screenshots and the
+  recents preview, like the lock screen. Autofill is off throughout, and on
+  Android 12 and later other apps' floating windows are hidden over vault
+  screens.
+- The app and its background uploader send one fixed client name. Before,
+  one named the Dart runtime and the other the phone's model and build.
+- The recovery-words note turns off keyboard suggestions and autocorrect.
+- Backup screen: the result of a restore or of freeing up space is shown
+  where you can see it (it appeared at the top of the list while its
+  button is further down).
+- Server: the open `/docs`, `/redoc` and `/openapi.json` pages are gone;
+  expired logins and challenges are deleted; a piece id ending in a newline
+  and a malformed `Piece-Digest` are refused cleanly.
+- Docs corrected where they claimed more than the code does: how long a
+  6-digit PIN holds, what the app's storage and memory reveal, Tor and
+  upload-while-locked, and how many keystore keys exist.
+- Tests now run automatically on every change.
+
+Not fixed in this release, and marked "Not yet" in the threat model: the
+upload-while-locked queue and deniability, keys left in memory after a
+lock, PIN guessing cost, and what a hostile backup server can do.
+
 ## v3.2.1 (2026-11-17)
 
 - The in-vault camera keeps metadata, as evidence of where a picture came

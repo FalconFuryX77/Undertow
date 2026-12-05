@@ -269,7 +269,21 @@ class VaultSync {
   static int torProxyPort = 8118;
   static const String _torKey = 'sync.tor';
 
-  static bool usesTor(VaultSession s) => s.extras[_torKey] == true;
+  /// Whether this vault's backup goes through Tor: when the switch is on,
+  /// and always for an onion address, which exists only inside Tor. Sent
+  /// directly, an onion name would go to the network's own name lookup and,
+  /// for an http:// address, the whole exchange would travel unencrypted.
+  static bool usesTor(VaultSession s) {
+    if (s.extras[_torKey] == true) return true;
+    final server = (s.extras[_configKey] as Map?)?['server'];
+    final uri = server is String ? Uri.tryParse(server) : null;
+    return uri != null && isOnion(uri);
+  }
+
+  static bool isOnion(Uri server) => server.host.toLowerCase().endsWith('.onion');
+
+  /// Whether a request to [server] is sent through Tor, given the switch.
+  static bool goesThroughTor(Uri server, bool torSwitch) => torSwitch || isOnion(server);
 
   Future<void> setTor(VaultSession s, bool on) => s.putExtra(_torKey, on ? true : null);
 
@@ -286,7 +300,7 @@ class VaultSync {
 
   /// An API client, through Tor if [tor]; Tor is slower, so it waits longer.
   static SyncApi _api(Uri server, {required bool tor, Duration timeout = const Duration(seconds: 30)}) {
-    if (!tor) return SyncApi(server, timeout: timeout);
+    if (!goesThroughTor(server, tor)) return SyncApi(server, timeout: timeout);
     final client = HttpClient()..findProxy = (_) => 'PROXY $torProxyHost:$torProxyPort';
     return SyncApi(server, client: IOClient(client), timeout: timeout * 3);
   }

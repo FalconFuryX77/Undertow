@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_fonts.dart';
 import 'docx_text.dart';
 import '../theme/ui.dart';
+import '../services/vault_clipboard.dart';
 
 /// Shows the text of a Word document (see [DocxReader]): headings,
 /// paragraphs, lists and tables. Layout, fonts and pictures are not shown.
@@ -154,7 +155,7 @@ class _DocumentViewState extends State<DocumentView> {
                 Expanded(child: text),
               ],
             )
-          : SelectionArea(child: text),
+          : VaultSelectionArea(child: text),
     );
   }
 

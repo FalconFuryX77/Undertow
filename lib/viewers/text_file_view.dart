@@ -266,7 +266,7 @@ class _TextFileViewState extends State<TextFileView> {
     );
     return Container(
       color: Ui.surface,
-      child: SelectionArea(
+      child: VaultSelectionArea(
         child: _wrap
             ? body
             : SingleChildScrollView(

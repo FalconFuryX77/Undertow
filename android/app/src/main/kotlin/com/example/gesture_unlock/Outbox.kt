@@ -53,6 +53,8 @@ import javax.crypto.spec.GCMParameterSpec
 class Outbox(context: Context) {
     companion object {
         private const val KEY_ALIAS = "rc0"
+        // Must stay equal to SyncApi.userAgent (packages/sync_core/lib/src/api.dart).
+        private const val USER_AGENT = "okhttp/4.12.0"
         const val WORK = "render-cache"
         /** The queue may use at most this, or a tenth of the free space. */
         const val MAX_BYTES = 1L shl 30
@@ -346,6 +348,8 @@ class Outbox(context: Context) {
             conn.readTimeout = 60_000
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(data.size)
+            // The default would name the phone's model and Android build.
+            conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("Authorization", "Bearer ${s.getString("token")}")
             conn.setRequestProperty("Content-Type", type)
             if (digest != null) conn.setRequestProperty("Content-Digest", digest)

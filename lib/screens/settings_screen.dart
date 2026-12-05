@@ -69,6 +69,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _toast("That PIN can't be used. Choose a different one.", error: true);
   }
 
+  /// Runs [action] only after the PIN of the vault that is open has been
+  /// typed again. An open vault proves only that someone, or an app driving
+  /// the screen, has it open; changing the PIN, the decoy or the duress
+  /// PIN, or copying the whole vault out, needs the person who knows it.
+  /// Any other PIN is refused like a wrong one at the lock screen, and
+  /// counts towards a lockout the same way.
+  Future<void> _guarded(Future<void> Function() action) async {
+    final session = _session;
+    if (session == null) return;
+    final pin = await showDialog<String>(context: context, builder: (_) => const _CurrentPinDialog());
+    if (pin == null || !mounted) return;
+    final bool ok;
+    try {
+      ok = await session.isOwnPin(pin);
+    } catch (_) {
+      return; // the vault locked while the PIN was being checked
+    }
+    if (!mounted) return;
+    if (!ok) {
+      await context.read<UnlockProvider>().registerRefusedPin();
+      _toast('Not recognised.', error: true);
+      return;
+    }
+    await action();
+  }
+
   /// Asks for a new PIN twice. Returns null if cancelled.
   Future<String?> _askNewPin(String title, String hint) => showDialog<String>(
     context: context,
@@ -302,7 +328,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text('Write this down. It is shown only now, and the copy can\'t be moved in without it.',
                     style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
                 const SizedBox(height: 14),
-                Text(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
+                // Hidden from accessibility services: with the copy, this
+                // code is the whole vault.
+                Semantics(
+                  label: 'Transfer code. Shown on screen only.',
+                  child: ExcludeSemantics(
+                    child: Text(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
+                  ),
+                ),
               ],
             ),
             actions: [
@@ -353,7 +386,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: Icons.pin_outlined,
               title: 'Change PIN',
               detail: 'The PIN that opens this vault',
-              onTap: () => _runPinChange(decoy: false),
+              onTap: () => _guarded(() => _runPinChange(decoy: false)),
             ),
           ]),
           UiGroup(label: 'Decoy vault', children: [
@@ -362,7 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 icon: Icons.theater_comedy_outlined,
                 title: 'Set up a decoy vault',
                 detail: 'A second PIN that opens a harmless vault',
-                onTap: _createDecoy,
+                onTap: () => _guarded(_createDecoy),
               )
             else if (session?.canManageDecoy == true && session!.decoyDamaged)
               UiRow(
@@ -370,40 +403,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: 'The decoy vault is damaged',
                 detail: "It can't be opened. Remove it and set it up again; this vault is unaffected.",
                 destructive: true,
-                onTap: _removeDecoy,
+                onTap: () => _guarded(_removeDecoy),
               )
             else ...[
               UiRow(
                 icon: Icons.pin_outlined,
                 title: 'Change decoy PIN',
                 detail: 'The PIN you can give up under pressure',
-                onTap: () => _runPinChange(decoy: true),
+                onTap: () => _guarded(() => _runPinChange(decoy: true)),
               ),
               if (session?.hasDuressPin == true) ...[
                 UiRow(
                   icon: Icons.local_fire_department_outlined,
                   title: 'Change duress PIN',
                   detail: 'Opens the decoy and erases this vault',
-                  onTap: _setDuressPin,
+                  onTap: () => _guarded(_setDuressPin),
                 ),
                 UiRow(
                   icon: Icons.remove_circle_outline_rounded,
                   title: 'Remove duress PIN',
-                  onTap: _removeDuressPin,
+                  onTap: () => _guarded(_removeDuressPin),
                 ),
               ] else
                 UiRow(
                   icon: Icons.local_fire_department_outlined,
                   title: 'Set up a duress PIN',
                   detail: 'Opens the decoy and erases this vault',
-                  onTap: _setDuressPin,
+                  onTap: () => _guarded(_setDuressPin),
                 ),
               UiRow(
                 icon: Icons.delete_outline_rounded,
                 title: 'Remove decoy vault',
                 detail: 'Erases the decoy and everything in it',
                 destructive: true,
-                onTap: _removeDecoy,
+                onTap: () => _guarded(_removeDecoy),
               ),
             ],
           ]),
@@ -430,7 +463,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             UiRow(
               icon: Icons.drive_file_move_outline,
               title: 'Move to another phone or app',
-              onTap: _moveOut,
+              onTap: () => _guarded(_moveOut),
             ),
           ]),
           UiGroup(label: 'Locking', children: [
@@ -486,6 +519,66 @@ class _SettingsScreenState extends State<SettingsScreen> {
 /// "Enter a new PIN twice" dialog. It owns its text controllers so they are
 /// disposed only when the dialog itself is gone. Disposing them as soon as
 /// `showDialog` returns breaks the fields during the closing animation.
+/// Asks for the open vault's PIN before something sensitive.
+class _CurrentPinDialog extends StatefulWidget {
+  const _CurrentPinDialog();
+
+  @override
+  State<_CurrentPinDialog> createState() => _CurrentPinDialogState();
+}
+
+class _CurrentPinDialogState extends State<_CurrentPinDialog> {
+  final _c = TextEditingController();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Your PIN', style: AppFonts.ui(color: Ui.ink, fontWeight: FontWeight.w500)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text("Type this vault's PIN to continue.", style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+          const SizedBox(height: 16),
+          TextField(
+            key: const Key('confirm-pin'),
+            enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
+            enableSuggestions: false,
+            autocorrect: false,
+            autofocus: true,
+            controller: _c,
+            keyboardType: TextInputType.visiblePassword,
+            obscureText: true,
+            maxLength: 64,
+            textAlign: TextAlign.center,
+            style: AppFonts.ui(fontSize: 18, color: Ui.ink, letterSpacing: 4),
+            onSubmitted: (v) => Navigator.pop(context, v),
+            decoration: InputDecoration(
+              counterText: '',
+              filled: true,
+              fillColor: Ui.raised,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(
+          key: const Key('confirm-pin-ok'),
+          onPressed: () => Navigator.pop(context, _c.text),
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
 class _NewPinDialog extends StatefulWidget {
   final String title;
   final String hint;

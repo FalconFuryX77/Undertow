@@ -11,11 +11,15 @@ import 'sync/auto_backup.dart';
 import 'services/vault_service.dart';
 import 'cover/trimmer_home_screen.dart';
 import 'screens/setup_screen.dart';
+import 'services/picked_copies.dart';
 
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // cryptography_flutter registers itself, routing AES-GCM to native code.
+  // A readable copy of an imported file may be left from a run that was
+  // killed mid-import.
+  unawaited(sweepPickedCopies());
   final vaultService = VaultService();
   final isSetup = await vaultService.isSetUp();
 
@@ -49,6 +53,7 @@ class SecretVaultApp extends StatelessWidget {
         builder: (context) {
           return MaterialApp(
             navigatorKey: rootNavigatorKey,
+            scaffoldMessengerKey: rootMessengerKey,
             navigatorObservers: [vaultRoutes],
             title: coverName,
             debugShowCheckedModeBanner: false,
@@ -96,7 +101,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
     // frame can be drawn. Viewers dispose with their routes, which stops
     // playback and clears what they decrypted.
     _lockSub = context.read<VaultService>().onLocked.listen((_) {
-      vaultRoutes.removeAllAboveFirst();
+      clearVaultFromScreen();
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
       unawaited(VaultClipboard.clear());

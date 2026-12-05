@@ -1,7 +1,11 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 /// The app's root navigator.
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+/// The app's one messenger: snack bars shown from vault screens live here,
+/// above every route, so removing the routes does not remove them.
+final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 /// Route names that mark the vault's own screens (lock screen, setup, the
 /// vault itself). Everything the vault pushes sits above one of these.
@@ -50,3 +54,12 @@ class VaultRouteObserver extends NavigatorObserver {
 }
 
 final VaultRouteObserver vaultRoutes = VaultRouteObserver();
+
+/// What a lock removes from the screen at once: every vault screen and
+/// dialog, and any message a vault screen left showing ("Encrypted
+/// report.pdf…", "Duress PIN set."), which would otherwise stay on the
+/// cover app for seconds after the vault is gone.
+void clearVaultFromScreen() {
+  vaultRoutes.removeAllAboveFirst();
+  rootMessengerKey.currentState?.clearSnackBars();
+}

@@ -685,6 +685,16 @@ void main() {
     });
   });
 
+  test('an onion address always goes through Tor, whatever the switch says', () {
+    final onion = Uri.parse('http://abcdefghijklmnop.onion');
+    expect(VaultSync.goesThroughTor(onion, false), isTrue);
+    expect(VaultSync.goesThroughTor(Uri.parse('https://ABC.ONION:8443/'), false), isTrue);
+    expect(VaultSync.goesThroughTor(Uri.parse('https://backup.example.org'), false), isFalse);
+    expect(VaultSync.goesThroughTor(Uri.parse('https://backup.example.org'), true), isTrue);
+    // A name that merely contains "onion" is an ordinary server.
+    expect(VaultSync.goesThroughTor(Uri.parse('https://onion.example.org'), false), isFalse);
+  });
+
   test('release builds take https, or http only to this phone itself', () {
     Uri n(String s) => VaultSync.normalizeServer(s, allowHttp: false);
     expect(n('backup.example.org').toString(), 'https://backup.example.org/');

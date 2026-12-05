@@ -13,6 +13,7 @@ import '../vault/vault_container.dart';
 import '../cover/trimmer_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
+import '../services/security_channel_service.dart';
 
 /// First run on a new phone (or after reinstalling or renaming the app):
 /// brings in a vault moved out with "Move to another phone or app". Pick the
@@ -25,6 +26,15 @@ class MoveInScreen extends StatefulWidget {
 }
 
 class _MoveInScreenState extends State<MoveInScreen> {
+  // PINs, the recovery code and transfer codes are typed here: block
+  // screenshots, screen recording and the recents preview, as the lock
+  // screen does.
+  @override
+  void initState() {
+    super.initState();
+    SecurityChannelService.setSecureFlag(true);
+  }
+
   final TextEditingController _code = TextEditingController();
   final List<TextEditingController> _pins = [];
   File? _copy;
@@ -42,6 +52,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final copy = _copy;
     // Left without finishing: don't leave the copy behind.
     if (copy != null && _vaults != -1) copy.delete().catchError((Object _) => copy);
+    SecurityChannelService.setSecureFlag(false);
     super.dispose();
   }
 

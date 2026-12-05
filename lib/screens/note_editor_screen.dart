@@ -152,6 +152,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
                 Expanded(
                   child: TextField(
                     enableIMEPersonalizedLearning: false, // keep vault text out of keyboard learning
+                    // Recovery words: no suggestion strip and no autocorrect
+                    // either, so the keyboard is never shown them as words.
+                    enableSuggestions: !isSeed,
+                    autocorrect: !isSeed,
                     contextMenuBuilder: vaultContextMenu,
                     controller: _contentController,
                     onChanged: (_) => _onChanged(),
