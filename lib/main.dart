@@ -11,11 +11,15 @@ import 'sync/auto_backup.dart';
 import 'services/vault_service.dart';
 import 'cover/trimmer_home_screen.dart';
 import 'screens/setup_screen.dart';
+import 'services/picked_copies.dart';
 
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // cryptography_flutter registers itself, routing AES-GCM to native code.
+  // A readable copy of an imported file may be left from a run that was
+  // killed mid-import.
+  unawaited(sweepPickedCopies());
   final vaultService = VaultService();
   final isSetup = await vaultService.isSetUp();
 

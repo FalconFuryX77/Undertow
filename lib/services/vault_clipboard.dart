@@ -82,3 +82,51 @@ Widget vaultContextMenu(BuildContext context, EditableTextState state) {
   }
   return AdaptiveTextSelectionToolbar.buttonItems(anchors: state.contextMenuAnchors, buttonItems: items);
 }
+
+/// Selectable, read-only vault text (the text and document viewers). Like
+/// [vaultContextMenu]: Copy goes through [VaultClipboard], and nothing in
+/// the menu hands the text to another app. A plain [SelectionArea] would
+/// copy to the ordinary clipboard, which a lock never clears, and offer
+/// Share.
+class VaultSelectionArea extends StatefulWidget {
+  final Widget child;
+  const VaultSelectionArea({super.key, required this.child});
+
+  @override
+  State<VaultSelectionArea> createState() => _VaultSelectionAreaState();
+}
+
+class _VaultSelectionAreaState extends State<VaultSelectionArea> {
+  String _selected = '';
+
+  @override
+  Widget build(BuildContext context) {
+    return SelectionArea(
+      onSelectionChanged: (c) => _selected = c?.plainText ?? '',
+      contextMenuBuilder: (context, region) {
+        final items = <ContextMenuButtonItem>[];
+        for (final item in region.contextMenuButtonItems) {
+          switch (item.type) {
+            case ContextMenuButtonType.copy:
+              items.add(ContextMenuButtonItem(
+                type: ContextMenuButtonType.copy,
+                onPressed: () {
+                  unawaited(VaultClipboard.copy(_selected));
+                  region.hideToolbar();
+                },
+              ));
+            case ContextMenuButtonType.selectAll:
+              items.add(item);
+            default:
+              break;
+          }
+        }
+        return AdaptiveTextSelectionToolbar.buttonItems(
+          anchors: region.contextMenuAnchors,
+          buttonItems: items,
+        );
+      },
+      child: widget.child,
+    );
+  }
+}

@@ -18,6 +18,7 @@ import '../util/format.dart';
 import 'file_viewer_screen.dart';
 import 'note_editor_screen.dart';
 import 'settings_screen.dart';
+import '../services/picked_copies.dart';
 
 /// The open vault: what's in it, and the way to add more.
 class VaultHomeScreen extends StatefulWidget {
@@ -200,6 +201,14 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     final pickedFile = File(result.files.single.path!);
     final fileName = result.files.single.name;
 
+    // The picker left a readable copy in the app's cache. If this screen is
+    // gone (the vault locked while the picker was open), nothing below runs,
+    // so remove the copy here.
+    if (!mounted) {
+      await dropPickedCopy(pickedFile);
+      return;
+    }
+
     if (mounted) {
       final ext = fileName.split('.').last.toLowerCase();
       final cat = (ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp' || ext == 'gif')
@@ -219,12 +228,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             );
       } finally {
         // The picker hands us a plaintext *copy* in the app cache. Remove it.
-        try {
-          await pickedFile.delete();
-        } catch (_) {}
-        try {
-          await FilePicker.platform.clearTemporaryFiles();
-        } catch (_) {}
+        await dropPickedCopy(pickedFile);
       }
 
       if (!mounted) return;

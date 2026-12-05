@@ -10,6 +10,7 @@ import 'move_in_screen.dart';
 import '../cover/trimmer_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
+import '../services/security_channel_service.dart';
 
 /// First-run setup: choose the PIN that encrypts the vault, or restore a
 /// backed-up vault onto this phone (server address and recovery code; the
@@ -25,6 +26,15 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
+  // PINs, the recovery code and transfer codes are typed here: block
+  // screenshots, screen recording and the recents preview, as the lock
+  // screen does.
+  @override
+  void initState() {
+    super.initState();
+    SecurityChannelService.setSecureFlag(true);
+  }
+
   static const int _minPinLen = 6;
 
   final TextEditingController _pinController = TextEditingController();
@@ -53,6 +63,7 @@ class _SetupScreenState extends State<SetupScreen> {
     _pinConfirmController.dispose();
     _server.dispose();
     _code.dispose();
+    SecurityChannelService.setSecureFlag(false);
     super.dispose();
   }
 

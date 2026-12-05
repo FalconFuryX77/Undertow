@@ -302,7 +302,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Text('Write this down. It is shown only now, and the copy can\'t be moved in without it.',
                     style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
                 const SizedBox(height: 14),
-                Text(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
+                // Hidden from accessibility services: with the copy, this
+                // code is the whole vault.
+                Semantics(
+                  label: 'Transfer code. Shown on screen only.',
+                  child: ExcludeSemantics(
+                    child: Text(text, key: const Key('move-code'), style: AppFonts.firaCode(fontSize: 16, color: Ui.ink, height: 1.6)),
+                  ),
+                ),
               ],
             ),
             actions: [
