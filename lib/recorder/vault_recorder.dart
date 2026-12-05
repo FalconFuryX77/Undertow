@@ -95,7 +95,10 @@ class OpenedRecording {
 class VaultRecorder {
   static const MethodChannel _channel = MethodChannel('app.vault/recorder');
 
-  static bool get isAvailable => Platform.isAndroid;
+  /// Tests put a fake recorder behind the channel and set this.
+  static bool? debugAvailable;
+
+  static bool get isAvailable => debugAvailable ?? Platform.isAndroid;
 
   static Future<RecorderStatus> status() async {
     if (!isAvailable) return const RecorderStatus();
@@ -329,6 +332,12 @@ class RecordingKeys {
     final stored = _stored(s);
     return stored == null ? null : VaultRecorder.keyId(base64.decode(stored['pub'] as String));
   }
+
+  /// Set while this vault wants the hidden recorder armed. The recorder
+  /// belongs to the vault that was open last: opening another vault
+  /// switches it off, and opening this one again switches it back on.
+  static const String armedKey = 'rec.armed';
+  static bool wantsArmed(VaultSession s) => s.extras[armedKey] == true;
 
   static const String vibrateKey = 'rec.vibrate';
   static bool vibrate(VaultSession s) => s.extras[vibrateKey] as bool? ?? true;

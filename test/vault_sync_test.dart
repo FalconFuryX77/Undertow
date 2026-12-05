@@ -612,28 +612,32 @@ void main() {
       expect((await outbox.status()).armed, isFalse);
       expect(outbox.queue, isEmpty);
 
-      // Next unlock, still offline: the stop is noticed and shown at once.
+      // Next unlock, still offline: this vault finds its queue gone, with no
+      // network needed. Locked upload stays on, and comes back by itself.
       s = (await c.unlockWithPin('482913'))!;
-      expect(await sync.noticeStop(s), isTrue);
-      expect(VaultSync.lockedUploadStopped(s), isTrue);
-      expect(VaultSync.lockedUpload(s), isFalse);
-      expect(await sync.noticeStop(s), isFalse, reason: 'once');
-      // Online: what was queued goes directly; it stays off, and the old
-      // login no longer works.
+      expect(await sync.claimQueue(s), isTrue);
+      expect(VaultSync.lockedUpload(s), isTrue);
+      expect(await sync.queueStatus(s), isNull);
+      expect(await sync.claimQueue(s), isFalse, reason: 'once');
+      // Until the queue exists again a stop code is saved, not in force.
+      expect(await sync.setStopCode(s, 'stop-code-77'), isFalse);
+      // Online: what was queued goes directly, the old login no longer
+      // works, and the queue is set up again with a new one and the code.
       await online(s);
       expect((await sync.backupAll(s)).uploaded, 1);
-      expect(VaultSync.lockedUploadStopped(s), isTrue);
-      expect(VaultSync.lockedUpload(s), isFalse);
-      expect((await outbox.status()).armed, isFalse);
       final old = SyncApi(serverUrl)..useUploadToken(account, token);
       await expectLater(old.missing(['00' * 32]), throwsA(isA<ApiException>().having((e) => e.status, 'status', 401)));
       old.close();
-
-      // Turned on again here: armed again, the stop code with it.
-      await sync.setLockedUpload(s, true);
-      await sync.backupAll(s);
       expect(await sync.queueStatus(s), isNotNull);
       expect((await outbox.status()).hasStopCode, isTrue);
+      expect(await sync.setStopCode(s, 'stop-code-77'), isTrue);
+
+      // The Tor switch reaches the queue's background sender at once.
+      expect(outbox.state!['tor'], isFalse);
+      await sync.setTor(s, true);
+      expect(outbox.state!['tor'], isTrue, reason: 'the locked phone would go on sending directly');
+      await sync.setTor(s, false);
+      expect(outbox.state!['tor'], isFalse);
 
       // Known offline: straight into the queue, nothing tried on the
       // network; the next online backup sends the queue itself.
@@ -644,12 +648,11 @@ void main() {
       expect(drained.uploaded, 0);
       expect(outbox.queue, isEmpty);
 
-      // Cleared again ("Clear cache"), noticed offline, and turned on again
-      // before any online backup: it stays on, and the old login dies.
+      // Cleared again ("Clear cache"): noticed, and set up again at the next
+      // backup; the login it had dies.
       final token2 = outbox.state!['token'] as String;
       await outbox.stop();
-      expect(await sync.noticeStop(s), isTrue);
-      await sync.setLockedUpload(s, true);
+      expect(await sync.claimQueue(s), isTrue);
       await sync.backupAll(s);
       expect(VaultSync.lockedUpload(s), isTrue);
       expect(await sync.queueStatus(s), isNotNull);
@@ -660,17 +663,58 @@ void main() {
       expect(await fresh.missing([]), isEmpty);
       fresh.close();
 
-      // Another vault on the phone leaves this vault's queue alone, and
-      // without a queue of its own an offline backup just fails as before.
+      // The queue belongs to the vault that was open last. With something
+      // of this vault's waiting in it, another vault is opened: the queue,
+      // its login and its stop code are gone at once, with no network.
+      await s.upsertItem(fileItem('n4', 'Fourth', 'text/plain', VaultCategory.note).copyWith(content: 'q4'));
+      expect((await sync.backupAll(s, offline: true)).queued, 1);
+      final token3 = outbox.state!['token'] as String;
       final d = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: '333444', initialChunks: 64);
+      expect(await sync.claimQueue(d), isFalse, reason: 'it had none of its own to miss');
+      expect((await outbox.status()).armed, isFalse, reason: 'a queue that points at another vault was left on the phone');
+      expect(outbox.queue, isEmpty);
+      expect(outbox.state, isNull);
+
+      // That vault sets up its own, and uses it.
       await sync.connect(d, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       await sync.backupAll(d);
-      expect(await sync.queueStatus(d), isNull);
-      expect(await sync.queueStatus(s), isNotNull);
+      expect(await sync.queueStatus(d), isNotNull);
+      expect(await sync.queueStatus(s), isNull);
+      final realD = Map<String, dynamic>.from(d.extras['sync.config'] as Map);
       await d.upsertItem(fileItem('dn', 'Decoy', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
-      await offline(d);
-      await expectLater(sync.backupAll(d), throwsA(anything));
+      await d.putExtra('sync.config', {...realD, 'server': 'http://127.0.0.1:1'});
+      expect((await sync.backupAll(d)).queued, 1);
+
+      // The first vault is opened again: the other's queue goes the same
+      // way. Nothing was lost: what its own queue held goes up directly,
+      // its old login is turned off, and it has a queue again.
+      expect(await sync.claimQueue(s), isTrue);
+      expect(outbox.queue, isEmpty);
+      expect((await sync.backupAll(s)).uploaded, 1, reason: 'the item whose queue entry was wiped was never sent');
+      expect(await sync.queueStatus(s), isNotNull);
+      final old3 = SyncApi(serverUrl)..useUploadToken(account, token3);
+      await expectLater(old3.missing(['00' * 32]), throwsA(isA<ApiException>().having((e) => e.status, 'status', 401)));
+      old3.close();
+
+      // And back: the other vault's lost entry goes up directly too.
+      expect(await sync.claimQueue(d), isTrue);
+      await d.putExtra('sync.config', realD);
+      expect((await sync.backupAll(d)).uploaded, 1);
+      expect(await sync.queueStatus(d), isNotNull);
+
+      // Disconnect: the queue and its login go with the account, on the
+      // phone and on the server.
+      final accountD = sync.status(d).account!;
+      final tokenD = outbox.state!['token'] as String;
+      await sync.disconnect(d);
+      expect((await outbox.status()).armed, isFalse, reason: 'the phone would go on sending to a forgotten account');
+      expect(d.extras['sync.locked'], isNull);
+      final oldD = SyncApi(serverUrl)..useUploadToken(accountD, tokenD);
+      await expectLater(oldD.missing(['00' * 32]), throwsA(isA<ApiException>().having((e) => e.status, 'status', 401)));
+      oldD.close();
       await d.close();
+      await sync.backupAll(s);
+      expect(await sync.queueStatus(s), isNotNull);
 
       // A full queue: what doesn't fit waits for the next unlock.
       outbox.cap = 2000;
@@ -678,9 +722,48 @@ void main() {
       await offline(s);
       final full = await sync.backupAll(s);
       expect(full.queued, 0);
+      expect(full.queueFull, isTrue, reason: 'reported as a finished backup');
       outbox.cap = 1 << 30;
       await online(s);
       expect((await sync.backupAll(s)).uploaded, 1);
+      await s.close();
+    });
+    test('a junk record in the backup log: the restore still works, and says a record could not be read', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final s = await newVault();
+      final rs = VaultSync.newRecoverySecret();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
+      await s.upsertItem(fileItem('n1', 'First', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
+      await sync.backupAll(s);
+
+      // Someone holding the phone's upload-only login adds a record that
+      // nobody can read.
+      final cfg = Map<String, dynamic>.from(s.extras['sync.config'] as Map);
+      final id = SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map));
+      final api = SyncApi(serverUrl);
+      await useIdentity(api, id);
+      final t = await api.uploadToken();
+      final next = (await api.readLog()).where((r) => r.device == id.device).length + 1;
+      api.close();
+      final thief = SyncApi(serverUrl)..useUploadToken(id.account, t.token);
+      await thief.appendLog(next, noise(1100, 71));
+      thief.close();
+
+      // The phone goes on backing up, and a new phone restores all of it.
+      await s.upsertItem(fileItem('n2', 'Second', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
+      await sync.backupAll(s);
+      final b = await VaultContainer.create(File('${tmp.path}/junk.bin'), crypto, pin: '777888', initialChunks: 64);
+      final r = await VaultSync(outbox: MemoryOutbox()).recoverInto(b, server: serverUrl.toString(), recoverySecret: rs);
+      expect(r.restored, 2);
+      expect(r.failed, isEmpty);
+      expect(r.unreadable, 1);
+      expect(VaultSync.unreadableAtRestore(b), 1, reason: 'the warning must still be there after the vault opens');
+      expect(b.entries.map((e) => e.item.id).toSet(), {'n1', 'n2'});
+      await b.close();
       await s.close();
     });
   });

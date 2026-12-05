@@ -66,7 +66,7 @@ class _CameraScreenState extends State<CameraScreen> {
     final wasRecording = _recording;
     // Stops a video in progress (it's kept, encrypted) and frees the camera.
     VaultCamera.close().then((_) {
-      if (wasRecording) unawaited(_vault.importRecordings().catchError((Object _) => 0));
+      if (wasRecording) unawaited(_vault.importRecordings(startedHere: true).catchError((Object _) => 0));
     }).catchError((Object _) {});
     _releaseLock();
     SystemChrome.setPreferredOrientations(const []);
@@ -190,7 +190,7 @@ class _CameraScreenState extends State<CameraScreen> {
       final r = await VaultCamera.stopVideo();
       if (mounted) setState(() => _recording = false);
       _say('Saving the video to the vault…');
-      final moved = await _vault.importRecordings();
+      final moved = await _vault.importRecordings(startedHere: true);
       if (moved == 0) {
         _say("The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.", error: true);
         return;

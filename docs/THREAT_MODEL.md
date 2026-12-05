@@ -58,12 +58,14 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 | Decoy vault opened by its own PIN, typed into the same field as the real one | Built |
 | No fingerprint unlock: a finger can be pressed to the sensor by force, and a fingerprint can't choose between the real vault and the decoy | Built |
 | Nothing in the decoy's UI or settings shows that another vault exists | Built |
-| Nothing in the app's storage shows that another vault exists | **Not yet.** With root on the phone, the upload-while-locked queue and the rollback record can each show that more than one vault exists, and both survive a duress PIN. Being redesigned. |
+| Nothing in the app's storage shows that another vault exists | **Partly** (v3.3). The upload-while-locked queue and the hidden recorder belong to the vault that was open last: opening any other vault, by its PIN or by a duress PIN, wipes the queue with its login and switches the recorder off. A duress PIN also shreds recordings left for the vault it destroyed. The rollback record no longer shows which of its slots are in use. **Still visible with root after an ordinary decoy unlock:** sealed recordings waiting for another vault (they are kept, because deleting them would destroy what was recorded), and the layout hints in [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11. |
 | Container has 4 key records whether 1 or 2 are in use; unused ones are random bytes | Built |
 | Decoy can never be made to reveal the real vault's key: only the real vault knows about the decoy, not the other way round | Built |
 | A decoy can host a real decoy of its own, up to four vaults in a chain; every vault follows the same rules, so none can tell whether it is someone's decoy | Built |
 | Optional duress PIN: opens the decoy and destroys the vault that set it (its record and index, so every file key). Opt-in behind a warning | Built |
 | Each vault has its own recording key and sees only its own recordings and recorder state; opening the decoy never reveals the real vault's recordings | Built |
+| The hidden recorder belongs to the vault that was open last: opening another vault stops a recording in progress (it is kept, sealed) and switches the recorder off; opening its own vault switches it back on | Built (v3.3) |
+| A recording or video that arrived while the vault was locked says so in its name ("while locked"). The staging area takes anything sealed to the vault's public key, so someone with root could put a file there: while locked it is the phone, not the vault, that vouches for it | Built (v3.3) |
 | Settings look the same in every vault: the same decoy section, the same duress option. Only the fourth vault in a chain (no record left to give) shows a stand-in decoy whose PIN opens nothing: someone who tests it can tell | Built |
 | Refused PIN changes say nothing about why and count as failed unlock attempts; failures expire after 24 h instead of being reset by any successful unlock (so the decoy PIN can't be used to reset guesses at the real one) | Built |
 
@@ -101,12 +103,14 @@ after forcing an unlock of the phone itself, with time and tools.
   coercer without forensic tools, doesn't get this.
 - An examiner who imaged the phone *before* a duress PIN was used can see,
   comparing images, that one record and some chunks were overwritten.
-- If uploading while locked is on and something is waiting, the queue: its
-  size, the server address and an upload-only token (the phone can open the
-  sealed state, so root can too). The emergency stop removes it.
+- If uploading while locked is on, the queue of the vault that was open
+  last: its size, the server address and an upload-only token (the phone can
+  open the sealed state, so root can too). The emergency stop removes it,
+  and so does opening any other vault.
 - Recordings waiting to move into a vault sit encrypted in the app's private
   storage until the next unlock, so their number and sizes show that
-  something was recorded (not what, or for which vault).
+  something was recorded (not what, or for which vault). After a duress
+  PIN, those that no remaining vault can read are shredded.
 - While the hidden recorder is armed, Android lists the app as running, and
   the system privacy log records microphone use.
 - The keystore holds the device-binding key (`db0`), a key the settings
@@ -160,7 +164,7 @@ ISP, state-level monitoring, or a hostile Wi-Fi network.
 |---|---|
 | Release builds accept only `https://` servers (the server needs a TLS proxy in front; the reference stack doesn't include one). The one exception is plain `http://` to the phone's own `127.0.0.1`, which only reaches a server through a USB tunnel and never crosses a network | Built |
 | Padded piece sizes | Built |
-| Routing over Tor (through Orbot), per vault | Built for backups made with the vault open. **Not yet** for upload-while-locked: its queue keeps the connection settings it was armed with, so turning Tor on does not reach it until it is re-armed. An onion address always goes through Tor (v3.2.2). |
+| Routing over Tor (through Orbot), per vault | Built. The upload-while-locked queue follows the switch as soon as it is changed (v3.3). An onion address always goes through Tor, with the vault open (v3.2.2) and from the queue (v3.3). |
 
 **What the observer learns:** the phone talks to the sync server's address, when,
 and roughly how much. The cover app should have a plausible reason to talk to a
@@ -238,7 +242,7 @@ the 256-bit path in the URL they can't read from it.
 | Tor | Backups over Tor go through Orbot's local proxy; if Orbot isn't running the app refuses rather than falling back. Trust in Orbot is assumed. |
 | Container format needs external review | It is a composition of standard primitives (see [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)) and hasn't been reviewed by a third party. |
 | Where photos and videos were taken | Since v3.2.1 the in-vault camera keeps each photo's and video's metadata, including where it was taken when location is allowed, because it's evidence. Inside the vault it's encrypted with the file; an exported copy carries it, so remove it before sharing a file if the place could expose you or a source. Deny the app location in Android to record no place. |
-| Uploading while locked | On by default. With root, an examiner can see the queue, its size, the server address and an upload-only token (which can add to the account, never read or delete). "Clear cache" in the cover app, or the stop code on the lock screen, wipes all of it; use one before handing the phone over. Only one vault on a phone can use the queue. See [SYNC_DESIGN.md §9.1](SYNC_DESIGN.md#91-as-built-v31). |
+| Uploading while locked | On by default. With root, an examiner can see the queue, its size, the server address and an upload-only token (which can add to the account, never read or delete). "Clear cache" in the cover app, or the stop code on the lock screen, wipes all of it; use one before handing the phone over. The queue belongs to the vault that was open last: opening another vault wipes it too, and its own vault sets it up again at its next backup with a connection. See [SYNC_DESIGN.md §9.1](SYNC_DESIGN.md#91-as-built-v31). |
 
 Closed since the review of 2026-11-16: duress PIN, rollback detection, PIN
 normalisation, recording-key rotation (daily, with structureless staging

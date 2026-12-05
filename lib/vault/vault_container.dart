@@ -367,6 +367,7 @@ class VaultContainer {
           await session.close();
           return null;
         }
+        session.openedByDuress = true;
         return session;
       }
       CryptoPrimitives.wipe(kek);
@@ -507,6 +508,12 @@ class VaultSession {
   /// Set at unlock when the container is older than the last commit this
   /// phone recorded for this vault (see RollbackGuard).
   bool rolledBack = false;
+
+  /// This session was opened by a duress PIN: the vault that set it has
+  /// just been destroyed. Kept in memory only, for the clean-up that
+  /// follows (what that vault left running while locked); never stored,
+  /// and never shown.
+  bool openedByDuress = false;
 
   /// This vault's commit number. Internal: not for display.
   int get generation => _r.gen;

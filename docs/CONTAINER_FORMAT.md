@@ -259,7 +259,14 @@ the guarantee rests on the key being gone.
 
 - **Rollback** of the whole file to an older copy is detected by a separate
   state file (`thumbnails.idx`), not by the container itself: see the threat
-  model.
+  model. It holds four 32-byte slots, one per record, sealed together under
+  a key bound to the phone. A slot in use is the vault's commit number XORed
+  with the first 8 bytes of `HMAC(rollback key, "rb2/mask")`, then the first
+  24 bytes of `HMAC(rollback key, "rb2/tag" ‖ number)`; an unused slot is
+  random. Before v3.3 the number was stored as it is, so anyone able to use
+  the phone's keystore could open the file and count the slots holding small
+  numbers. Old slots are still read, and rewritten at the vault's next
+  commit.
 - **Superblock extent list** is capped by its 2 KiB plaintext (roughly 100+
   extents). A very fragmented index fails to commit with `index too fragmented`.
   Index chunks are allocated contiguously where possible.

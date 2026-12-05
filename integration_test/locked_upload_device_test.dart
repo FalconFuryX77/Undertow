@@ -13,6 +13,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/trimmer_home_screen.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
@@ -111,15 +112,40 @@ void main() {
       expect((await outbox.status()).armed, isFalse);
       expect(rc.existsSync(), isFalse, reason: 'queue and state shredded');
       s = (await c.unlockWithPin('locked-real-1'))!;
+      expect(await sync.claimQueue(s), isTrue, reason: 'the vault finds its queue gone');
       await online(s);
       expect((await sync.backupAll(s)).uploaded, 1, reason: 'what the queue lost goes directly');
-      expect(VaultSync.lockedUploadStopped(s), isTrue);
-      expect((await outbox.status()).armed, isFalse, reason: 'stays off');
+      expect((await outbox.status()).armed, isTrue, reason: 'set up again by the next backup');
 
-      // ── "Clear cache" in the cover app ──
-      await sync.setLockedUpload(s, true);
+      // ── The Tor switch and onion addresses reach the background sender ──
+      expect((await outbox.status()).tor, isFalse);
+      await sync.setTor(s, true);
+      expect((await outbox.status()).tor, isTrue, reason: 'the locked phone would go on sending directly');
+      await sync.setTor(s, false);
+      expect((await outbox.status()).tor, isFalse);
+      const ch = MethodChannel('app.vault/outbox');
+      expect(await ch.invokeMethod<bool>('viaTor', {'tor': false, 'host': 'abcdefghijklmnop.ONION'}), isTrue);
+      expect(await ch.invokeMethod<bool>('viaTor', {'tor': false, 'host': 'backup.example.org'}), isFalse);
+      expect(await ch.invokeMethod<bool>('viaTor', {'tor': true, 'host': 'backup.example.org'}), isTrue);
+
+      // ── Another vault is opened: nothing of this one's queue is left ──
+      final otherFile = File('${dir.path}/lu_other_${DateTime.now().microsecondsSinceEpoch}.bin');
+      final other = await VaultContainer.create(otherFile, crypto, pin: 'locked-other-2', initialChunks: 64);
+      try {
+        expect((await outbox.status()).armed, isTrue);
+        await sync.claimQueue(other);
+        expect((await outbox.status()).armed, isFalse);
+        expect(rc.existsSync(), isFalse, reason: 'queue, state and key must be gone');
+      } finally {
+        await other.close();
+        if (otherFile.existsSync()) otherFile.deleteSync();
+      }
+      // Its own vault notices, and sets it up again at its next backup.
+      expect(await sync.claimQueue(s), isTrue);
       await sync.backupAll(s);
       expect((await outbox.status()).armed, isTrue);
+
+      // ── "Clear cache" in the cover app ──
       final svc = VaultService(storageDir: () async => dir);
       await t.pumpWidget(MultiProvider(
         providers: [

@@ -126,11 +126,33 @@ class LogSealer {
     }
     return body;
   }
+
+  /// [open], or null for a record that can't be read: one this account's
+  /// keys never sealed (anyone holding an upload login, or the server, can
+  /// put one in the log), or one that doesn't say what it claims to be.
+  Future<LogBody?> tryOpen(String device, int counter, Uint8List sealed) async {
+    try {
+      return await open(device, counter, sealed);
+    } on IntegrityException {
+      return null;
+    } on FormatException {
+      return null;
+    } on TypeError {
+      return null;
+    }
+  }
 }
 
 /// Verifies every device chain in a log read from the server: counters must
 /// be 1, 2, 3… with no gaps, and each record must name the hash of the
 /// previous one. A server that drops or reorders records is caught.
+///
+/// A record that can't be read is not fatal: it is left out, counted in
+/// [unreadableOut], and holds its place in its chain. One junk record must
+/// not make everything else unrestorable. The record after it is taken
+/// without the hash check (whatever it was chained to is not there to
+/// compare), so what an unreadable record replaced is lost, and the caller
+/// should say so.
 ///
 /// [knownHeads] are chain positions this client saw before (its journal):
 /// each must still be in the log with the same hash, or the server dropped
@@ -141,24 +163,31 @@ Future<List<LogBody>> verifyLog(
   List<({int seq, String device, int counter, Uint8List record})> records, {
   Map<String, ChainState>? knownHeads,
   Map<String, ChainState>? headsOut,
+  List<({String device, int counter})>? unreadableOut,
 }) async {
   final last = <String, (int, String)>{};
+  final afterUnreadable = <String>{};
   final out = <LogBody>[];
   for (final r in records) {
-    final body = await sealer.open(r.device, r.counter, r.record);
     final (prevCounter, prevHash) = last[r.device] ?? (0, '');
-    if (body.counter != prevCounter + 1) {
-      throw IntegrityException('device ${r.device}: expected record ${prevCounter + 1}, got ${body.counter}');
-    }
-    if (body.prevHash != prevHash) {
-      throw IntegrityException('device ${r.device}: chain broken at record ${body.counter}');
+    if (r.counter != prevCounter + 1) {
+      throw IntegrityException('device ${r.device}: expected record ${prevCounter + 1}, got ${r.counter}');
     }
     final h = hex(await sha256(r.record));
     final known = knownHeads?[r.device];
-    if (known != null && known.counter == body.counter && known.lastHash != h) {
-      throw IntegrityException('device ${r.device}: record ${body.counter} differs from the one seen before');
+    if (known != null && known.counter == r.counter && known.lastHash != h) {
+      throw IntegrityException('device ${r.device}: record ${r.counter} differs from the one seen before');
     }
-    last[r.device] = (body.counter, h);
+    final body = await sealer.tryOpen(r.device, r.counter, r.record);
+    last[r.device] = (r.counter, h);
+    if (body == null) {
+      unreadableOut?.add((device: r.device, counter: r.counter));
+      afterUnreadable.add(r.device);
+      continue;
+    }
+    if (!afterUnreadable.remove(r.device) && body.prevHash != prevHash) {
+      throw IntegrityException('device ${r.device}: chain broken at record ${body.counter}');
+    }
     out.add(body);
   }
   knownHeads?.forEach((device, known) {

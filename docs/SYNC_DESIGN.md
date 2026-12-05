@@ -183,6 +183,18 @@ sealed with aad = "log" ‖ device ‖ counter
   the server dropped or reordered records, and the client raises an alarm.
   Withholding the *newest* records is only detectable against a state the
   client has already seen. That's the usual limit without a trusted third party.
+- **Records that can't be read** (v3.3). Anyone holding an upload-only
+  login (§9), or the server, can append a record that isn't sealed under
+  `K_log`. Until v3.3 one such record made the whole log fail to verify, so
+  nothing could be restored and the phone could no longer append. Now it is
+  left out and counted, it keeps its place in its device's chain (the next
+  record is chained onto it), and a restore says how many there were. The
+  record that follows one is accepted without the `prevHash` check, since
+  what it was chained to may be the record that went missing. Everything
+  else still holds: a gap in the counters, a real record swapped for another,
+  and a record this client saw before being replaced are all still caught.
+  What a junk record displaced (one save or deletion) is lost from the log;
+  the phone that wrote it notices at its next backup and sends it again.
 - **Checkpoints:** a periodic CHECKPOINT points to a manifest listing the full
   current state, so a new device doesn't replay years of log.
 
@@ -309,10 +321,10 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   "Clear cache" in Video Trimmer's menu, or the stop code typed on the lock
   screen (it looks like a wrong PIN). Either shreds the queue and its state,
   deletes the keystore key and cancels the job. Nothing in the vault or on
-  the server is touched. Locked upload then stays off until it's turned on
-  again inside the vault, which notices the stop as soon as it's unlocked
-  (offline too) and says so; the old login is turned off on the server at
-  the next online backup.
+  the server is touched. The vault notices as soon as it's unlocked
+  (offline too); at its next backup with a connection the old login is
+  turned off on the server and the queue is set up again with a new one.
+  (Until v3.3 it stayed off until turned on by hand.)
 
   The stop code is set inside the vault. The queue keeps only an HMAC of it
   under the code's PIN key (Argon2id plus the hardware binding), so checking
@@ -321,10 +333,21 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
 - **Size.** The queue uses at most 1 GiB, or a tenth of the free space if
   that's smaller, and never leaves less than 2 GiB free. What doesn't fit
   waits for the next unlock.
-- **One vault at a time.** The queue belongs to the vault that armed it;
-  another vault on the phone leaves it alone (and looks the same in its own
-  Settings). So the queue never shows how many vaults there are, but only one
-  of them can use it.
+- **It belongs to the vault that was open last** (v3.3). At every unlock,
+  before anything else and without the network, a queue the opened vault
+  didn't set up is wiped exactly as the emergency stop wipes it. So once a
+  vault has been opened, by its PIN or by a duress PIN, no queue, login or
+  stop code on the phone belongs to any other vault. The cost: after the
+  decoy has been opened, the real vault uploads only while open until it is
+  next unlocked, when it sends directly what its queue had held and sets the
+  queue up again. (Until v3.3 the first vault to arm the queue kept it, a
+  second vault could not use it, and it survived a duress PIN, where it
+  pointed at the vault that had just been destroyed.)
+- **Tor and Disconnect** (v3.3). Changing the vault's Tor switch changes the
+  queue's route at once, and the sender always uses Tor for an onion
+  address. Disconnecting the backup wipes the queue and turns its login off
+  on the server if it can be reached; if not, the login stays valid there
+  until it expires (14 days), but the phone no longer holds it.
 
 What an examiner with root and the phone learns: that the app has a queue,
 its size, and (from the sealed state, which the phone itself can open) the

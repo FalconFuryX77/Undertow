@@ -105,7 +105,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
       await _waitFor((s) => !s.recording);
       if (!mounted) return;
       final vault = context.read<VaultProvider>();
-      final moved = await vault.importRecordings();
+      final moved = await vault.importRecordings(startedHere: true);
       _say(moved > 0 ? 'Saved to the vault.' : 'Stopped. The recording will appear in the vault shortly.');
     } catch (e) {
       _say('Could not save the recording: $e', error: true);

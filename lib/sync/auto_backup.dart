@@ -93,8 +93,9 @@ class AutoBackup {
     detach();
     _session = s;
     _failures = 0;
-    // An emergency stop while it was locked: noted now, even offline.
-    unawaited(sync.noticeStop(s).catchError((Object _) => false));
+    // The upload queue belongs to the vault that was open last: another
+    // vault's is wiped now, before anything else, and without the network.
+    unawaited(sync.claimQueue(s).catchError((Object _) => false));
     _commits = vaults.commits.listen((_) => _changed());
     if (Platform.isAndroid) {
       _net = _network.receiveBroadcastStream().listen((e) {

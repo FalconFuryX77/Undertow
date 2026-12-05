@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:sync_core/src/crypto.dart' show sha256;
 import 'package:sync_core/sync_core.dart';
 import 'package:test/test.dart';
 
@@ -264,6 +265,97 @@ void main() {
     expect(py.exitCode, 0, reason: '${py.stderr}');
     await expectLater(
       (await engineFor(id, direct)).restoreAll(Directory('${tmp.path}/dropped')),
+      throwsA(isA<IntegrityException>()),
+    );
+  });
+
+  test('a junk record in the log (from a stolen upload login) does not make the backup unrestorable', () async {
+    final (id, phrase) = await newAccount();
+    final journal = MemoryJournalStore();
+    final engine = await engineFor(id, direct, journal: journal);
+    await engine.backupFile(await writeFile('j1.txt', noise(900, 11)), fileId: 'j1', meta: {'title': 'j1.txt'});
+    await engine.backupFile(await writeFile('j2.txt', noise(900, 12)), fileId: 'j2', meta: {'title': 'j2.txt'});
+
+    // What the phone keeps while locked: a login that can only add. Whoever
+    // lifts it from the phone can add a record nobody can read.
+    final t = await engine.api.uploadToken();
+    final thief = SyncApi(direct)..useUploadToken(id.account, t.token);
+    await thief.appendLog(3, noise(1100, 13));
+    thief.close();
+
+    // The phone carries on: its next record is refused once (the counter
+    // moved), it takes the chain as the server has it, and appends after.
+    await engine.backupFile(await writeFile('j3.txt', noise(900, 14)), fileId: 'j3', meta: {'title': 'j3.txt'});
+
+    // A new phone restores everything that was really backed up, and is
+    // told that one record could not be read.
+    final api2 = SyncApi(direct);
+    final id2 = await recoverAccess(api2, id.account, phrase);
+    final fresh = await engineFor(id2, direct);
+    final restored = await fresh.restoreAll(Directory('${tmp.path}/junk_restored'));
+    expect(restored.map((f) => f.uri.pathSegments.last).toSet(), {'j1.txt', 'j2.txt', 'j3.txt'});
+    expect(fresh.unreadableRecords, 1);
+
+    // The phone that was there all along reads it the same way.
+    expect((await engine.liveFiles()).map((e) => e.fileId).toSet(), {'j1', 'j2', 'j3'});
+    expect(engine.unreadableRecords, 1);
+  });
+
+  test('a record sent after a junk one, chained to a record that never arrived, is still read', () async {
+    final (id, _) = await newAccount();
+    final engine = await engineFor(id, direct);
+    await engine.backupFile(await writeFile('q1.txt', noise(900, 21)), fileId: 'q1', meta: {'title': 'q1.txt'});
+
+    // The locked phone had records 2 and 3 queued. A junk record took
+    // place 2 first; the phone's own 2 is refused and dropped, and its 3,
+    // which names the hash of the 2 that never arrived, goes in.
+    final keys = await id.keys();
+    final sealer = LogSealer(keys);
+    final log = await engine.api.readLog();
+    final chain = ChainState(counter: 1, lastHash: hex(await sha256(log.single.record)));
+    await sealer.next(id.device, chain, [const LogOp.del(file: 'never-arrived', version: 'v')]);
+    final (c3, r3) = await sealer.next(id.device, chain, [const LogOp.del(file: 'nothing', version: 'v')]);
+    expect(c3, 3);
+    final t = await engine.api.uploadToken();
+    final queue = SyncApi(direct)..useUploadToken(id.account, t.token);
+    await queue.appendLog(2, noise(1100, 22));
+    await queue.appendLog(3, r3);
+    queue.close();
+
+    final fresh = await engineFor(id, direct);
+    expect((await fresh.liveFiles()).map((e) => e.fileId), ['q1']);
+    expect(fresh.unreadableRecords, 1);
+  });
+
+  test('an unreadable record does not excuse a gap, or a record swapped for another', () async {
+    final sealer = LogSealer(await SyncKeys.derive(noise(32, 31)));
+    final chain = ChainState();
+    final recs = <({int seq, String device, int counter, Uint8List record})>[];
+    for (var i = 0; i < 3; i++) {
+      final (c, r) = await sealer.next('dev', chain, [LogOp.del(file: 'f$i', version: 'v')]);
+      recs.add((seq: i + 1, device: 'dev', counter: c, record: r));
+    }
+    final junk = (seq: 4, device: 'dev', counter: 4, record: noise(1100, 32));
+
+    // Junk at the end: read, and counted.
+    final unreadable = <({String device, int counter})>[];
+    expect((await verifyLog(sealer, [...recs, junk], unreadableOut: unreadable)).length, 3);
+    expect(unreadable.single.counter, 4);
+
+    // A record missing before it is still a gap.
+    await expectLater(verifyLog(sealer, [recs[0], recs[2], junk]), throwsA(isA<IntegrityException>()));
+    // A real record swapped for another real one is still a broken chain.
+    final other = ChainState(counter: 1, lastHash: 'ff' * 32);
+    final (_, forged) = await sealer.next('dev', other, [const LogOp.del(file: 'x', version: 'v')]);
+    await expectLater(
+      verifyLog(sealer, [recs[0], (seq: 2, device: 'dev', counter: 2, record: forged), recs[2]]),
+      throwsA(isA<IntegrityException>()),
+    );
+    // A record this client saw before, replaced by junk, is still caught.
+    final heads = <String, ChainState>{};
+    await verifyLog(sealer, recs, headsOut: heads);
+    await expectLater(
+      verifyLog(sealer, [recs[0], recs[1], (seq: 3, device: 'dev', counter: 3, record: noise(1100, 33))], knownHeads: heads),
       throwsA(isA<IntegrityException>()),
     );
   });

@@ -65,6 +65,13 @@ class Outbox(context: Context) {
         private val random = SecureRandom()
 
         fun dir(c: Context) = File(c.noBackupFilesDir, "rc")
+
+        /**
+         * Through Tor when the vault's switch says so, and always for an
+         * onion address: it exists only inside Tor, and sent directly its
+         * name would go to the network's own lookup.
+         */
+        fun viaTor(switch: Boolean, host: String?) = switch || (host ?: "").lowercase().endsWith(".onion")
     }
 
     private val ctx = context.applicationContext
@@ -164,11 +171,19 @@ class Outbox(context: Context) {
                             save(s)
                             null
                         }
+                        "setTor" -> {
+                            val s = load() ?: throw IllegalStateException("not armed")
+                            s.put("tor", call.argument<Boolean>("tor") == true)
+                            save(s)
+                            null
+                        }
                         "stopIfMatches" -> stopIfMatches(call.argument<ByteArray>("tag")!!)
                         "stop" -> {
                             stop()
                             null
                         }
+                        // How a request to this host would be sent (device tests).
+                        "viaTor" -> viaTor(call.argument<Boolean>("tor") == true, call.argument<String>("host"))
                         "kick" -> {
                             kick()
                             null
@@ -193,6 +208,7 @@ class Outbox(context: Context) {
             "bytes" to pendingBytes(s),
             "cap" to cap(),
             "stop" to s.has("stop"),
+            "tor" to s.optBoolean("tor"),
         )
     }
 
@@ -341,7 +357,7 @@ class Outbox(context: Context) {
 
     private fun send(s: JSONObject, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> {
         val url = URL(s.getString("server") + path)
-        val conn = (if (s.optBoolean("tor")) url.openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 8118))) else url.openConnection()) as HttpURLConnection
+        val conn = (if (viaTor(s.optBoolean("tor"), url.host)) url.openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 8118))) else url.openConnection()) as HttpURLConnection
         try {
             conn.requestMethod = method
             conn.connectTimeout = 30_000
