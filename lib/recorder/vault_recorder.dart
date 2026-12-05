@@ -205,8 +205,35 @@ class VaultRecorder {
     ];
   }
 
+  /// The pairs among [keys] worth trying on staged recording [id], found
+  /// with the public keys alone, so that a private key goes to Android
+  /// only for a file it opens: the one pair it is sealed to, or none (it is
+  /// another vault's). Files written by v2.1.0 can't be told apart without
+  /// the private key, and neither can one Android can't read: for those,
+  /// every pair, as before.
+  static Future<List<RecordingKeyPair>> candidates(String id, List<RecordingKeyPair> keys) async {
+    if (keys.isEmpty) return const [];
+    try {
+      final i = await _channel.invokeMethod<int>('owner', {
+        'id': id,
+        'pubs': [for (final k in keys) k.pub],
+      });
+      if (i == null || i == ownerUnknown) return keys;
+      if (i == ownerNone) return const [];
+      return i >= 0 && i < keys.length ? [keys[i]] : keys;
+    } on MissingPluginException {
+      return keys;
+    } on PlatformException {
+      return keys;
+    }
+  }
+
+  /// Answers to `owner` (SegmentReader.owner in RecordingFormat.kt).
+  static const int ownerNone = -1, ownerUnknown = -2;
+
   /// Decrypts a pending recording with one of a vault's key pairs; null if
   /// it isn't encrypted to that pair (another vault's, or an older pair's).
+  /// Ask [candidates] first.
   static Future<OpenedRecording?> open(String id, RecordingKeyPair keys) async {
     final m = await _channel.invokeMapMethod<String, Object?>('open', {'id': id, 'key': keys.priv, 'pub': keys.pub});
     if (m == null) return null;

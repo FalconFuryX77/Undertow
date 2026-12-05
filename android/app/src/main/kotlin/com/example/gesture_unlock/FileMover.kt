@@ -31,6 +31,9 @@ class FileMover(private val activity: Activity) {
     private val done = AtomicLong(0)
     private val total = AtomicLong(0)
 
+    /** Set when the vault locks during a copy out: the copy stops at its next block. */
+    private val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "create" -> pick(result, REQUEST_CREATE) {
@@ -41,18 +44,20 @@ class FileMover(private val activity: Activity) {
             "open" -> pick(result, REQUEST_OPEN) {
                 Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             }
-            "copyOut" -> background(result) {
-                copyOut(
-                    File(call.argument<String>("path")!!),
-                    Uri.parse(call.argument<String>("uri")!!),
-                    call.argument<Int>("patchOffset") ?: -1,
-                    call.argument<ByteArray>("patch") ?: ByteArray(0),
-                )
-                true
+            "copyOut" -> {
+                // Here, in call order, not on the worker: a "cancel" sent
+                // right after this call must not be undone by it.
+                cancelled.set(false)
+                background(result) { copyOutCall(call) }
             }
             "copyIn" -> background(result) {
                 copyIn(Uri.parse(call.argument<String>("uri")!!), File(call.argument<String>("path")!!))
                 true
+            }
+            // The vault is locking: stop a copy out now rather than at its end.
+            "cancel" -> {
+                cancelled.set(true)
+                result.success(true)
             }
             "progress" -> result.success(mapOf("done" to done.get(), "total" to total.get()))
             "delete" -> background(result) {
@@ -98,16 +103,49 @@ class FileMover(private val activity: Activity) {
         }
     }
 
+    private fun copyOutCall(call: MethodCall): Boolean {
+        copyOut(
+            File(call.argument<String>("path")!!),
+            Uri.parse(call.argument<String>("uri")!!),
+            call.argument<Int>("patchOffset") ?: -1,
+            call.argument<ByteArray>("patch") ?: ByteArray(0),
+        )
+        return true
+    }
+
     private fun copyOut(src: File, dest: Uri, patchOffset: Int, patch: ByteArray) {
         val size = src.length()
         done.set(0)
         total.set(size)
         val out = activity.contentResolver.openOutputStream(dest, "wt") ?: throw IllegalStateException("can't write there")
+        try {
+            copyOutTo(out, src, patchOffset, patch)
+            if (done.get() != size) throw IllegalStateException("the copy is incomplete")
+        } catch (e: Throwable) {
+            // Half a copy is of no use (and its transfer code is never
+            // shown): don't leave it where the user put it.
+            try {
+                if (dest.scheme == "file") {
+                    // Only the device test writes to a plain file.
+                    dest.path?.let { File(it).delete() }
+                } else {
+                    android.provider.DocumentsContract.deleteDocument(activity.contentResolver, dest)
+                }
+            } catch (_: Exception) {
+            }
+            throw e
+        } finally {
+            patch.fill(0)
+        }
+    }
+
+    private fun copyOutTo(out: java.io.OutputStream, src: File, patchOffset: Int, patch: ByteArray) {
         out.use { o ->
             FileInputStream(src).use { inp ->
                 val buf = ByteArray(1 shl 20)
                 var pos = 0L
                 while (true) {
+                    if (cancelled.get()) throw IllegalStateException("cancelled: the vault was locked")
                     val n = inp.read(buf)
                     if (n < 0) break
                     // Put the patch in the copy only, where it falls in this block.
@@ -124,7 +162,6 @@ class FileMover(private val activity: Activity) {
             }
             o.flush()
         }
-        if (done.get() != size) throw IllegalStateException("the copy is incomplete")
     }
 
     private fun copyIn(src: Uri, dest: File) {

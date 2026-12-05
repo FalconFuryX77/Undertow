@@ -475,7 +475,28 @@ class VaultSession {
   Future<void> _tail = Future.value();
   final Set<int> _reserved = {};
 
+  /// Long operations that run between queue steps rather than inside one
+  /// (an export): [close] waits for them to stop and clean up.
+  final Set<Future<void>> _running = {};
+
+  /// Called by [close] at once, to stop a long native copy that runs inside
+  /// one queue step (moving the vault out).
+  final Set<void Function()> _onAbort = {};
+
   VaultSession._(this._container, this._raf, this._salt);
+
+  /// Runs [op] as one of the [_running] operations.
+  Future<T> _tracked<T>(Future<T> Function() op) {
+    final f = op();
+    late final Future<void> done;
+    done = f.then<void>((_) {}, onError: (Object _) {}).whenComplete(() => _running.remove(done));
+    _running.add(done);
+    return f;
+  }
+
+  /// Thrown when a lock stops a long operation (an import, an export, a
+  /// copy out). Nothing it started is left behind.
+  static StateError lockedDuring(String what) => StateError('vault locked during $what');
 
   VaultCrypto get _crypto => _container.crypto;
   _OpenVault get _r {
@@ -748,12 +769,16 @@ class VaultSession {
 
   /// Decrypts a stored file chunk by chunk. Throws [TamperedDataException]
   /// if any chunk was altered, swapped, reordered or truncated.
-  Stream<Uint8List> read(IndexEntry entry) async* {
+  ///
+  /// With [abortOnLock], a lock stops it before the next batch (an export
+  /// stops at once rather than holding the lock up until it is done).
+  Stream<Uint8List> read(IndexEntry entry, {bool abortOnLock = false}) async* {
     final key = entry.fileKey;
     if (key == null) return;
     final chunks = entry.extents.expand((e) => e.chunks).toList();
     final n = chunks.length;
     for (var start = 0; start < n; start += _batch) {
+      if (abortOnLock && (_closing || _closed)) throw lockedDuring('export');
       final end = min(n, start + _batch);
       for (final part in await _openChunks(entry, key, chunks, start, end)) {
         yield part;
@@ -873,19 +898,32 @@ class VaultSession {
     return out.takeBytes();
   }
 
-  Future<void> exportTo(IndexEntry entry, File destination) async {
-    // Synchronous writes for the same reason as the container IO: one cheap
-    // call per chunk instead of an event-loop round trip per chunk.
-    final out = await destination.open(mode: FileMode.write);
-    try {
-      await for (final part in read(entry)) {
-        out.writeFromSync(part);
-      }
-      await out.flush();
-    } finally {
-      await out.close();
-    }
-  }
+  /// Writes a decrypted copy of [entry] to [destination]. A lock stops it
+  /// at its next batch; then, and on any other failure, the half-written
+  /// copy is deleted before the lock completes (the app's process ends
+  /// right after a lock, so clean-up can't be left for later).
+  Future<void> exportTo(IndexEntry entry, File destination) => _tracked(() async {
+        if (_closing || _closed) throw lockedDuring('export');
+        // Synchronous writes for the same reason as the container IO: one
+        // cheap call per chunk instead of an event-loop round trip per chunk.
+        final out = await destination.open(mode: FileMode.write);
+        var whole = false;
+        try {
+          await for (final part in read(entry, abortOnLock: true)) {
+            out.writeFromSync(part);
+            CryptoPrimitives.wipe(part);
+          }
+          await out.flush();
+          whole = true;
+        } finally {
+          await out.close();
+          if (!whole) {
+            try {
+              await destination.delete();
+            } catch (_) {}
+          }
+        }
+      });
 
   IndexEntry? entryById(String id) {
     for (final e in _r.index.entries) {
@@ -1345,8 +1383,17 @@ class VaultSession {
   ///
   /// Anyone with the copy and the code can open these vaults without a PIN:
   /// the code is shown once and never stored.
-  Future<Uint8List> exportForTransfer(Future<void> Function(int slotOffset, Uint8List slot) writeCopy) {
+  ///
+  /// [abort] is called if the vault is locked during the copy; it should
+  /// make [writeCopy] stop and fail at once (the copy is then of no use: its
+  /// code is never returned).
+  Future<Uint8List> exportForTransfer(
+    Future<void> Function(int slotOffset, Uint8List slot) writeCopy, {
+    void Function()? abort,
+  }) {
     return _locked(() async {
+      // Queued before a lock, but not started: don't start.
+      if (_closing) throw lockedDuring('copy out');
       final root = _r;
       final code = CryptoPrimitives.randomBytes(16);
       final vaults = [
@@ -1363,7 +1410,21 @@ class VaultSession {
       CryptoPrimitives.wipe(key);
       CryptoPrimitives.wipe(plain);
       await _raf.flush();
-      await writeCopy(ContainerLayout.transferSlotOffset, sealed);
+      if (abort != null) _onAbort.add(abort);
+      try {
+        await writeCopy(ContainerLayout.transferSlotOffset, sealed);
+      } catch (_) {
+        CryptoPrimitives.wipe(code);
+        rethrow;
+      } finally {
+        if (abort != null) _onAbort.remove(abort);
+      }
+      if (_closing) {
+        // The copy finished, but the vault locked meanwhile: the code is
+        // not handed out.
+        CryptoPrimitives.wipe(code);
+        throw lockedDuring('copy out');
+      }
       return code;
     });
   }
@@ -1381,10 +1442,22 @@ class VaultSession {
   Future<void> close() async {
     if (_closing || _closed) return;
     _closing = true;
-    // Everything queued so far finishes first (saves included). The vault
-    // service already handed out its last reference to this session, so
-    // nothing new arrives except reads from a viewer that is closing, and
-    // those are refused once [_closed] is set below.
+    // A long native copy (moving the vault out) is told to stop now.
+    for (final abort in List.of(_onAbort)) {
+      try {
+        abort();
+      } catch (_) {}
+    }
+    // Everything queued so far finishes first (saves included); a long
+    // import stops at its next batch. The vault service already handed out
+    // its last reference to this session, so nothing new arrives except
+    // reads from a viewer that is closing, and those are refused once
+    // [_closed] is set below.
+    try {
+      await _tail;
+    } catch (_) {}
+    // Exports stop at their next batch and delete what they had written.
+    await Future.wait(List.of(_running));
     try {
       await _tail;
     } catch (_) {}

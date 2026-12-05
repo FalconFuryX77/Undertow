@@ -35,7 +35,7 @@ SHA-256 of the signing certificate:
 * **Duress PIN** (opt-in, behind a warning). Entered on the lock screen, it erases the vault that set it, for good, and opens its decoy as if it were the only vault.
 * **Rollback detection.** Restoring an older copy of the vault file is noticed and reported at the next unlock.
 * **Secure delete.** Deleted files and old index copies are overwritten with random data, and their keys are dropped. (Flash wear-levelling makes the overwrite best effort; the keys are gone either way.)
-* **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. It also locks on app switch or inactivity, and Android's cloud and device-to-device backups are off.
+* **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. Every lock also ends the app's process, so what can't be wiped (text such as the typed PIN) goes with it; the hidden recorder runs apart and carries on. It also locks on app switch or inactivity, and Android's cloud and device-to-device backups are off.
 
 ## Backup ☁️
 
@@ -90,11 +90,12 @@ flutter run
 | Camera | `bash tool/camera_test.sh <device>` | Photos and video into the vault with their metadata and place, front camera, preview orientation |
 | Previews | `bash tool/device_test.sh integration_test/preview_device_test.dart <device>` | Photo, video and recording previews, with no readable plaintext on disk |
 | Window protections | `bash tool/hardening_test.sh <device>` | From outside the app: screenshots blocked and other apps' floating windows hidden on vault screens and not on the cover, autofill off, launch switches from other apps ignored |
-| Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs, the trimmer really trims |
+| Lock ends the process | `bash tool/lock_process_test.sh <device>` | From outside the app, in a normal build: the lock button, Home, the screen going off and the panic button each end the app's main process; on screen the app comes back at the cover; the hidden recorder's own process stays, still armed; no crash dialog |
+| Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs (and a lock stopping a move at once, leaving no copy), the trimmer really trims |
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.
 
-Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start). They are run by hand too; CI does not run them.
+Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start), which process each part of the app runs in, and finding a waiting recording's owner from public keys alone. They are run by hand too; CI does not run them.
 
 `flutter test` uninstalls the app when a device run ends, which erases its data. The `tool/` scripts therefore refuse to run if the app on the phone holds a vault (`tool/phone_guard.sh`).
 

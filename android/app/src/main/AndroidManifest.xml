@@ -60,10 +60,23 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Covers the app for a moment while its main process ends on a lock
+             (ReopenActivity.kt). Looks like the launch screen; in the
+             recorder's process, which never holds a vault key. -->
+        <activity
+            android:name=".ReopenActivity"
+            android:process=":media"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/LaunchTheme"
+            android:label="Video Trimmer" />
         <!-- The assistant-button trigger (AssistTriggerActivity.kt). Disabled
-             until the user turns it on; draws nothing. -->
+             until the user turns it on; draws nothing. In the recorder's
+             process, whose state it reads. -->
         <activity
             android:name=".AssistTriggerActivity"
+            android:process=":media"
             android:enabled="false"
             android:exported="true"
             android:excludeFromRecents="true"
@@ -87,11 +100,21 @@
             android:isolatedProcess="true"
             android:exported="false" />
         <!-- Records into encrypted files; listens for the volume-button
-             trigger while armed. See RecorderService.kt. -->
+             trigger while armed. See RecorderService.kt. In a process of its
+             own, which is only ever given a vault's public key: the main
+             process, which holds the keys of an open vault, ends on every
+             lock, and the recorder has to keep working after that. -->
         <service
             android:name=".RecorderService"
+            android:process=":media"
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
+        <!-- The recorder's state, for the main process (RecorderState.kt). -->
+        <provider
+            android:name=".RecorderState"
+            android:authorities="${applicationId}.state"
+            android:process=":media"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -362,6 +362,67 @@ class SegmentReader private constructor(
             return openV1(file, privateKey)
         }
 
+        /** [owner]: none of the keys; certainly another vault's file. */
+        const val OWNER_NONE = -1
+
+        /** [owner]: only a private key can tell (a v1 file, or an unreadable start). */
+        const val OWNER_UNKNOWN = -2
+
+        /**
+         * Which of [publicKeys] [file] is sealed to, from its header alone:
+         * a v2 header is hidden under a key derived from the vault's
+         * *public* key and ends in a check value, so no private key has to
+         * leave the vault to find a file's owner. Returns the index,
+         * [OWNER_NONE], or [OWNER_UNKNOWN] for a v1 file (its first bytes
+         * are a plain public key, which v2's random salt never forms) and
+         * for anything that can't be read.
+         */
+        fun owner(file: File, publicKeys: List<ByteArray>): Int {
+            try {
+                DataInputStream(FileInputStream(file)).use { inp ->
+                    val head = ByteArray(minOf(file.length(), 2L + 512).toInt())
+                    inp.readFully(head)
+                    if (looksV1(head)) return OWNER_UNKNOWN
+                }
+                for ((i, pub) in publicKeys.withIndex()) {
+                    if (headerMatches(file, pub)) return i
+                }
+                return OWNER_NONE
+            } catch (_: Exception) {
+                return OWNER_UNKNOWN
+            }
+        }
+
+        private fun looksV1(head: ByteArray): Boolean {
+            if (head.size < 2) return false
+            val len = ((head[0].toInt() and 0xff) shl 8) or (head[1].toInt() and 0xff)
+            if (len !in 1..512 || head.size < 2 + len) return false
+            return try {
+                RecordingFormat.publicKey(head.copyOfRange(2, 2 + len))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun headerMatches(file: File, publicKey: ByteArray): Boolean {
+            DataInputStream(FileInputStream(file)).use { inp ->
+                val salt = ByteArray(RecordingFormat.SALT_LEN)
+                inp.readFully(salt)
+                val hk = RecordingFormat.headerKey(publicKey, salt)
+                try {
+                    val ctr = RecordingFormat.headerCipher(hk, Cipher.DECRYPT_MODE)
+                    val lenBytes = ctr.update(ByteArray(2).also { inp.readFully(it) })
+                    val pubLen = ByteBuffer.wrap(lenBytes).short.toInt() and 0xffff
+                    if (pubLen !in 32..256) return false
+                    val rest = ctr.doFinal(ByteArray(pubLen + RecordingFormat.checkLen()).also { inp.readFully(it) })
+                    return rest.copyOfRange(pubLen, rest.size).all { it.toInt() == 0 }
+                } finally {
+                    hk.fill(0)
+                }
+            }
+        }
+
         private fun stream(file: File) = DataInputStream(FileInputStream(file).buffered(256 * 1024))
 
         private fun openV2(file: File, publicKey: ByteArray, privateKey: ByteArray): SegmentReader? {
