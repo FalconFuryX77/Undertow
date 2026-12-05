@@ -19,6 +19,11 @@ class OutboxStatus {
 
   /// Whether the background sender goes through Tor.
   final bool tor;
+
+  /// Why the background sender stopped, if it did (Stage 4b): `pin` (the
+  /// server's key is not the pinned one), `cert` (a certificate refused),
+  /// `orbot` (not the Orbot seen before). It sends again once re-armed.
+  final String? refused;
   const OutboxStatus({
     this.supported = true,
     this.armed = false,
@@ -29,6 +34,7 @@ class OutboxStatus {
     this.cap = 0,
     this.hasStopCode = false,
     this.tor = false,
+    this.refused,
   });
 }
 
@@ -45,8 +51,15 @@ class OutboxEntry {
 /// [PlatformOutbox]; tests use [MemoryOutbox].
 abstract class Outbox {
   Future<OutboxStatus> status();
+
+  /// [server]: the address without pins; [pins]: the server's key pins
+  /// (base64url), which the background sender holds the server to.
+  /// [torSigner]: Orbot's signing certificate as seen when Tor was turned
+  /// on (see TorProxy.kt).
   Future<void> arm({
     required String server,
+    List<String> pins = const [],
+    String? torSigner,
     required bool tor,
     required String token,
     required DateTime expires,
@@ -62,7 +75,7 @@ abstract class Outbox {
   Future<void> setStopTag(Uint8List? tag);
 
   /// Whether the background sender goes through Tor from now on.
-  Future<void> setTor(bool tor);
+  Future<void> setTor(bool tor, {String? torSigner});
 
   /// The lock screen's check of a PIN that opened nothing: if it's the stop
   /// code, everything is wiped ([stop]). True if it was.
@@ -98,12 +111,15 @@ class PlatformOutbox implements Outbox {
       cap: (m['cap'] as num).toInt(),
       hasStopCode: m['stop'] == true,
       tor: m['tor'] == true,
+      refused: m['refused'] as String?,
     );
   }
 
   @override
   Future<void> arm({
     required String server,
+    List<String> pins = const [],
+    String? torSigner,
     required bool tor,
     required String token,
     required DateTime expires,
@@ -112,6 +128,8 @@ class PlatformOutbox implements Outbox {
   }) =>
       _ch.invokeMethod<void>('arm', {
         'server': server,
+        'pins': pins,
+        'torSigner': torSigner,
         'tor': tor,
         'token': token,
         'expires': expires.millisecondsSinceEpoch,
@@ -139,7 +157,8 @@ class PlatformOutbox implements Outbox {
   Future<void> setStopTag(Uint8List? tag) => _ch.invokeMethod<void>('setStop', {'tag': tag});
 
   @override
-  Future<void> setTor(bool tor) => _ch.invokeMethod<void>('setTor', {'tor': tor});
+  Future<void> setTor(bool tor, {String? torSigner}) =>
+      _ch.invokeMethod<void>('setTor', {'tor': tor, 'torSigner': torSigner});
 
   @override
   Future<bool> stopIfMatches(Uint8List tag) async {
@@ -190,19 +209,31 @@ class MemoryOutbox implements Outbox {
       cap: cap,
       hasStopCode: s['stop'] != null,
       tor: s['tor'] == true,
+      refused: s['refused'] as String?,
     );
   }
 
   @override
   Future<void> arm({
     required String server,
+    List<String> pins = const [],
+    String? torSigner,
     required bool tor,
     required String token,
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
   }) async {
-    state = {...?state, 'server': server, 'tor': tor, 'token': token, 'expires': expires, 'arm': armId};
+    state = {
+      ...?state,
+      'server': server,
+      'pins': pins,
+      'torSigner': torSigner,
+      'tor': tor,
+      'token': token,
+      'expires': expires,
+      'arm': armId,
+    }..remove('refused');
     if (stopTag != null) state!['stop'] = stopTag;
   }
 
@@ -234,9 +265,10 @@ class MemoryOutbox implements Outbox {
   }
 
   @override
-  Future<void> setTor(bool tor) async {
+  Future<void> setTor(bool tor, {String? torSigner}) async {
     if (state == null) throw StateError('not armed');
     state!['tor'] = tor;
+    if (torSigner != null) state!['torSigner'] = torSigner;
   }
 
   @override
@@ -318,6 +350,10 @@ class QueueSyncApi extends SyncApi {
 
   @override
   Future<List<String>> missing(List<String> ids) async => [for (final id in ids) if (!_queued.contains(id)) id];
+
+  @override
+  Future<({List<String> missing, Map<String, String>? digests})> check(List<String> ids) async =>
+      (missing: await missing(ids), digests: null);
 
   /// Nothing to check before the queue is sent: the settling does it.
   @override

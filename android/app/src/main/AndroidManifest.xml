@@ -131,5 +131,8 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Tor mode asks Orbot itself where its proxy is, and checks it is
+             the Orbot seen before by its signing certificate (TorProxy.kt). -->
+        <package android:name="org.torproject.android"/>
     </queries>
 </manifest>
