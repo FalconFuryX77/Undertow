@@ -122,12 +122,29 @@ after forcing an unlock of the phone itself, with time and tools.
   storage creates at first start, and, once upload-while-locked has been
   used, its key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`,
   are deleted on start.)
-- If the phone is seized **while the vault is unlocked**, keys are in RAM.
-  Dart can't guarantee every copy is wiped. Locking (or the panic shake) closes
-  the session and wipes the vault, index and file keys. It does **not yet**
-  clear everything: the backup keys, note text and the PIN as typed can
-  remain in the app's memory until the app process ends, so a phone seized
-  switched on after a lock is weaker than one that was powered off.
+- If the phone is seized **while the vault is unlocked**, keys are in RAM:
+  every file key, the decoy's keys, the backup keys and the recording keys
+  are loaded when the vault opens (**not yet** loaded per file), and Dart
+  can't guarantee every copy is wiped.
+- **After a lock** (v3.4), the vault no longer stays in the app's memory.
+  Locking (the lock button, a shake, the panic button, switching away, the
+  inactivity timeout, the screen going off) closes the session, wipes the
+  keys held as bytes, and then ends the app's main process, which takes
+  with it what Dart can't wipe: the backup and recording keys kept as text
+  in the vault's settings, note text and the PIN as typed. On screen, the
+  app comes back by itself at the cover; otherwise it starts afresh when
+  next opened. The hidden recorder runs in a process of its own that is
+  only ever given the vault's public key, and carries on. Checked on an
+  emulator (`tool/lock_process_test.sh`): the main process is gone within
+  seconds of each kind of lock, the recorder's process stays. Not checked:
+  whether memory freed by the ended process can still be read before
+  Android reuses it, by an attacker able to read the phone's physical
+  memory; nobody has tried a memory dump of this app.
+- A lock does not wait for a long copy: moving the vault out stops at once
+  and deletes its partial copy, an export stops within about a megabyte and
+  deletes its partial decrypted copy before the lock completes, and an
+  import stops at its next batch with nothing committed. Setting up a decoy
+  is the exception: a lock waits for it.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
 - A weak PIN can still be guessed by someone with root on the phone. The

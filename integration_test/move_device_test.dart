@@ -55,4 +55,32 @@ void main() {
     await dirA.delete(recursive: true);
     await dirB.delete(recursive: true);
   });
+
+  testWidgets('a lock stops moving a vault out at once and leaves no copy behind', (t) async {
+    final base = await getTemporaryDirectory();
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final dir = await Directory('${base.path}/move_lock_$stamp').create();
+    final v = VaultService(storageDir: () async => dir);
+    await v.create(pin: 'lock-during-move', initialChunks: 4096); // 256 MiB to copy
+    final size = await (await v.containerFile()).length();
+    final out = File('${base.path}/move_lock_$stamp.bin');
+    final move = VaultMover.moveOut(v, Uri.file(out.path).toString()).then<Object?>((c) => c, onError: (Object e) => e);
+    // Copying has begun.
+    final until = DateTime.now().add(const Duration(seconds: 30));
+    while (!(await out.exists() && await out.length() > 0)) {
+      if (DateTime.now().isAfter(until)) fail('the copy never started');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final sw = Stopwatch()..start();
+    await v.lock();
+    sw.stop();
+    final result = await move;
+    final p = await VaultMover.progress();
+    // ignore: avoid_print
+    print('[move] lock took ${sw.elapsedMilliseconds} ms; ${p.done} of $size bytes had been copied');
+    expect(result, isNot(isA<Uint8List>()), reason: 'no transfer code after a lock');
+    expect(p.done, lessThan(size), reason: 'the copy ran to the end instead of stopping');
+    expect(await out.exists(), isFalse, reason: 'the partial copy was left behind');
+    await dir.delete(recursive: true);
+  });
 }

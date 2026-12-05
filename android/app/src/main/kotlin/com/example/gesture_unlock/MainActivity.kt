@@ -94,6 +94,65 @@ class MainActivity : FlutterActivity() {
     private val exports = HashMap<Int, Mp4Exporter>()
     private var nextExport = 1
 
+    // ─── Ending the process on lock ─────────────────────────────────
+    //
+    // This process holds the keys of an open vault. Dart wipes the ones it
+    // can when the vault locks, but copies it can't reach (strings, freed
+    // memory not yet reused) would stay until the process ends, and the app
+    // process otherwise lives on for hours. So every lock ends it. The
+    // hidden recorder and the upload queue don't need it: the recorder runs
+    // in a process of its own, and the queue's worker starts a fresh, empty
+    // one when it runs.
+
+    /** Between onStart and onStop: the app is on screen. */
+    private var visible = false
+
+    /** The vault was locked: end the process as soon as it is safe to. */
+    private var ending = false
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        visible = false
+        // Android saves this screen's state just after onStop returns; only
+        // then can the process end without the app being dropped.
+        if (ending) mainHandler.postDelayed(::die, 300)
+    }
+
+    /**
+     * Called by Dart once the vault is locked and the cover is drawn. Off
+     * screen (app switched away, screen off) the process ends at once; the
+     * app starts afresh at the cover when it is next opened. On screen it
+     * opens [ReopenActivity] over itself and ends once that has hidden it.
+     */
+    private fun endProcess() {
+        if (ending) return
+        ending = true
+        if (!visible) {
+            die()
+            return
+        }
+        try {
+            startActivity(android.content.Intent(this, ReopenActivity::class.java))
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        } catch (_: Exception) {
+            die()
+            return
+        }
+        // Should onStop never come, the process ends anyway: a locked vault
+        // matters more than how the app looks.
+        mainHandler.postDelayed(::die, 3000)
+    }
+
+    private fun die() {
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }
+
     override fun onDestroy() {
         camera?.shutdown()
         synchronized(exports) {
@@ -184,6 +243,11 @@ class MainActivity : FlutterActivity() {
                         copiedSensitive = false
                     }
                     result.success(true)
+                }
+                "endProcess" -> {
+                    result.success(true)
+                    // After the reply has gone out, so Dart isn't left waiting.
+                    mainHandler.post(::endProcess)
                 }
                 "setKeepScreenOn" -> {
                     if (call.argument<Boolean>("on") == true) {
@@ -355,20 +419,8 @@ class MainActivity : FlutterActivity() {
                     val (pub, priv) = RecordingFormat.newVaultKeyPair()
                     result.success(mapOf("pub" to pub, "priv" to priv))
                 }
-                "status" -> result.success(
-                    mapOf(
-                        "armed" to RecorderService.armed,
-                        "recording" to RecorderService.recording,
-                        "startedAt" to RecorderService.startedAtMs,
-                        "error" to RecorderService.lastError,
-                        "triggers" to RecorderService.triggers,
-                        "armedKey" to RecorderService.armedKeyId,
-                        "recordingKey" to RecorderService.recordingKeyId,
-                        "capture" to RecorderService.captureMode,
-                        "video" to RecorderService.video,
-                        "photos" to RecorderService.photos,
-                    ),
-                )
+                // The recorder runs in a process of its own (see RecorderState).
+                "status" -> onRecorderThread(result) { RecorderState.toStatusMap(RecorderState.query(this)) }
                 "arm" -> {
                     startRecorderService(
                         recorderIntent(RecorderService.ACTION_ARM)
@@ -393,9 +445,11 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "openAssistSettings" -> result.success(AssistTriggerActivity.openSettings(this))
-                "disarm" -> {
-                    if (RecorderService.running) startService(recorderIntent(RecorderService.ACTION_DISARM))
-                    result.success(true)
+                "disarm" -> onRecorderThread(result) {
+                    if (RecorderState.query(this).getBoolean("running")) {
+                        mainHandler.post { startService(recorderIntent(RecorderService.ACTION_DISARM)) }
+                    }
+                    true
                 }
                 "record" -> {
                     startRecorderService(
@@ -409,23 +463,23 @@ class MainActivity : FlutterActivity() {
                     )
                     result.success(true)
                 }
-                "stop" -> {
-                    if (RecorderService.running) startService(recorderIntent(RecorderService.ACTION_STOP))
-                    result.success(true)
+                "stop" -> onRecorderThread(result) {
+                    if (RecorderState.query(this).getBoolean("running")) {
+                        mainHandler.post { startService(recorderIntent(RecorderService.ACTION_STOP)) }
+                    }
+                    true
                 }
-                "pending" -> {
-                    // List first, then read the active file: read the other
+                "pending" -> onRecorderThread(result) {
+                    // List first, then read the active files: read the other
                     // way round, a rotation in between would offer the part
                     // that was just started.
                     val listed = RecorderService.stagingDir(this).listFiles()
-                    val active = setOfNotNull(RecorderService.activeFile, VaultCamera.activeFile, HiddenCamera.activeFile)
+                    val active = activePaths()
                     val files = listed
-                        ?.filter { it.isFile && it.name.endsWith(".bin") && it !in active }
+                        ?.filter { it.isFile && it.name.endsWith(".bin") && it.absolutePath !in active }
                         ?.sortedBy { it.lastModified() }
                         ?: emptyList()
-                    result.success(
-                        files.map { mapOf("id" to it.name, "size" to it.length(), "modified" to it.lastModified()) },
-                    )
+                    files.map { mapOf("id" to it.name, "size" to it.length(), "modified" to it.lastModified()) }
                 }
                 "open" -> inBackground(result) {
                     val file = stagedFile(call.argument<String>("id")!!)
@@ -467,6 +521,17 @@ class MainActivity : FlutterActivity() {
                         }
                     } finally {
                         key.fill(0)
+                    }
+                }
+                // Which of a vault's key pairs a staged file is sealed to,
+                // from the public keys alone (see SegmentReader.owner): the
+                // private key then crosses over only for the file's owner.
+                "owner" -> inBackground(result) {
+                    val file = stagedFile(call.argument<String>("id")!!)
+                    if (!file.exists() || isActive(file)) {
+                        SegmentReader.OWNER_UNKNOWN
+                    } else {
+                        SegmentReader.owner(file, call.argument<List<ByteArray>>("pubs")!!)
                     }
                 }
                 "discard" -> inBackground(result) {
@@ -527,8 +592,30 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun isActive(f: File) =
-        f == RecorderService.activeFile || f == VaultCamera.activeFile || f == HiddenCamera.activeFile
+    /**
+     * Staged files still being written: the in-vault camera's (this
+     * process) and the hidden recorder's (its own process).
+     */
+    private fun activePaths(): Set<String> =
+        RecorderState.activePaths(RecorderState.query(this)) + setOfNotNull(VaultCamera.activeFile?.absolutePath)
+
+    private fun isActive(f: File) = f.absolutePath in activePaths()
+
+    // Asking the recorder's process is a cross-process call (and may start
+    // that process): kept off the platform thread, and apart from the bulk
+    // crypto worker so a long decryption doesn't hold up a status check.
+    private val recorderWorker = Executors.newSingleThreadExecutor()
+
+    private fun onRecorderThread(result: MethodChannel.Result, block: () -> Any?) {
+        recorderWorker.execute {
+            try {
+                val value = block()
+                mainHandler.post { result.success(value) }
+            } catch (e: Throwable) {
+                mainHandler.post { result.error("recorder", e.message, null) }
+            }
+        }
+    }
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun probeMedia(data: ByteArray): Map<String, Any?> {

@@ -82,6 +82,31 @@ class SecurityChannelService {
     }
   }
 
+  /// Ends the app's main process, once a vault has been locked.
+  ///
+  /// Locking wipes the keys Dart holds as bytes, but not every copy can be
+  /// reached from Dart: text (a typed PIN, a note, settings decoded from the
+  /// vault's index) can't be overwritten, and freed memory keeps what it
+  /// held until it is reused. Ending the process takes all of it.
+  ///
+  /// Waits (briefly) for a frame without the vault to be drawn first, so
+  /// the cover is what was last on screen. On screen, Android shows the
+  /// launch screen for a moment and the app starts again at the cover; off
+  /// screen it simply starts afresh when next opened. The hidden recorder
+  /// runs in a process of its own and keeps going.
+  static Future<void> endProcessAfterLock() async {
+    if (!Platform.isAndroid || !Features.endProcessOnLock) return;
+    try {
+      // No frames are drawn while the app is in the background: don't wait.
+      await WidgetsBinding.instance.endOfFrame.timeout(const Duration(milliseconds: 300));
+    } catch (_) {}
+    try {
+      await _channel.invokeMethod('endProcess');
+    } catch (e) {
+      debugPrint('SecurityChannelService error: $e');
+    }
+  }
+
   /// Keeps the screen on while a video plays. Audio doesn't: when the
   /// screen goes off the app is backgrounded, the vault locks and playback
   /// stops, which is the point.

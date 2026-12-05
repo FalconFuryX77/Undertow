@@ -354,7 +354,13 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
         val bootClock = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         // Never take the microphone from a hidden recording in progress.
-        val mic = audio && !RecorderService.recording &&
+        // (The recorder runs in a process of its own: ask it.)
+        val hiddenRecording = try {
+            RecorderState.query(activity).getBoolean("recording")
+        } catch (_: Exception) {
+            false
+        }
+        val mic = audio && !hiddenRecording &&
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val rec = VideoRecorder(RecorderService.stagingDir(activity), key, videoSize, captureRotation(), mic, bootClock, place.now())
         activeFile = rec.file

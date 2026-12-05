@@ -30,7 +30,10 @@ phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
 ) &
 GRANTER=$!
 
-flutter test "$TEST" -d "$DEVICE" --dart-define=SECURE_WINDOW=false "${@:3}"
+# The app runs inside `flutter test`, which ends with its process; a lock
+# ends the process in a normal build (lib/config/features.dart), so test
+# runs keep it. tool/lock_process_test.sh checks the normal behaviour.
+flutter test "$TEST" -d "$DEVICE" --dart-define=SECURE_WINDOW=false --dart-define=END_PROCESS_ON_LOCK=false "${@:3}"
 STATUS=$?
 kill "$GRANTER" 2>/dev/null || true
 exit $STATUS

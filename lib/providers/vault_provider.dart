@@ -142,7 +142,7 @@ class VaultProvider extends ChangeNotifier {
     try {
       for (final p in await VaultRecorder.pending()) {
         var readable = false;
-        for (final k in keys) {
+        for (final k in await VaultRecorder.candidates(p.id, keys)) {
           if (await VaultRecorder.open(p.id, k) != null) {
             readable = true;
             break;
@@ -208,14 +208,15 @@ class VaultProvider extends ChangeNotifier {
             continue;
           }
           OpenedRecording? found;
-          for (final k in keys) {
+          final mine = await VaultRecorder.candidates(p.id, keys);
+          for (final k in mine) {
             found = await VaultRecorder.open(p.id, k);
             if (found != null) break;
           }
           if (found == null) continue; // another vault's
           final r = found;
           if (r.video) {
-            if (await _importVideo(session, p.id, keys, tag, mark)) moved++;
+            if (await _importVideo(session, p.id, mine, tag, mark)) moved++;
             continue;
           }
           if (r.empty) {
@@ -485,15 +486,9 @@ class VaultProvider extends ChangeNotifier {
     for (var n = 1; await out.exists(); n++) {
       out = File(p.join(destinationDir.path, '$base ($n)$ext'));
     }
-    try {
-      await _vault.whileBusy(() => session.exportTo(entry, out));
-    } catch (_) {
-      // Don't leave half a plaintext file behind.
-      try {
-        if (await out.exists()) await out.delete();
-      } catch (_) {}
-      rethrow;
-    }
+    // On failure, or if the vault locks meanwhile, exportTo deletes the
+    // half-written copy itself, before the lock completes.
+    await _vault.whileBusy(() => session.exportTo(entry, out));
     return out;
   }
 

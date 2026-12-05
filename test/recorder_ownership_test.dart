@@ -28,6 +28,13 @@ class FakeRecorder {
   final Map<String, Uint8List> staged = {};
   final List<String> calls = [];
 
+  /// Answers `owner` from the public keys, as Android does for v2 files.
+  /// Off, it answers nothing (as an Android build without it would).
+  bool answersOwner = false;
+
+  /// Every private key sent with `open`, by staged file id.
+  final Map<String, List<String>> privateKeysSent = {};
+
   static String id(Uint8List pub) => pub.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
   Future<Object?> handle(MethodCall call) async {
@@ -62,7 +69,13 @@ class FakeRecorder {
         return [
           for (final e in staged.keys) {'id': e, 'size': 10, 'modified': 0},
         ];
+      case 'owner':
+        if (!answersOwner) return null;
+        final pubs = (a['pubs'] as List).cast<Uint8List>();
+        final i = pubs.indexWhere((p) => _same(staged[a['id']], p));
+        return i >= 0 ? i : VaultRecorder.ownerNone;
       case 'open':
+        privateKeysSent.putIfAbsent(a['id'] as String, () => []).add(utf8.decode(a['key'] as Uint8List));
         if (!_same(staged[a['id']], a['pub'] as Uint8List)) return null;
         return {
           'data': Uint8List.fromList(utf8.encode('audio of ${a['id']}')),
@@ -222,5 +235,22 @@ void main() {
 
     d = await open(duressPin);
     expect(rec.staged.keys, ['decoy-1']);
+  });
+
+  test('a private key goes to Android only for the staged file it opens', () async {
+    final s = await open(realPin);
+    rec.staged['mine'] = await RecordingKeys.publicKey(s);
+    await vault.lock();
+    final d = await open(decoyPin);
+    rec.staged['decoys'] = await RecordingKeys.publicKey(d);
+    await vault.lock();
+
+    rec.answersOwner = true;
+    rec.privateKeysSent.clear();
+    await open(realPin);
+    expect(await provider.importRecordings(), 1);
+    expect(rec.privateKeysSent.keys, ['mine'], reason: "no private key was to go with another vault's file");
+    expect(rec.privateKeysSent['mine'], hasLength(1), reason: 'only the pair the file is sealed to');
+    expect(rec.staged.keys, ['decoys'], reason: "the other vault's file is left where it is");
   });
 }
