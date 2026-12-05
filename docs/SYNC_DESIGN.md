@@ -1,6 +1,6 @@
 # Sync Design
 
-**Status:** the server, the sync engine and a manual **Back up now** in the app are built and tested, including phone → server → restore. Automatic background upload, in-app restore, previews and pairing are not built. Threat model: [THREAT_MODEL.md](THREAT_MODEL.md).
+**Status:** built and tested: the server, the sync engine, backup in the app (by hand, automatically while the vault is open, and while it is locked through the upload queue, §9.1), previews (§5), restore in the app (a new phone, missing files, as of a date, version history), and start over on a new account. Pairing a new phone by QR code is not built. Threat model: [THREAT_MODEL.md](THREAT_MODEL.md).
 On-device format: [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md).
 
 **Problem:** get material off a phone and onto a server the user trusts, over
@@ -294,9 +294,17 @@ replaced bytes aside; a restore that finds a piece that won't open tries
 them. A piece the server won't replace means the file is not committed
 (`UntrustedPieceException`) and the app says the backup can't be trusted
 to hold it. Before v3.4 "already stored" was believed, and such a file was
-reported backed up but could not be restored. Against a server older than
-v3.4, which reports no digests, every piece it already has is downloaded
-and opened.
+reported backed up but could not be restored.
+
+**Update the server and the app together.** A server older than v3.4
+reports no digests and dates no log records, and the app keeps to the safe
+side with it, at a cost: every time a file is backed up, each of its pieces
+the server already holds is downloaded and opened to check it, and when the
+locked queue is settled, every piece the queue sent is downloaded the same
+way. "Free up server space" then removes no replaced or deleted version
+(none has a server date); it still removes pieces no version mentions once
+the server dated them older than the retention period. "Remove from the
+backup now" is not affected.
 
 ### 8.1 Riding short pockets of signal
 
@@ -449,7 +457,13 @@ each file's `mac` before importing it into the local vault.
    vault gets a new account with a new SRK, a new device key and a new
    recovery code, shown and confirmed first. Before anything changes, the
    old code is checked and files only the old backup holds come back into
-   the vault, leaving out what revoked phones wrote. Then everything is
+   the vault, leaving out what revoked phones wrote. If that would leave
+   files behind (only the old backup has them, revoked phones saved them),
+   it stops and the user chooses: bring them back too, leave them (they go
+   with the old account), or cancel. If the old history fails its checks,
+   nothing can come back from it, and it stops too: go on without it, or
+   cancel. The choice is kept with the run, so finishing an interrupted one
+   doesn't ask again. Then everything is
    uploaded under the new keys (originals too), the new backup is checked
    complete (every item current at the version this phone sent, its
    manifest and every piece on the server), and only then is the old

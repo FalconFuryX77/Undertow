@@ -394,9 +394,9 @@ class _BackupScreenState extends State<BackupScreen> {
             'old one is closed. Needs the old recovery code.'
         : 'If a phone with access to this backup was taken, or the recovery code may have been seen: this vault '
             'moves to a new backup account with new keys and a new recovery code. Files that are only in the '
-            'backup come back to this phone first (not what revoked phones did). Everything is uploaded again '
-            'and checked, and only then is the old account closed and emptied on the server. Version history '
-            'stays with the old account and goes with it. Type the current recovery code.');
+            'backup come back to this phone first. Everything is uploaded again and checked, and only then is '
+            'the old account closed and emptied on the server. Version history stays with the old account and '
+            'goes with it. Type the current recovery code.');
     if (secret == null || !mounted) return;
     Uint8List? fresh;
     String? invite;
@@ -408,40 +408,78 @@ class _BackupScreenState extends State<BackupScreen> {
         return;
       }
     }
-    if (_sync.startOverNeedsNewCode(session)) {
-      fresh = VaultSync.newRecoverySecret();
-      final ok = await _confirmRecoverySecret(
-        VaultSync.formatRecoverySecret(fresh),
-        intro: 'This is the NEW recovery code, for the new backup account. Once the old account is closed the '
-            'old code opens nothing. Write the new one on paper, keep it away from the phone, and destroy the '
-            'old one when this has finished.',
-      );
-      if (!ok || !mounted) {
-        CryptoPrimitives.wipe(fresh);
-        CryptoPrimitives.wipe(secret);
-        return;
+    // Each question is asked when the checks reach it, before anything
+    // changes; then the run goes again with the answer.
+    RevokedFiles? revokedFiles;
+    var withoutOldHistory = false;
+    try {
+      while (mounted) {
+        final r = await _withProgress<Object>('Starting over…', (p) async {
+          try {
+            return await _sync.startOver(session, secret,
+                newSecret: fresh,
+                invite: invite,
+                revokedFiles: revokedFiles,
+                withoutOldHistory: withoutOldHistory,
+                onProgress: p);
+          } on StartOverLeavesFiles catch (e) {
+            return e;
+          } on StartOverOldHistoryUnchecked catch (e) {
+            return e;
+          } on StartOverNeedsNewCode catch (e) {
+            return e;
+          }
+        });
+        if (!mounted) return;
+        if (r is StartOverLeavesFiles) {
+          revokedFiles = await _askLeftBehind(r.count);
+          if (revokedFiles == null) break;
+          continue;
+        }
+        if (r is StartOverOldHistoryUnchecked) {
+          if (!await _askWithoutOldHistory()) break;
+          withoutOldHistory = true;
+          continue;
+        }
+        if (r is StartOverNeedsNewCode) {
+          final code = VaultSync.newRecoverySecret();
+          final ok = await _confirmRecoverySecret(
+            VaultSync.formatRecoverySecret(code),
+            intro: 'This is the NEW recovery code, for the new backup account. Once the old account is closed '
+                'the old code opens nothing. Write the new one on paper, keep it away from the phone, and destroy '
+                'the old one when this has finished.',
+          );
+          if (!ok || !mounted) {
+            CryptoPrimitives.wipe(code);
+            break;
+          }
+          fresh = code;
+          continue;
+        }
+        if (r is StartOverSummary) {
+          setState(() {
+            _lastRun = r.backup;
+            _devices = null;
+            _note = 'Moved to a new backup account with the new recovery code; the old account is closed.'
+                '${r.broughtBack == 0 ? '' : ' ${r.broughtBack} ${r.broughtBack == 1 ? 'file' : 'files'} that '
+                    'were only in the old backup came back to this phone first.'}'
+                '${r.leftBehind == 0 ? '' : ' As you chose, ${r.leftBehind} ${r.leftBehind == 1 ? 'file' : 'files'} '
+                    'that revoked phones saved were left, and went with the old backup.'}'
+                '${r.oldHistoryChecked ? '' : " The old backup's history did not pass its checks, so nothing was "
+                    'taken from it; what this phone holds was moved.'}';
+          });
+        }
+        break;
       }
-    }
-    final r = await _withProgress(
-      'Starting over…',
-      (p) => _sync.startOver(session, secret, newSecret: fresh, invite: invite, onProgress: p),
-    );
-    CryptoPrimitives.wipe(secret);
-    if (fresh != null) CryptoPrimitives.wipe(fresh);
-    if (r != null && mounted) {
-      setState(() {
-        _lastRun = r.backup;
-        _devices = null;
-        _note = 'Moved to a new backup account with the new recovery code; the old account is closed.'
-            '${r.broughtBack == 0 ? '' : ' ${r.broughtBack} ${r.broughtBack == 1 ? 'file' : 'files'} that '
-                'were only in the old backup came back to this phone first.'}'
-            '${r.oldHistoryChecked ? '' : " The old backup's history did not pass its checks, so nothing was "
-                'taken from it; what this phone holds was moved.'}';
-      });
-    } else if (mounted) {
-      setState(() {}); // "Finish starting over"
+    } finally {
+      CryptoPrimitives.wipe(secret);
+      if (fresh != null) CryptoPrimitives.wipe(fresh);
+      if (mounted) setState(() {}); // "Finish starting over", if it stopped part-way
     }
   }
+
+  Future<RevokedFiles?> _askLeftBehind(int count) => showLeftBehindDialog(context, count);
+  Future<bool> _askWithoutOldHistory() => showWithoutOldHistoryDialog(context);
 
   String? _note;
 
@@ -954,6 +992,74 @@ class _BackupScreenState extends State<BackupScreen> {
         child: ElevatedButton(onPressed: onPressed, child: Text(label)),
       );
 }
+
+/// For "start over": the old backup holds [count] files that revoked phones
+/// saved and this vault doesn't have. Null: cancel. The safe choice has the
+/// focus.
+Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => showDialog<RevokedFiles>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Files only the old backup has'),
+        content: Text(
+          'The old backup holds $count ${count == 1 ? 'file' : 'files'} that ${count == 1 ? 'is' : 'are'} not on '
+          'this phone, saved by ${count == 1 ? 'a phone' : 'phones'} you have revoked. Starting over closes the '
+          'old backup and deletes what it holds.\n\n'
+          'Bring them back into this vault too: they may include what a phone in the wrong hands added, so '
+          'look at them afterwards. Leave them: they are deleted with the old backup, for good.',
+          style: Ui.detail(color: Ui.ink2),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('left-behind-cancel'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('left-behind-leave'),
+            onPressed: () => Navigator.pop(ctx, RevokedFiles.leave),
+            child: const Text('Leave them', style: TextStyle(color: Ui.alert)),
+          ),
+          TextButton(
+            key: const Key('left-behind-bring'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, RevokedFiles.bringBack),
+            child: const Text('Bring them back too'),
+          ),
+        ],
+      ),
+    );
+
+/// The old backup's history fails its checks. True: go on without it.
+Future<bool> showWithoutOldHistoryDialog(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text("The old backup can't be checked"),
+        content: Text(
+          "The old backup's history did not pass its checks: the server shows an older or changed history "
+          'than this phone saw before. Nothing can be brought back from it.\n\n'
+          'If you go on, what this phone holds moves to the new account, and anything that only the old '
+          'backup holds is lost when it is closed.',
+          style: Ui.detail(color: Ui.ink2),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('old-history-cancel'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('old-history-go-on'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Go on without it', style: TextStyle(color: Ui.alert)),
+          ),
+        ],
+      ),
+    ) ==
+    true;
 
 /// Asks for the backup's recovery code, for something that needs it
 /// (revoking, starting over, removing from the server). Never kept.

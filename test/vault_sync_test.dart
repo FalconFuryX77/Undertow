@@ -977,6 +977,112 @@ void main() {
       await s.close();
     });
 
+    test('start over stops before leaving files only revoked phones saved; bring back, or leave, as decided', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      Future<(VaultSession, Uint8List, String)> withStolenPhoto(String name) async {
+        final sync = VaultSync(outbox: MemoryOutbox());
+        final s = await VaultContainer.create(File('${tmp.path}/$name.bin'), crypto, pin: pb('121314'), initialChunks: 64);
+        final rs = VaultSync.newRecoverySecret();
+        await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
+        await s.upsertItem(fileItem('mine', 'Mine', 'text/plain', VaultCategory.note).copyWith(content: 'm'));
+        await sync.backupAll(s);
+        // The phone that was later taken took a real photo first.
+        final taken = await VaultContainer.create(File('${tmp.path}/${name}_taken.bin'), crypto, pin: pb('151617'), initialChunks: 64);
+        await sync.recoverInto(taken, server: serverUrl.toString(), recoverySecret: rs);
+        await taken.importBytes(noise(120000, 91), fileItem('photo', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+        await sync.backupAll(taken);
+        final takenId = SyncIdentity.fromJson(Map<String, dynamic>.from((taken.extras['sync.config'] as Map)['identity'] as Map)).device;
+        await taken.close();
+        await sync.revoke(s, rs, [takenId]);
+        return (s, rs, sync.status(s).account!);
+      }
+
+      final api = SyncApi(serverUrl);
+      // Bring them back too.
+      {
+        final (s, rs, old) = await withStolenPhoto('bring');
+        final sync = VaultSync(outbox: MemoryOutbox());
+        final e = await sync.startOver(s, rs, newSecret: VaultSync.newRecoverySecret()).then<Object?>((_) => null, onError: (Object e) => e);
+        expect(e, isA<StartOverLeavesFiles>().having((e) => e.count, 'count', 1));
+        expect(sync.startOverPending(s), isFalse, reason: 'nothing changed');
+        expect(sync.status(s).account, old);
+        expect(await findAccounts(api, rs), [old]);
+        expect(s.entryById('photo'), isNull);
+        // The decision is kept with the run: one that stopped before the new
+        // account existed (here: the marker as such a run leaves it) goes on
+        // with it, without asking again.
+        await s.putExtra('sync.retire', {'account': old, 'revoked': 'bring'});
+        final rs2 = VaultSync.newRecoverySecret();
+        final r = await sync.startOver(s, rs, newSecret: rs2);
+        expect(r.leftBehind, 0);
+        expect(r.broughtBack, 1);
+        expect(s.entryById('photo'), isNotNull);
+        final c = await VaultContainer.create(File('${tmp.path}/bring_check.bin'), crypto, pin: pb('181920'), initialChunks: 64);
+        await VaultSync(outbox: MemoryOutbox()).recoverInto(c, server: serverUrl.toString(), recoverySecret: rs2);
+        expect(c.entries.map((e) => e.item.id).toSet(), {'mine', 'photo'});
+        await c.close();
+        await s.close();
+      }
+      // Leave them; and a resumed run (the new account already made) does
+      // not ask again.
+      {
+        final (s, rs, old) = await withStolenPhoto('leave');
+        final sync = _SabotagedSync();
+        sync.afterBackup = () async {
+          final acct = sync.status(s).account!;
+          if (acct == old) return;
+          await serverSql('delete from pieces where account_id=? and rowid=(select max(rowid) from pieces where account_id=?)',
+              [acct, acct]);
+        };
+        await expectLater(
+          sync.startOver(s, rs, newSecret: VaultSync.newRecoverySecret(), revokedFiles: RevokedFiles.leave),
+          throwsA(isA<SyncSetupException>()),
+          reason: 'the new backup came out incomplete',
+        );
+        sync.afterBackup = null;
+        expect(sync.startOverPending(s), isTrue);
+        final r = await sync.startOver(s, rs);
+        expect(r.leftBehind, 1, reason: 'as decided the first time');
+        expect(s.entryById('photo'), isNull);
+        expect(await findAccounts(api, rs), isEmpty);
+        await s.close();
+      }
+      api.close();
+    });
+
+    test('start over stops before closing an old backup whose history fails its checks, unless told to go on', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final s = await newVault();
+      final rs = VaultSync.newRecoverySecret();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
+      for (var i = 0; i < 2; i++) {
+        await s.upsertItem(fileItem('h$i', 'Note $i', 'text/plain', VaultCategory.note).copyWith(content: 'h$i'));
+        await sync.backupAll(s);
+      }
+      final old = sync.status(s).account!;
+      await serverSql('delete from log where account_id=? and seq=(select max(seq) from log where account_id=?)', [old, old]);
+      await serverSql('update devices set last_counter=last_counter-1 where account_id=?', [old]);
+      final rs2 = VaultSync.newRecoverySecret();
+      await expectLater(sync.startOver(s, rs, newSecret: rs2), throwsA(isA<StartOverOldHistoryUnchecked>()));
+      expect(sync.startOverPending(s), isFalse, reason: 'nothing changed');
+      expect(sync.status(s).account, old);
+      final api = SyncApi(serverUrl);
+      expect(await findAccounts(api, rs), [old], reason: 'the old backup is still there');
+      final r = await sync.startOver(s, rs, newSecret: rs2, withoutOldHistory: true);
+      expect(r.oldHistoryChecked, isFalse);
+      expect(await findAccounts(api, rs), isEmpty);
+      expect(await findAccounts(api, rs2), [sync.status(s).account]);
+      api.close();
+      await s.close();
+    });
+
     test('N5: a recovery code that opens several backups restores none (the server would be choosing)', () async {
       if (server == null) {
         markTestSkipped('python sync server not available');
@@ -1096,6 +1202,13 @@ void main() {
         throwsA(isA<SyncSetupException>().having((e) => e.message, 'message', contains('invite code'))),
       );
       expect(sync.status(s).account, second, reason: 'the old backup is untouched');
+      // The upload queue was stopped before the new account was asked for.
+      // Uploading while locked is still on, and the next backup on the old
+      // account sets the queue up again by itself.
+      expect(await sync.queueStatus(s), isNull);
+      expect(VaultSync.lockedUpload(s), isTrue);
+      await sync.backupAll(s);
+      expect(await sync.queueStatus(s), isNotNull);
       await sync.startOver(s, rs2, newSecret: rs3, invite: 'team-code');
       expect(sync.status(s).account, isNot(second));
       expect(sync.startOverPending(s), isFalse);

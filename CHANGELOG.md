@@ -200,8 +200,13 @@ version.
   recovery code to write down and confirm, moves the vault to a new
   account with new keys, and closes the old account, so the old code and
   the old keys open nothing new. Before closing the old account it brings
-  back into the vault the files only the backup held (not what revoked
-  phones did), uploads everything (originals too, even with "Full size only
+  back into the vault the files only the backup held. Before anything
+  changes it asks about two cases where closing the old account would
+  delete files for good: files only the old backup holds that revoked
+  phones saved (bring them back too, leave them, or cancel; the safe choice
+  has the focus), and an old backup whose history fails its checks, so that
+  nothing can be brought back from it (go on without it, or cancel). It then
+  uploads everything (originals too, even with "Full size only
   on Wi-Fi" on), and checks the new backup is complete: every item current
   at the version this phone sent, with its manifest and every piece on the
   server. If anything is missing the old account is kept, and "Finish
@@ -242,6 +247,12 @@ version.
   writes the same records as this one, but reads the backup the old way and
   keeps the old weaknesses. The server gains a column and a table, created
   in place when it starts, and answers older apps as before.
+- Update the server and the app together. With a server older than this
+  version (no digests, no dates on the history), the app checks the safe
+  way, which costs: each time a file is backed up, its pieces the server
+  already holds are downloaded to check them, and so is everything the
+  locked queue sent, when it is settled; and "Free up server space" removes
+  no replaced or deleted version, only pieces no version mentions.
 
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 

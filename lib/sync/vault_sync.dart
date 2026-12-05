@@ -98,10 +98,49 @@ class StartOverSummary {
   final int broughtBack;
 
   /// False if the old backup's history failed its checks, so nothing was
-  /// brought back from it (what the vault held still moved).
+  /// brought back from it (what the vault held still moved), as the user
+  /// chose.
   final bool oldHistoryChecked;
-  const StartOverSummary(this.backup, this.broughtBack, this.oldHistoryChecked);
+
+  /// Files only the old backup held, written by revoked phones, that the
+  /// user chose to leave: they went with the old account.
+  final int leftBehind;
+  const StartOverSummary(this.backup, this.broughtBack, this.oldHistoryChecked, {this.leftBehind = 0});
 }
+
+/// "Start over" stopped before changing anything: the old backup holds
+/// [count] files, written by phones that are now revoked, that are not in
+/// the vault. Closing the old account would delete them. The caller must
+/// decide ([VaultSync.startOver]'s `revokedFiles`). Files already brought
+/// back stay in the vault.
+class StartOverLeavesFiles implements Exception {
+  final int count;
+  const StartOverLeavesFiles(this.count);
+  @override
+  String toString() => 'StartOverLeavesFiles($count)';
+}
+
+/// "Start over" stopped before changing anything: the old backup's history
+/// fails its checks, so nothing could be brought back from it, and anything
+/// only it holds would be deleted with it. The caller must decide
+/// ([VaultSync.startOver]'s `withoutOldHistory`).
+class StartOverOldHistoryUnchecked implements Exception {
+  final Object cause;
+  const StartOverOldHistoryUnchecked(this.cause);
+  @override
+  String toString() => 'StartOverOldHistoryUnchecked($cause)';
+}
+
+/// "Start over" checked everything and needs the new recovery code now
+/// (show it, have it confirmed, call again with it). Nothing was changed
+/// apart from files brought back into the vault.
+class StartOverNeedsNewCode implements Exception {
+  const StartOverNeedsNewCode();
+}
+
+/// What to do with files only the old backup holds that revoked phones
+/// wrote (see [StartOverLeavesFiles]).
+enum RevokedFiles { bringBack, leave }
 
 class RestoreSummary {
   final int restored;
@@ -936,9 +975,15 @@ class VaultSync {
   /// 1. The old code is checked against the old account.
   /// 2. Files the backup holds that aren't in the vault are brought back
   ///    into the vault first, except what revoked phones wrote (a taken
-  ///    phone's changes are not trusted). If the old history fails its
-  ///    checks, nothing is brought back from it and [StartOverSummary]
-  ///    says so; what the vault holds still moves.
+  ///    phone's changes are not trusted). Files only the old backup holds
+  ///    that revoked phones wrote would then be deleted with the old
+  ///    account, so unless the caller decided ([revokedFiles]), this stops
+  ///    with [StartOverLeavesFiles] before anything else changes. If the old
+  ///    history fails its checks, nothing can be brought back from it, and
+  ///    unless the caller passed [withoutOldHistory] this stops with
+  ///    [StartOverOldHistoryUnchecked]. Then, without [newSecret], it stops
+  ///    with [StartOverNeedsNewCode]. Decisions are kept with the run, so a
+  ///    resumed run doesn't ask again.
   /// 3. The new account is made and everything uploaded, originals too
   ///    (none wait for Wi-Fi).
   /// 4. The new backup is checked complete: every item of the vault is
@@ -956,6 +1001,8 @@ class VaultSync {
     Uint8List oldSecret, {
     Uint8List? newSecret,
     String? invite,
+    RevokedFiles? revokedFiles,
+    bool withoutOldHistory = false,
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final server = _server(session);
@@ -975,32 +1022,59 @@ class VaultSync {
       } on IntegrityException catch (e) {
         throw SyncSetupException("That recovery code doesn't match this backup.", e);
       }
+      // Decisions an earlier run of this start over already took.
+      final kept = Map<String, dynamic>.from((session.extras[_retireKey] as Map?) ?? const {});
+      revokedFiles ??= switch (kept['revoked']) {
+        'bring' => RevokedFiles.bringBack,
+        'leave' => RevokedFiles.leave,
+        _ => null,
+      };
+      withoutOldHistory = withoutOldHistory || kept['noHistory'] == true;
       var broughtBack = 0;
       var oldHistoryChecked = true;
+      var leftBehind = 0;
       if (!oldClosed && status(session).account == old) {
         // Still on the old account (first run, or an earlier one stopped
         // before the new account existed).
         final cur = _identity(session);
         try {
-          final r = await _exclusive(
-            session,
-            () async => _restore(api, cur, session, excludeDevices: await _revoked(api, cur)),
-          );
-          broughtBack = r.restored;
-          if (r.failed.isNotEmpty) {
-            throw SyncSetupException('${r.failed.length} ${r.failed.length == 1 ? 'file' : 'files'} in the backup '
-                "could not be brought back to this phone, so nothing was changed. The old backup is untouched.");
-          }
-        } on IntegrityException {
+          await _exclusive(session, () async {
+            final exclude = revokedFiles == RevokedFiles.bringBack ? const <String>{} : await _revoked(api, cur);
+            final r = await _restore(api, cur, session, excludeDevices: exclude);
+            broughtBack = r.restored;
+            if (r.failed.isNotEmpty) {
+              throw SyncSetupException('${r.failed.length} ${r.failed.length == 1 ? 'file' : 'files'} in the backup '
+                  "could not be brought back to this phone, so nothing was changed. The old backup is untouched.");
+            }
+            // What would go with the old account: files current in it, as
+            // anyone wrote them, still not in the vault.
+            leftBehind = await _onlyInBackup(api, cur, session);
+          });
+        } on IntegrityException catch (e) {
           // The old history fails its checks (rolled back, or altered):
-          // nothing is taken from it. What the vault holds still moves.
+          // nothing can be taken from it. Closing it loses whatever only it
+          // holds, so that is the user's decision, asked before anything.
+          if (!withoutOldHistory) throw StartOverOldHistoryUnchecked(e);
           oldHistoryChecked = false;
         }
-        await session.putExtra(_retireKey, {'account': old});
+        if (leftBehind > 0 && revokedFiles == null) throw StartOverLeavesFiles(leftBehind);
+        if (newSecret == null) throw const StartOverNeedsNewCode();
+        if (_sameBytes(newSecret, oldSecret)) {
+          throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
+        }
+        await session.putExtra(_retireKey, {
+          'account': old,
+          if (revokedFiles != null) 'revoked': revokedFiles == RevokedFiles.bringBack ? 'bring' : 'leave',
+          if (!oldHistoryChecked) 'noHistory': true,
+          if (leftBehind > 0) 'leftBehind': leftBehind,
+        });
+      } else {
+        leftBehind = (kept['leftBehind'] as int?) ?? 0;
+        oldHistoryChecked = kept['noHistory'] != true;
       }
       if (status(session).account == old) {
         // The new account doesn't exist yet.
-        if (newSecret == null) throw SyncSetupException('Starting over needs a new recovery code.');
+        if (newSecret == null) throw const StartOverNeedsNewCode();
         if (_sameBytes(newSecret, oldSecret)) {
           throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
         }
@@ -1042,10 +1116,27 @@ class VaultSync {
         }
       }
       await session.putExtra(_retireKey, null);
-      return StartOverSummary(summary, broughtBack, oldHistoryChecked);
+      return StartOverSummary(summary, broughtBack, oldHistoryChecked, leftBehind: leftBehind);
     } finally {
       api.close();
     }
+  }
+
+  /// How many files are current in [identity]'s backup (whoever wrote
+  /// them) but not in the vault. A preview counts only while neither its
+  /// original nor the item it previews is there, as a restore would see it.
+  Future<int> _onlyInBackup(SyncApi api, SyncIdentity identity, VaultSession session) async {
+    final engine = await _engine(api, identity, session);
+    final live = {for (final f in await engine.liveFiles()) f.fileId};
+    final have = {for (final e in session.entries) e.item.id};
+    var n = 0;
+    for (final id in live) {
+      if (have.contains(id)) continue;
+      final of = _previewOf(id);
+      if (of != null && (live.contains(of) || have.contains(of))) continue;
+      n++;
+    }
+    return n;
   }
 
   /// How many of the vault's items the backup doesn't hold in full at the
