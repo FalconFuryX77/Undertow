@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart' show Sha256;
 import 'package:flutter/services.dart';
 import 'package:sync_core/sync_core.dart';
 
@@ -300,16 +301,36 @@ class QueueSyncApi extends SyncApi {
       : _queued = {...queued},
         super(Uri.parse('http://queue.invalid/'));
 
+  /// Nothing put here is on the server yet: a record appended to the queue
+  /// is not a confirmed position of the chain.
+  @override
+  bool get confirmsAppends => false;
+
+  final Map<String, String> _fresh = {};
+
+  /// The pieces queued since the last call, with the SHA-256 of what was
+  /// sealed, to check at settling that the server holds exactly that.
+  Map<String, String> takeFresh() {
+    final out = Map<String, String>.of(_fresh);
+    _fresh.clear();
+    return out;
+  }
+
   @override
   Future<List<String>> missing(List<String> ids) async => [for (final id in ids) if (!_queued.contains(id)) id];
+
+  /// Nothing to check before the queue is sent: the settling does it.
+  @override
+  bool get canCheckPieces => false;
 
   @override
   Future<({String sha256, bool created})> putPiece(String id, Uint8List data) async {
     if (!_queued.contains(id)) {
       if (!await outbox.enqueue(log: false, id: id, data: data)) throw OutboxFull();
       _queued.add(id);
+      _fresh[id] = hex((await Sha256().hash(data)).bytes);
     }
-    // The engine doesn't use the digest the server would report.
+    // There is no server to report a digest.
     return (sha256: '', created: true);
   }
 

@@ -184,7 +184,11 @@ class AutoBackup {
       _failures++;
       final network = e is SocketException || e is TimeoutException || e is HandshakeException || e is http.ClientException;
       state.value = AutoBackupState(
-        lastError: network ? "Couldn't reach the server." : 'Backup failed: $e',
+        lastError: network
+            ? "Couldn't reach the server."
+            : e is SyncSetupException
+                ? e.message
+                : 'Backup failed: $e',
         nextAttempt: DateTime.now().add(wait),
         waitingForNetwork: network && !_online,
       );

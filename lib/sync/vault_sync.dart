@@ -89,6 +89,59 @@ class BackupSummary {
   });
 }
 
+/// What [VaultSync.startOver] did.
+class StartOverSummary {
+  final BackupSummary backup;
+
+  /// Files that were only in the old backup, brought back into the vault
+  /// before it was closed.
+  final int broughtBack;
+
+  /// False if the old backup's history failed its checks, so nothing was
+  /// brought back from it (what the vault held still moved), as the user
+  /// chose.
+  final bool oldHistoryChecked;
+
+  /// Files only the old backup held, written by revoked phones, that the
+  /// user chose to leave: they went with the old account.
+  final int leftBehind;
+  const StartOverSummary(this.backup, this.broughtBack, this.oldHistoryChecked, {this.leftBehind = 0});
+}
+
+/// "Start over" stopped before changing anything: the old backup holds
+/// [count] files, written by phones that are now revoked, that are not in
+/// the vault. Closing the old account would delete them. The caller must
+/// decide ([VaultSync.startOver]'s `revokedFiles`). Files already brought
+/// back stay in the vault.
+class StartOverLeavesFiles implements Exception {
+  final int count;
+  const StartOverLeavesFiles(this.count);
+  @override
+  String toString() => 'StartOverLeavesFiles($count)';
+}
+
+/// "Start over" stopped before changing anything: the old backup's history
+/// fails its checks, so nothing could be brought back from it, and anything
+/// only it holds would be deleted with it. The caller must decide
+/// ([VaultSync.startOver]'s `withoutOldHistory`).
+class StartOverOldHistoryUnchecked implements Exception {
+  final Object cause;
+  const StartOverOldHistoryUnchecked(this.cause);
+  @override
+  String toString() => 'StartOverOldHistoryUnchecked($cause)';
+}
+
+/// "Start over" checked everything and needs the new recovery code now
+/// (show it, have it confirmed, call again with it). Nothing was changed
+/// apart from files brought back into the vault.
+class StartOverNeedsNewCode implements Exception {
+  const StartOverNeedsNewCode();
+}
+
+/// What to do with files only the old backup holds that revoked phones
+/// wrote (see [StartOverLeavesFiles]).
+enum RevokedFiles { bringBack, leave }
+
 class RestoreSummary {
   final int restored;
   final int alreadyHere;
@@ -98,7 +151,11 @@ class RestoreSummary {
   /// Whatever one of them said (a file saved, or deleted) is not reflected
   /// in what was restored.
   final int unreadable;
-  const RestoreSummary(this.restored, this.alreadyHere, this.failed, {this.unreadable = 0});
+
+  /// Files edited on two phones at once (see SYNC_DESIGN §12): the newer
+  /// edit was restored, the other is in Version history.
+  final int conflicts;
+  const RestoreSummary(this.restored, this.alreadyHere, this.failed, {this.unreadable = 0, this.conflicts = 0});
 }
 
 /// A device of the backup account, for the Backup screen.
@@ -124,9 +181,14 @@ class BackupVersionInfo {
   /// Still on the server: not removed when space was freed.
   final bool available;
 
-  const BackupVersionInfo(this.version, this.manifestId, this.time, this.retired, this.deleted, this.available);
+  /// Edited at the same time as a newer version on another phone: not
+  /// current, but kept (see SYNC_DESIGN §12).
+  final bool conflict;
 
-  bool get current => retired == null;
+  const BackupVersionInfo(this.version, this.manifestId, this.time, this.retired, this.deleted, this.available,
+      {this.conflict = false});
+
+  bool get current => retired == null && !conflict;
 }
 
 /// A file the backup has seen, with its versions newest first.
@@ -139,7 +201,8 @@ class BackupFileHistory {
   final List<BackupVersionInfo> versions;
   const BackupFileHistory(this.fileId, this.title, this.inVault, this.versions);
 
-  bool get deleted => versions.first.deleted;
+  /// No version of it is current in the backup (nor a conflict copy).
+  bool get deleted => versions.every((v) => v.retired != null);
   DateTime get lastChange => versions.first.retired ?? versions.first.time;
 }
 
@@ -151,6 +214,37 @@ class SyncSetupException implements Exception {
   SyncSetupException(this.message, [this.cause]);
   @override
   String toString() => message;
+}
+
+/// What the backup checks found wrong with the server, kept with the vault
+/// until the user has seen it (see [VaultSync.alarm]).
+class BackupAlarm {
+  /// `rollback`: the server showed an older or altered history.
+  /// `junk`: it held something else than this phone sent under some piece
+  /// names; those were sent again. `untrusted`: it held something else and
+  /// would not take the real piece, so a file is not backed up.
+  final String kind;
+  final int count;
+  final DateTime at;
+  const BackupAlarm(this.kind, this.count, this.at);
+
+  String get message => switch (kind) {
+        'rollback' => 'The backup server is showing an older or changed history than this phone saw before. '
+            'Nothing was sent to it and nothing on this phone was changed. If the server was restored from an '
+            'old copy, use "Start over on a new account". If not, someone may be tampering with the server.',
+        'junk' => 'The server held something other than what this phone sent for $count '
+            '${count == 1 ? 'piece' : 'pieces'} of the backup. Someone with the upload login (or the server '
+            'itself) put it there. This phone sent the real ${count == 1 ? 'piece' : 'pieces'} again, and the '
+            'backup is complete.',
+        _ => 'The server holds something other than what this phone sent for $count '
+            '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '
+            'backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.',
+      };
+
+  Map<String, dynamic> toJson() => {'kind': kind, 'n': count, 'at': at.toIso8601String()};
+  static BackupAlarm? fromJson(Object? j) => j is Map
+      ? BackupAlarm(j['kind'] as String, (j['n'] as num).toInt(), DateTime.tryParse(j['at'] as String? ?? '') ?? DateTime.now())
+      : null;
 }
 
 /// True for "the network isn't working" errors, as opposed to bugs.
@@ -262,6 +356,35 @@ class VaultSync {
   /// The backup's file id for [itemId]'s preview.
   static String previewId(String itemId) => '$itemId~p';
   static String? _previewOf(String fileId) => fileId.endsWith('~p') ? fileId.substring(0, fileId.length - 2) : null;
+
+  // ── Alarms ──
+
+  static const String _alarmKey = 'sync.alarm';
+
+  /// What the last backup found wrong with the server, until dismissed
+  /// ([dismissAlarm]) or, for a rollback, until a backup goes through.
+  static BackupAlarm? alarm(VaultSession s) => BackupAlarm.fromJson(s.extras[_alarmKey]);
+  Future<void> dismissAlarm(VaultSession s) => s.putExtra(_alarmKey, null);
+
+  Future<void> _raise(VaultSession s, String kind, int count) async {
+    if (!s.isOpen) return;
+    final old = alarm(s);
+    final n = old != null && old.kind == kind ? old.count + count : count;
+    await s.putExtra(_alarmKey, BackupAlarm(kind, n, DateTime.now()).toJson());
+  }
+
+  /// Turns what the engine found into an alarm, and the error into words.
+  Future<Never> _alarmFor(VaultSession s, Object e, StackTrace st) async {
+    if (e is RollbackException) {
+      await _raise(s, 'rollback', 1);
+      throw SyncSetupException(BackupAlarm('rollback', 1, DateTime.now()).message, e);
+    }
+    if (e is UntrustedPieceException) {
+      await _raise(s, 'untrusted', 1);
+      throw SyncSetupException(BackupAlarm('untrusted', 1, DateTime.now()).message, e);
+    }
+    Error.throwWithStackTrace(e, st);
+  }
 
   /// Plain http:// is refused in release builds, except to this phone's
   /// own loopback address (a server reached through a USB tunnel such as
@@ -398,14 +521,13 @@ class VaultSync {
     final uri = normalizeServer(server);
     final viaTor = tor ?? usesTor(session);
     final api = _api(uri, tor: viaTor, timeout: const Duration(seconds: 20));
+    final code = (invite ?? '').trim().isEmpty ? null : invite!.trim();
     try {
-      final (identity, secret) = await createAccount(
-        api,
-        invite: (invite ?? '').trim().isEmpty ? null : invite!.trim(),
-        recoverySecret: recoverySecret,
-      );
+      final (identity, secret) = await createAccount(api, invite: code, recoverySecret: recoverySecret);
       await session.putExtras({
-        _configKey: {'server': uri.toString(), 'identity': identity.toJson()},
+        // The invite code is kept (inside the vault) for "start over", which
+        // makes a new account on the same server.
+        _configKey: {'server': uri.toString(), 'identity': identity.toJson(), 'invite': ?code},
         _torKey: viaTor ? true : null,
       });
       return formatRecoverySecret(secret);
@@ -470,9 +592,17 @@ class VaultSync {
       if (accounts.isEmpty) {
         throw SyncSetupException('No backup on that server opens with this recovery code.');
       }
-      // Normally one; after "start over" the old one is closed. Use the
-      // newest (the server lists them oldest first).
-      final identity = await recoverAccess(api, accounts.last, recoverySecret);
+      // One code opens one account: "start over" makes a new code for the
+      // new account (since Stage 4a). If the server offers several, it
+      // would be the server choosing which one comes back (an old one it
+      // kept, say), so nothing is restored.
+      if (accounts.length > 1) {
+        throw SyncSetupException('This recovery code opens ${accounts.length} backups on that server, and nothing '
+            'in them says which is the right one, so none was restored. This happens when "Start over" was used '
+            'with an app older than version 3.4, or when the server is not behaving. Use the recovery code of the '
+            'newest backup, or ask whoever runs the server to close the old one.');
+      }
+      final identity = await recoverAccess(api, accounts.single, recoverySecret);
       await session.putExtras({
         _configKey: {'server': uri.toString(), 'identity': identity.toJson()},
         _torKey: tor ? true : null,
@@ -493,22 +623,37 @@ class VaultSync {
   /// Restores files from this vault's backup that aren't in the vault (for
   /// example deleted by mistake), optionally as the backup was at [asOf],
   /// or ignoring what [excludeDevices] wrote.
+  ///
+  /// [ignoreRevoked]: also ignore everything written by phones that have
+  /// been revoked (a phone that was taken), as the server lists them now.
   Future<RestoreSummary> restoreMissing(
     VaultSession session, {
     DateTime? asOf,
     Set<String> excludeDevices = const {},
+    bool ignoreRevoked = false,
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final identity = _identity(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
-      return await _exclusive(
-        session,
-        () => _restore(api, identity, session, asOf: asOf, excludeDevices: excludeDevices, onProgress: onProgress),
-      );
+      return await _exclusive(session, () async {
+        final exclude = {...excludeDevices, if (ignoreRevoked) ...await _revoked(api, identity)};
+        return _restore(api, identity, session, asOf: asOf, excludeDevices: exclude, onProgress: onProgress);
+      });
+    } on IntegrityException catch (e, st) {
+      return _alarmFor(session, e, st);
     } finally {
       api.close();
     }
+  }
+
+  /// The account's revoked phones (never this one).
+  static Future<Set<String>> _revoked(SyncApi api, SyncIdentity identity) async {
+    await useIdentity(api, identity);
+    return {
+      for (final d in await api.devices())
+        if (d.revoked != null && d.id != identity.device) d.id,
+    };
   }
 
   static const String _unreadableKey = 'sync.unreadable';
@@ -527,6 +672,13 @@ class VaultSync {
   }) async {
     final engine = await _engine(api, identity, session);
     final live = await engine.liveFiles(asOf: asOf, excludeDevices: excludeDevices);
+    final conflicts = engine.conflictedFiles;
+    // What is current in the backup as it stands. A file restored as it
+    // was at an earlier time, or without what a revoked phone did, is not:
+    // the next backup sends it again, as a newer version of what was
+    // restored, so the backup holds what the vault now holds.
+    final filtered = asOf != null || excludeDevices.isNotEmpty;
+    final currentNow = filtered ? {for (final f in await engine.liveFiles()) f.fileId: f.version} : null;
     final have = {for (final e in session.entries) e.item.id};
     final liveIds = {for (final f in live) f.fileId};
     var restored = 0, already = 0;
@@ -553,7 +705,7 @@ class VaultSync {
           'parent': null,
           'size': m.size,
           'mac': m.mac,
-          'meta': _metaFor(entry),
+          'meta': currentNow == null || currentNow[f.fileId] == f.version ? _metaFor(entry) : {'_requeue': true},
           'state': 'committed',
         };
         j['jobs'] = jobs;
@@ -571,7 +723,7 @@ class VaultSync {
     if (session.isOpen && unreadableAtRestore(session) != unreadable) {
       await session.putExtra(_unreadableKey, unreadable == 0 ? null : unreadable);
     }
-    return RestoreSummary(restored, already, failed, unreadable: unreadable);
+    return RestoreSummary(restored, already, failed, unreadable: unreadable, conflicts: conflicts);
   }
 
   /// Streams [m]'s content into the vault as [base] (a note's text goes in
@@ -640,7 +792,8 @@ class VaultSync {
           onProgress?.call(i++, all.length, title ?? '');
           out.add(BackupFileHistory(fileId, title ?? 'Removed from the server', here != null, [
             for (final v in versions.reversed)
-              BackupVersionInfo(v.version, v.manifestId, v.time, v.retired, v.deleted, !gone.contains(v.manifestId)),
+              BackupVersionInfo(v.version, v.manifestId, v.time, v.retired, v.deleted, !gone.contains(v.manifestId),
+                  conflict: v.conflict),
           ]));
         }
         onProgress?.call(all.length, all.length, '');
@@ -649,6 +802,8 @@ class VaultSync {
       });
     } on ApiException catch (e) {
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
+    } on RollbackException catch (e, st) {
+      return _alarmFor(session, e, st);
     } finally {
       api.close();
     }
@@ -712,6 +867,62 @@ class VaultSync {
     } on ApiException catch (e) {
       if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
+    } on RollbackException catch (e, st) {
+      return _alarmFor(session, e, st);
+    } on IntegrityException catch (e) {
+      if (e.message.contains('recovery')) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      throw SyncSetupException("The backup's history didn't pass its checks, so nothing was removed.", e);
+    } finally {
+      api.close();
+    }
+  }
+
+  /// "Remove from the backup now", for a file deleted from the vault and
+  /// in the backup: its pieces (and its preview's) are deleted from the
+  /// server at once, not at the next [freeUpSpace]. Pieces another file
+  /// shares stay. Needs the recovery code, like every deletion.
+  ///
+  /// What it can't do, and the screen says so: a server that kept copies
+  /// (its own backups, or one that doesn't really delete) may still have
+  /// the encrypted pieces; and the backup's log, which is never pruned,
+  /// still shows that something was saved and deleted, and when.
+  Future<({int versions, int piecesDeleted})> removeNow(
+    VaultSession session,
+    BackupFileHistory file,
+    Uint8List recoverySecret,
+  ) async {
+    if (session.entryById(file.fileId) != null) {
+      throw SyncSetupException('This file is still in the vault. Delete it there first.');
+    }
+    final identity = _identity(session);
+    final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
+    try {
+      return await _exclusive(session, () async {
+        final rk = await RecoveryKeys.fromSecret(recoverySecret);
+        final slot = await recoverySlot(api, identity.account, rk);
+        final engine = await _engine(api, identity, session);
+        var versions = 0, pieces = 0;
+        for (final id in [file.fileId, if (_previewOf(file.fileId) == null) previewId(file.fileId)]) {
+          try {
+            final r = await engine.removeFile(id, recovery: rk.signing, keyIndex: slot);
+            versions += r.versions;
+            pieces += r.piecesDeleted;
+          } on StateError catch (e) {
+            if (id != file.fileId) continue; // no preview, or not deleted: left alone
+            if ('$e'.contains('still current')) {
+              throw SyncSetupException('The backup still has this file as current. Back up first, so the '
+                  'deletion reaches the server, then remove it.', e);
+            }
+            rethrow;
+          }
+        }
+        return (versions: versions, piecesDeleted: pieces);
+      });
+    } on ApiException catch (e) {
+      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      throw SyncSetupException('The server answered with an error (${e.status}).', e);
+    } on RollbackException catch (e, st) {
+      return _alarmFor(session, e, st);
     } on IntegrityException catch (e) {
       if (e.message.contains('recovery')) throw SyncSetupException("That recovery code doesn't match this backup.", e);
       throw SyncSetupException("The backup's history didn't pass its checks, so nothing was removed.", e);
@@ -751,48 +962,234 @@ class VaultSync {
     }
   }
 
-  /// After a phone was taken: a fresh account (same recovery code, new keys
-  /// the taken phone never had), everything uploaded again, and the old
-  /// account, which the taken phone could reach, closed and emptied.
-  Future<BackupSummary> startOver(
+  /// After a phone was taken, or to replace a recovery code that may have
+  /// leaked: real key rotation. A fresh account with keys the old phone
+  /// and the old code never had (new sync keys, a new device key and the
+  /// new recovery code [newSecret], which the user has written down and
+  /// confirmed first), everything in the vault uploaded again under them,
+  /// and the old account, which the taken phone could reach, closed and
+  /// emptied with [oldSecret]. After it, the old code and the old keys open
+  /// nothing on the server (if it really deletes; see THREAT_MODEL).
+  ///
+  /// In order, so that nothing is lost:
+  /// 1. The old code is checked against the old account.
+  /// 2. Files the backup holds that aren't in the vault are brought back
+  ///    into the vault first, except what revoked phones wrote (a taken
+  ///    phone's changes are not trusted). Files only the old backup holds
+  ///    that revoked phones wrote would then be deleted with the old
+  ///    account, so unless the caller decided ([revokedFiles]), this stops
+  ///    with [StartOverLeavesFiles] before anything else changes. If the old
+  ///    history fails its checks, nothing can be brought back from it, and
+  ///    unless the caller passed [withoutOldHistory] this stops with
+  ///    [StartOverOldHistoryUnchecked]. Then, without [newSecret], it stops
+  ///    with [StartOverNeedsNewCode]. Decisions are kept with the run, so a
+  ///    resumed run doesn't ask again.
+  /// 3. The new account is made and everything uploaded, originals too
+  ///    (none wait for Wi-Fi).
+  /// 4. The new backup is checked complete: every item of the vault is
+  ///    current there, at the version this phone sent, with its manifest
+  ///    and all its pieces on the server. If not, the old account is kept
+  ///    and this throws; running it again finishes.
+  /// 5. Only then is the old account closed.
+  ///
+  /// An interrupted run is picked up where it stopped ([startOverPending]).
+  /// Before Stage 4a a run interrupted after step 1 but before the new
+  /// account existed went on to back up to the old account and then close
+  /// it, emptying the only backup; and the new account kept the old code.
+  Future<StartOverSummary> startOver(
     VaultSession session,
-    Uint8List recoverySecret, {
+    Uint8List oldSecret, {
+    Uint8List? newSecret,
     String? invite,
+    RevokedFiles? revokedFiles,
+    bool withoutOldHistory = false,
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final server = _server(session);
     final api = _api(server, tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
-      // An earlier attempt that got as far as the new account: carry on
-      // with it rather than making another.
-      var retiring = (session.extras[_retireKey] as Map?)?['account'] as String?;
-      if (retiring == null) {
-        final old = _identity(session);
-        try {
-          // Check the code against the old account before anything changes.
-          await recoverySlot(api, old.account, await RecoveryKeys.fromSecret(recoverySecret));
-        } on ApiException catch (e) {
-          if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
-          rethrow;
-        } on IntegrityException catch (e) {
-          throw SyncSetupException("That recovery code doesn't match this backup.", e);
-        }
-        retiring = old.account;
-        await session.putExtra(_retireKey, {'account': retiring});
-        await connect(session, server: server.toString(), invite: invite, recoverySecret: recoverySecret);
-        await session.putExtra(VaultJournalStore.key, null);
-      }
-      final summary = await backupAll(session, onProgress: onProgress);
+      var old = (session.extras[_retireKey] as Map?)?['account'] as String?;
+      final resuming = old != null;
+      old ??= _identity(session).account;
+      var oldClosed = false;
       try {
-        await closeAccount(api, retiring, recoverySecret);
+        // Check the code against the old account before anything changes.
+        await recoverySlot(api, old, await RecoveryKeys.fromSecret(oldSecret));
       } on ApiException catch (e) {
-        if (e.status != 404) rethrow; // 404: already closed
+        if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+        if (e.status != 404 || !resuming) rethrow;
+        oldClosed = true; // closed by the earlier run, just before it stopped
+      } on IntegrityException catch (e) {
+        throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      }
+      // Decisions an earlier run of this start over already took.
+      final kept = Map<String, dynamic>.from((session.extras[_retireKey] as Map?) ?? const {});
+      revokedFiles ??= switch (kept['revoked']) {
+        'bring' => RevokedFiles.bringBack,
+        'leave' => RevokedFiles.leave,
+        _ => null,
+      };
+      withoutOldHistory = withoutOldHistory || kept['noHistory'] == true;
+      var broughtBack = 0;
+      var oldHistoryChecked = true;
+      var leftBehind = 0;
+      if (!oldClosed && status(session).account == old) {
+        // Still on the old account (first run, or an earlier one stopped
+        // before the new account existed).
+        final cur = _identity(session);
+        try {
+          await _exclusive(session, () async {
+            final exclude = revokedFiles == RevokedFiles.bringBack ? const <String>{} : await _revoked(api, cur);
+            final r = await _restore(api, cur, session, excludeDevices: exclude);
+            broughtBack = r.restored;
+            if (r.failed.isNotEmpty) {
+              throw SyncSetupException('${r.failed.length} ${r.failed.length == 1 ? 'file' : 'files'} in the backup '
+                  "could not be brought back to this phone, so nothing was changed. The old backup is untouched.");
+            }
+            // What would go with the old account: files current in it, as
+            // anyone wrote them, still not in the vault.
+            leftBehind = await _onlyInBackup(api, cur, session);
+          });
+        } on IntegrityException catch (e) {
+          // The old history fails its checks (rolled back, or altered):
+          // nothing can be taken from it. Closing it loses whatever only it
+          // holds, so that is the user's decision, asked before anything.
+          if (!withoutOldHistory) throw StartOverOldHistoryUnchecked(e);
+          oldHistoryChecked = false;
+        }
+        if (leftBehind > 0 && revokedFiles == null) throw StartOverLeavesFiles(leftBehind);
+        if (newSecret == null) throw const StartOverNeedsNewCode();
+        if (_sameBytes(newSecret, oldSecret)) {
+          throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
+        }
+        await session.putExtra(_retireKey, {
+          'account': old,
+          if (revokedFiles != null) 'revoked': revokedFiles == RevokedFiles.bringBack ? 'bring' : 'leave',
+          if (!oldHistoryChecked) 'noHistory': true,
+          if (leftBehind > 0) 'leftBehind': leftBehind,
+        });
+      } else {
+        leftBehind = (kept['leftBehind'] as int?) ?? 0;
+        oldHistoryChecked = kept['noHistory'] != true;
+      }
+      if (status(session).account == old) {
+        // The new account doesn't exist yet.
+        if (newSecret == null) throw const StartOverNeedsNewCode();
+        if (_sameBytes(newSecret, oldSecret)) {
+          throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
+        }
+        // The upload queue and its login belong to the old account.
+        final c = _locked(session);
+        if (await _queueIsMine(session)) await outbox.stop();
+        c
+          ..remove('arm')
+          ..remove('revoke');
+        await session.putExtra(_lockedKey, c.isEmpty ? null : c);
+        // The new account needs the server's invite code, if it asks for
+        // one: the one given, or the one kept when this vault connected.
+        // (Before v3.4 none was passed, so on a server that needs one,
+        // starting over always failed here.)
+        final keptInvite = (session.extras[_configKey] as Map?)?['invite'] as String?;
+        try {
+          await connect(session, server: server.toString(), invite: invite ?? keptInvite, recoverySecret: newSecret);
+        } on SyncSetupException catch (e) {
+          if (e.message.contains('invite')) {
+            throw SyncSetupException('The server needs an invite code to make the new account. The old backup is '
+                'untouched; start over again and give the invite code.', e);
+          }
+          rethrow;
+        }
+        await session.putExtras({VaultJournalStore.key: null, _lastKey: null});
+      }
+      final summary = await backupAll(session, onProgress: onProgress, holdForWifi: false);
+      final missing = await _incomplete(session);
+      if (missing > 0) {
+        throw SyncSetupException('The new backup is still missing $missing '
+            '${missing == 1 ? 'item' : 'items'}, so the old one was kept. Use "Finish starting over" again '
+            'with a good connection.');
+      }
+      if (!oldClosed) {
+        try {
+          await closeAccount(api, old, oldSecret);
+        } on ApiException catch (e) {
+          if (e.status != 404) rethrow; // 404: already closed
+        }
       }
       await session.putExtra(_retireKey, null);
-      return summary;
+      return StartOverSummary(summary, broughtBack, oldHistoryChecked, leftBehind: leftBehind);
     } finally {
       api.close();
     }
+  }
+
+  /// How many files are current in [identity]'s backup (whoever wrote
+  /// them) but not in the vault. A preview counts only while neither its
+  /// original nor the item it previews is there, as a restore would see it.
+  Future<int> _onlyInBackup(SyncApi api, SyncIdentity identity, VaultSession session) async {
+    final engine = await _engine(api, identity, session);
+    final live = {for (final f in await engine.liveFiles()) f.fileId};
+    final have = {for (final e in session.entries) e.item.id};
+    var n = 0;
+    for (final id in live) {
+      if (have.contains(id)) continue;
+      final of = _previewOf(id);
+      if (of != null && (live.contains(of) || have.contains(of))) continue;
+      n++;
+    }
+    return n;
+  }
+
+  /// How many of the vault's items the backup doesn't hold in full at the
+  /// version this phone last sent: not current there, or a manifest or a
+  /// piece missing on the server. Reads the log and every manifest. Each
+  /// such item is marked to be sent again by the next backup.
+  Future<int> _incomplete(VaultSession session) async {
+    final identity = _identity(session);
+    final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
+    try {
+      return await _exclusive(session, () async {
+        final engine = await _engine(api, identity, session);
+        final live = {for (final f in await engine.liveFiles()) f.fileId: f};
+        final journal = VaultJournalStore(session);
+        final j = await journal.load();
+        final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();
+        final incomplete = <String>[];
+        for (final e in session.entries) {
+          final f = live[e.item.id];
+          final job = jobs[e.item.id] as Map?;
+          if (f == null || job == null || job['state'] != 'committed' || job['version'] != f.version) {
+            incomplete.add(e.item.id);
+            continue;
+          }
+          try {
+            final m = await engine.manifestOf(f.manifestId);
+            if ((await api.missing([for (final p in m.pieces) p.$1])).isNotEmpty) incomplete.add(e.item.id);
+          } on ApiException catch (x) {
+            if (x.status != 404) rethrow;
+            incomplete.add(e.item.id);
+          } on IntegrityException {
+            incomplete.add(e.item.id);
+          }
+        }
+        for (final id in incomplete) {
+          final job = jobs[id] as Map?;
+          if (job != null && job['state'] == 'committed') job['meta'] = {'_requeue': true};
+        }
+        if (incomplete.isNotEmpty) await journal.save(j);
+        return incomplete.length;
+      });
+    } finally {
+      api.close();
+    }
+  }
+
+  static bool _sameBytes(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    var d = 0;
+    for (var i = 0; i < a.length; i++) {
+      d |= a[i] ^ b[i];
+    }
+    return d == 0;
   }
 
   static const String _retireKey = 'sync.retire';
@@ -800,6 +1197,17 @@ class VaultSync {
   /// An interrupted "start over" is waiting to finish (its old account
   /// still open).
   bool startOverPending(VaultSession session) => session.extras[_retireKey] != null;
+
+  /// Whether this vault kept the server's invite code when it connected
+  /// (since v3.4), so "start over" can make its new account without asking.
+  static bool hasInvite(VaultSession s) => ((s.extras[_configKey] as Map?)?['invite'] as String?) != null;
+
+  /// Whether [startOver] needs a new recovery code: always, unless an
+  /// earlier attempt already made the new account.
+  bool startOverNeedsNewCode(VaultSession session) {
+    final old = (session.extras[_retireKey] as Map?)?['account'] as String?;
+    return old == null || status(session).account == old;
+  }
 
   /// Forgets the backup account on this phone. Nothing on the server is
   /// deleted.
@@ -855,22 +1263,36 @@ class VaultSync {
   ///
   /// [offline]: the phone knows there's no network. Then nothing is tried;
   /// if this vault uploads while locked, what's left goes into the queue.
+  ///
+  /// A server that rolled back history, or holds junk it won't replace,
+  /// raises an [alarm] and throws [SyncSetupException] with what to do;
+  /// junk it did replace raises an alarm and the backup completes.
+  ///
+  /// [holdForWifi]: false sends originals even when they would wait for
+  /// Wi-Fi ("start over" must leave nothing behind).
   Future<BackupSummary> backupAll(
     VaultSession session, {
     void Function(int done, int total, String title)? onProgress,
     bool offline = false,
+    bool holdForWifi = true,
   }) =>
       _exclusive(session, () async {
         final before = fingerprint(session);
-        final summary = await _backupAll(session, onProgress: onProgress, offline: offline);
-        _clean[session] = before;
-        return summary;
+        try {
+          final summary =
+              await _backupAll(session, onProgress: onProgress, offline: offline, holdForWifi: holdForWifi);
+          _clean[session] = before;
+          return summary;
+        } on IntegrityException catch (e, st) {
+          return _alarmFor(session, e, st);
+        }
       });
 
   Future<BackupSummary> _backupAll(
     VaultSession session, {
     void Function(int done, int total, String title)? onProgress,
     bool offline = false,
+    bool holdForWifi = true,
   }) async {
     final cfg = session.extras[_configKey] as Map?;
     if (cfg == null) throw SyncSetupException('Backup is not set up for this vault.');
@@ -888,7 +1310,9 @@ class VaultSync {
       // takes each phone's records in order).
       await _settleQueue(session, api, engine, journal);
       await _keepArmed(session, api, cfg['server'] as String);
-      return await _run(session, engine, journal, clock, api, onProgress: onProgress);
+      final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
+      if (engine.junkPieces.isNotEmpty) await _raise(session, 'junk', engine.junkPieces.length);
+      return summary;
     } catch (e) {
       if (!session.isOpen || !isTransient(e) || !lockedUpload(session) || !await _queueIsMine(session)) rethrow;
       // No connection: seal what's left into the queue for the phone to
@@ -915,6 +1339,7 @@ class VaultSync {
     SyncApi api, {
     void Function(int done, int total, String title)? onProgress,
     bool queue = false,
+    bool holdForWifi = true,
   }) async {
     final entries = session.entries;
     var uploaded = 0, unchanged = 0, removed = 0, payload = 0, retries = 0, queued = 0;
@@ -923,6 +1348,14 @@ class VaultSync {
       if (!queue) return;
       final j = await journal.load();
       ((j['jobs'] as Map?)?[fileId] as Map?)?['queued'] = true;
+      // What each queued piece is when sealed, to check at the next
+      // settling that the server holds that and not something else.
+      final fresh = api is QueueSyncApi ? api.takeFresh() : const <String, String>{};
+      if (fresh.isNotEmpty) {
+        final qp = ((j['qpieces'] as Map?) ?? {}).cast<String, dynamic>();
+        qp[fileId] = {...?(qp[fileId] as Map?)?.cast<String, dynamic>(), ...fresh};
+        j['qpieces'] = qp;
+      }
       await journal.save(j);
       queued++;
     }
@@ -1008,7 +1441,7 @@ class VaultSync {
       }
       // The queue can't know what network it'll be sent over: originals
       // that should wait for Wi-Fi aren't queued at all.
-      final holdOriginals = originalsOnWifiOnly(session) && (queue || !await previews.unmetered());
+      final holdOriginals = holdForWifi && originalsOnWifiOnly(session) && (queue || !await previews.unmetered());
 
       for (var i = 0; i < entries.length; i++) {
         final entry = entries[i];
@@ -1101,7 +1534,8 @@ class VaultSync {
     final j = await journal.load();
     final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();
     final qdel = ((j['qdel'] as Map?) ?? {}).cast<String, dynamic>();
-    if (!jobs.values.any((v) => v is Map && v['queued'] == true) && qdel.isEmpty) return;
+    final qpieces = ((j['qpieces'] as Map?) ?? {}).isNotEmpty;
+    if (!jobs.values.any((v) => v is Map && v['queued'] == true) && qdel.isEmpty && !qpieces) return;
     final arrived = await engine.syncOwnChain();
     final k = await journal.load();
     final kjobs = ((k['jobs'] as Map?) ?? {}).cast<String, dynamic>();
@@ -1121,7 +1555,29 @@ class VaultSync {
       if (!versions.any((v) => arrived.dels.contains('${e.key}/$v'))) redo[e.key] = versions;
     }
     k.remove('qdel');
+    // The pieces the queue sent: an upload-only login (the queue's, or
+    // whoever lifted it) may have put junk under their names first. Each
+    // must be what this phone sealed; a file with one that isn't, or one
+    // that is missing, goes again as a newer version, and the upload then
+    // replaces the junk (see SyncEngine).
+    final qp = ((k['qpieces'] as Map?) ?? {}).cast<String, dynamic>();
+    var junk = 0;
+    if (qp.isNotEmpty) {
+      final expected = <String, String>{
+        for (final f in qp.values) ...(f as Map).cast<String, String>(),
+      };
+      final found = await engine.checkStored(expected);
+      final bad = {...found.missing, ...found.junk};
+      junk = found.junk.length;
+      for (final MapEntry(key: fileId, value: ids) in qp.entries) {
+        final job = kjobs[fileId] as Map?;
+        if (job == null || !(ids as Map).keys.any(bad.contains)) continue;
+        if (job['state'] == 'committed') job['meta'] = {'_requeue': true};
+      }
+      k.remove('qpieces');
+    }
     await journal.save(k);
+    if (junk > 0) await _raise(session, 'junk', junk);
     for (final e in redo.entries) {
       await engine.deleteVersions(e.key, e.value);
     }

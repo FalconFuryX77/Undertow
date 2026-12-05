@@ -15,6 +15,7 @@ import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
+import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/theme/hidden_code.dart';
 import 'package:gesture_unlock/theme/ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -308,6 +309,71 @@ void main() {
       await scrollToAndTap(t, find.byKey(const Key('devices-load')));
       await waitFor(t, find.text('This phone'));
       expect(find.text('Another phone'), findsNothing);
+
+      // ── Stage 4a: what the backup's checks found is shown until read ──
+      await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
+      await waitFor(t, find.text('Settings'));
+      await vaultService.session!.putExtra('sync.alarm', BackupAlarm('junk', 2, DateTime.now()).toJson());
+      await tapWhenReady(t, find.widgetWithText(UiRow, 'Backup'));
+      await waitFor(t, find.byKey(const Key('backup-alarm')));
+      expect(find.textContaining('sent the real pieces again'), findsOneWidget);
+      await tapWhenReady(t, find.byKey(const Key('backup-alarm-dismiss')));
+      await waitFor(t, find.byKey(const Key('backup-alarm')), gone: true);
+      expect(VaultSync.alarm(vaultService.session!), isNull);
+
+      // ── Remove from the backup now: the note leaves the vault, then the server ──
+      final noteId = vaultService.session!.entries.firstWhere((e) => e.item.title == noteTitle).item.id;
+      await vaultService.session!.delete(noteId);
+      // Dismissing scrolled the list; the button is at the top.
+      await settle(t, 400);
+      await t.scrollUntilVisible(find.text('Back up now'), -300, scrollable: find.byType(Scrollable).first, maxScrolls: 40);
+      await tapWhenReady(t, find.text('Back up now'));
+      await waitFor(t, find.textContaining('1 removed'), timeout: const Duration(seconds: 60));
+      await scrollToAndTap(t, find.byKey(const Key('history-open')));
+      await waitFor(t, find.byKey(Key('history-$noteId')), timeout: const Duration(seconds: 60));
+      await tapWhenReady(t, find.byKey(Key('history-$noteId')));
+      await tapWhenReady(t, find.byKey(Key('remove-now-$noteId')));
+      await tapWhenReady(t, find.byKey(const Key('remove-now-go')));
+      await waitFor(t, find.byKey(const Key('recovery-input')));
+      await t.enterText(find.byKey(const Key('recovery-input')), code);
+      await tapWhenReady(t, find.byKey(const Key('recovery-ok')));
+      await waitFor(t, find.textContaining('from the server.'), timeout: const Duration(seconds: 25));
+      await waitFor(t, find.byKey(Key('remove-now-$noteId')), gone: true, timeout: const Duration(seconds: 60));
+      await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
+      await waitFor(t, find.byKey(const Key('history-open')));
+
+      // ── Start over: a new account, with a NEW recovery code ──
+      final oldAccount = VaultSync().status(vaultService.session!).account;
+      await scrollToAndTap(t, find.byKey(const Key('start-over')));
+      await waitFor(t, find.byKey(const Key('recovery-input')));
+      await t.enterText(find.byKey(const Key('recovery-input')), code);
+      await tapWhenReady(t, find.byKey(const Key('recovery-ok')));
+      await waitFor(t, find.byKey(const Key('recovery-code')));
+      final newCode = t.widget<HiddenCode>(find.byKey(const Key('recovery-code'))).code;
+      expect(newCode, isNot(code));
+      expect(find.textContaining('NEW recovery code'), findsOneWidget);
+      await tapWhenReady(t, find.byKey(const Key('recovery-written')));
+      await waitFor(t, find.byKey(const Key('recovery-group-0')));
+      final newGroups = newCode.split(' ');
+      for (var i = 0; i < 2; i++) {
+        final label = t.widget<TextField>(find.byKey(Key('recovery-group-$i'))).decoration!.labelText!;
+        final n = int.parse(RegExp(r'Group (\d+)').firstMatch(label)!.group(1)!);
+        await t.enterText(find.byKey(Key('recovery-group-$i')), newGroups[n - 1]);
+      }
+      await t.pump();
+      await tapWhenReady(t, find.byKey(const Key('recovery-confirm')));
+      // Done, or an error (shown before the inactivity lock can hide it).
+      await waitFor(
+        t,
+        find.byWidgetPredicate((w) =>
+            (w is Text && (w.data ?? '').contains('Moved to a new backup account')) ||
+            (w is Icon && w.icon == Icons.error_outline_rounded)),
+        timeout: const Duration(seconds: 180),
+      );
+      expect(find.byIcon(Icons.error_outline_rounded), findsNothing,
+          reason: find.byType(Text).evaluate().map((e) => (e.widget as Text).data ?? '').join(' | '));
+      expect(VaultSync().status(vaultService.session!).account, isNot(oldAccount));
+      expect(VaultSync().startOverPending(vaultService.session!), isFalse);
       await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
       // Settings is still scrolled down to Backup, so look for its title.
       await waitFor(t, find.text('Settings'));

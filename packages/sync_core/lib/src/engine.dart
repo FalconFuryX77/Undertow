@@ -102,7 +102,29 @@ class BackupVersion {
   /// Retired by a delete rather than by a newer version.
   bool deleted = false;
 
+  /// When the server took the record that retired it (its own clock, not
+  /// a phone's), if it said. Pruning goes by this.
+  DateTime? retiredOnServer;
+
+  /// Not retired, but another version of the same file, edited at the same
+  /// time on another phone, is newer: kept as a conflict copy.
+  bool conflict = false;
+
+  /// The version it says it replaces, and its place in its device's chain.
+  String? parent;
+  int counter = 0;
+
+  /// When the server says it took the record that wrote it.
+  DateTime? serverTime;
+
   BackupVersion(this.fileId, this.version, this.manifestId, this.device, this.time);
+}
+
+/// A piece the server holds junk under and will not replace: the file it
+/// belongs to is not backed up, and the backup can't be trusted to hold it.
+class UntrustedPieceException extends IntegrityException {
+  final String pieceId;
+  UntrustedPieceException(this.pieceId, String why) : super('piece $pieceId on the server is not what this phone sealed: $why');
 }
 
 /// What [SyncEngine.prune] did.
@@ -237,40 +259,148 @@ class SyncEngine {
     }
   }
 
-  Future<void> _sendPiece(String id, Uint8List sealed) async {
+  /// Sends one sealed piece. Returns the SHA-256 the server says it now
+  /// holds under [id] when it says so (a whole-piece upload), else null.
+  Future<String?> _sendPiece(String id, Uint8List sealed) async {
     if (sealed.length <= partSize) {
-      await api.putPiece(id, sealed);
+      final r = await api.putPiece(id, sealed);
       _onPartOk();
-      return;
+      return r.sha256.isEmpty ? null : r.sha256;
     }
     final digest = await sha256(sealed);
     var state = await api.uploadOffset(id);
-    if (state.done) return;
+    if (state.done) return null;
     var off = state.offset;
     if (off >= sealed.length) {
       // A leftover upload of different bytes under this name (or one the
       // server never completed): resuming can't finish it. Send it whole.
-      await api.putPiece(id, sealed);
-      return;
+      final r = await api.putPiece(id, sealed);
+      return r.sha256.isEmpty ? null : r.sha256;
     }
     while (off < sealed.length) {
       final end = min(sealed.length, off + partSize);
       try {
         final r = await api.uploadPart(id, off, sealed.length, digest, Uint8List.sublistView(sealed, off, end));
         _onPartOk();
-        if (r.done) return;
+        if (r.done) return null;
         off = r.offset;
       } on ApiException catch (e) {
         if (e.status == 409 || e.status == 422) {
           // 409: our idea of the offset was stale. 422: the assembled piece
           // didn't verify and the server discarded it. Ask where to go on.
           state = await api.uploadOffset(id);
-          if (state.done) return;
+          if (state.done) return null;
           off = state.offset;
           continue;
         }
         rethrow;
       }
+    }
+    return null;
+  }
+
+  /// SHA-256 (hex) of every piece this engine sealed, by name. Sealing is
+  /// deterministic, so this is exactly what the server should hold.
+  final Map<String, String> sealedDigests = {};
+
+  /// Pieces the server held something else under (junk, or another
+  /// sealing that doesn't open), found while backing up. Each was sent
+  /// again; see [_verifyStored]. The app raises an alarm when this grows.
+  final List<String> junkPieces = [];
+
+  /// Makes sure the server holds, under each of [ids] it says it has, what
+  /// this phone sealed: the same SHA-256 ([reseal] gives the sealed bytes),
+  /// or, failing that, bytes that open with this backup's keys and match
+  /// the name (a piece sealed by an older version, or another phone, the
+  /// same content). Anything else is junk that someone with an upload login
+  /// (or the server) put there first, which would make the file
+  /// unrestorable while the phone believed it was backed up: it is counted
+  /// in [junkPieces] and replaced. A server that won't replace it (the
+  /// piece came from a full login, or the server is older than Stage 4a)
+  /// throws [UntrustedPieceException], so the file is not marked backed up.
+  Future<void> _verifyStored(List<String> ids, Future<Uint8List> Function(String id) reseal, {bool manifest = false}) async {
+    if (ids.isEmpty || !api.canCheckPieces) return;
+    final digests = await api.stored(ids);
+    for (final id in ids) {
+      final held = digests?[id];
+      if (held != null) {
+        var mine = sealedDigests[id];
+        if (mine == null) {
+          await reseal(id);
+          mine = sealedDigests[id];
+        }
+        if (held == mine) continue;
+      }
+      try {
+        await codec.open(id, await api.getPiece(id), manifest: manifest);
+        continue; // genuine, sealed some other way
+      } on IntegrityException {
+        // Junk: below.
+      } on ApiException catch (e) {
+        // 404: gone since; the next round sends it.
+        if (e.status == 404) continue;
+        rethrow;
+      }
+      junkPieces.add(id);
+      if (held == null) throw UntrustedPieceException(id, 'the server does not say what it holds, so it cannot be replaced');
+      try {
+        await api.replacePiece(id, await reseal(id), replacing: held);
+      } on ApiException catch (e) {
+        if (e.status == 409 || e.status == 400) throw UntrustedPieceException(id, 'the server refused to replace it');
+        rethrow;
+      }
+    }
+  }
+
+  /// For pieces sent by someone else (the app's locked queue): which of
+  /// [expected] (name → SHA-256 of what was sealed) the server lacks, and
+  /// which it holds something else under that doesn't open with this
+  /// backup's keys (junk). Nothing is replaced here: without the content,
+  /// the file has to be backed up again, and that upload replaces it.
+  Future<({List<String> missing, List<String> junk})> checkStored(Map<String, String> expected) async {
+    final ids = expected.keys.toList();
+    final missing = (await _withRetry(() => api.missing(ids), () {})).toSet();
+    final digests = await _withRetry(() => api.stored([for (final id in ids) if (!missing.contains(id)) id]), () {});
+    final junk = <String>[];
+    for (final id in ids) {
+      if (missing.contains(id) || digests?[id] == expected[id]) continue;
+      try {
+        // A manifest or a piece: whichever it opens as is genuine.
+        final bytes = await _withRetry(() => api.getPiece(id), () {});
+        try {
+          await codec.open(id, bytes);
+        } on IntegrityException {
+          await codec.open(id, bytes, manifest: true);
+        }
+      } on IntegrityException {
+        junk.add(id);
+      } on ApiException catch (e) {
+        if (e.status != 404) rethrow;
+        missing.add(id);
+      }
+    }
+    junkPieces.addAll(junk);
+    return (missing: missing.toList(), junk: junk);
+  }
+
+  /// Fetches and opens piece [id]. If what the server serves under the name
+  /// doesn't open, the bytes it set aside when the piece was replaced (see
+  /// [SyncApi.replacePiece]) are tried: a piece replaced by mistake, or by a
+  /// phone in the wrong hands, is still recovered.
+  Future<Uint8List> _fetchOpen(String id, {bool manifest = false}) async {
+    final bytes = await _withRetry(() => api.getPiece(id), () {});
+    try {
+      return await codec.open(id, bytes, manifest: manifest);
+    } on IntegrityException {
+      final asides = await _withRetry(() => api.asides(id), () {});
+      for (final sha in asides) {
+        try {
+          return await codec.open(id, await _withRetry(() => api.getPiece(id, aside: sha), () {}), manifest: manifest);
+        } on IntegrityException {
+          continue;
+        }
+      }
+      rethrow;
     }
   }
 
@@ -401,26 +531,42 @@ class SyncEngine {
     final plan = (job['plan'] as List).cast<List<dynamic>>();
     final ids = [for (final p in plan) p[2] as String];
     final compress = _compressible((meta['mime'] as String?) ?? '');
+    final byId = {for (final p in plan) p[2] as String: p};
+
+    Future<Uint8List> sealPiece(String id) async {
+      final p = byId[id]!;
+      final Uint8List plain;
+      try {
+        plain = await src.readRange(p[0] as int, p[1] as int);
+      } on RangeError {
+        throw _StalePlan();
+      }
+      if (await codec.idFor(plain) != id) throw _StalePlan();
+      final sealed = await codec.seal(id, plain, compress: compress);
+      sealedDigests[id] = hex(await sha256(sealed));
+      return sealed;
+    }
 
     // Pieces: ask what's missing, send only that. Every drop → ask again.
-    // Then ask once more: nothing is committed until the server has them all.
+    // Then ask once more: nothing is committed until the server has them all,
+    // and holds under each name what this phone sealed (see [_verifyStored]).
+    final verified = <String>{};
     await _withRetry(() async {
       for (var round = 0;; round++) {
         final todo = (await api.missing(ids)).toSet();
+        final check = [for (final id in ids) if (!todo.contains(id) && !verified.contains(id)) id];
+        if (check.isNotEmpty) {
+          await _verifyStored(check, sealPiece);
+          verified.addAll(check);
+        }
         if (todo.isEmpty) break;
         if (round >= 3) throw IntegrityException('the server is still missing ${todo.length} pieces');
         for (final p in plan) {
           final id = p[2] as String;
           if (!todo.remove(id)) continue;
-          final Uint8List plain;
-          try {
-            plain = await src.readRange(p[0] as int, p[1] as int);
-          } on RangeError {
-            throw _StalePlan();
-          }
-          if (await codec.idFor(plain) != id) throw _StalePlan();
-          final sealed = await codec.seal(id, plain, compress: compress);
-          await _sendPiece(id, sealed);
+          final held = await _sendPiece(id, await sealPiece(id));
+          // "Already stored", but not what was sent: someone was first.
+          if (held != null && held != sealedDigests[id]) await _verifyStored([id], sealPiece);
           uploaded++;
         }
       }
@@ -452,9 +598,18 @@ class SyncEngine {
   Future<String> _putManifest(Manifest m, void Function() onAttempt) async {
     Future<String> put(Uint8List bytes) async {
       final id = await codec.idFor(bytes);
+      Future<Uint8List> sealIt(String _) async {
+        final sealed = await codec.seal(id, bytes, compress: true, manifest: true);
+        sealedDigests[id] = hex(await sha256(sealed));
+        return sealed;
+      }
+
       await _withRetry(() async {
         if ((await api.missing([id])).isNotEmpty) {
-          await _sendPiece(id, await codec.seal(id, bytes, compress: true, manifest: true));
+          final held = await _sendPiece(id, await sealIt(id));
+          if (held != null && held != sealedDigests[id]) await _verifyStored([id], sealIt, manifest: true);
+        } else {
+          await _verifyStored([id], sealIt, manifest: true);
         }
       }, onAttempt);
       return id;
@@ -481,11 +636,11 @@ class SyncEngine {
 
   /// Fetches and opens a manifest, with its parts if it has them.
   Future<Manifest> manifestOf(String manifestId) async {
-    final m = Manifest.decode(await codec.open(manifestId, await _withRetry(() => api.getPiece(manifestId), () {}), manifest: true));
+    final m = Manifest.decode(await _fetchOpen(manifestId, manifest: true));
     if (m.parts.isEmpty) return m;
     final all = <(String, int)>[];
     for (final (id, n) in m.parts) {
-      final list = jsonDecode(utf8.decode(await codec.open(id, await _withRetry(() => api.getPiece(id), () {}), manifest: true)));
+      final list = jsonDecode(utf8.decode(await _fetchOpen(id, manifest: true)));
       final slice = Manifest._pairs(list);
       if (slice.length != n) throw IntegrityException('manifest part $id has the wrong number of pieces');
       all.addAll(slice);
@@ -493,17 +648,53 @@ class SyncEngine {
     return m.withPieces(all);
   }
 
-  /// Remembers [state] as the latest known position of [device]'s chain.
-  static void _noteHead(Map<String, dynamic> j, String device, ChainState state) {
-    final heads = ((j['heads'] as Map?) ?? {}).cast<String, dynamic>();
-    heads[device] = state.toJson();
-    j['heads'] = heads;
-  }
+  // ── Chain positions this phone confirmed ──
+  //
+  // `heads` in the journal: for every device, the last position of its
+  // chain this phone saw on the server (by reading the log, or by the
+  // server accepting an append), with a digest of the whole chain up to
+  // there. A later log that is shorter, or differs anywhere before that
+  // point, is refused (see [verifyLog]).
+  //
+  // `hv: 2` marks a journal kept by Stage 4a code or later, where `heads`
+  // only ever holds confirmed positions. Before, a record merely put in the
+  // locked queue was noted too, so this phone's own position could be
+  // ahead of the server for good reason; such a journal is treated as
+  // before, once, the next time the queue is settled ([syncOwnChain]).
+
+  static const int _headsVersion = 2;
 
   static Map<String, ChainState> _knownHeads(Map<String, dynamic> j) => {
         for (final e in ((j['heads'] as Map?) ?? const {}).entries)
           e.key as String: ChainState.fromJson(Map<String, dynamic>.from(e.value as Map)),
       };
+
+  /// Whether this journal may hold a position of this phone's own chain
+  /// that was only queued, not confirmed (see above).
+  static bool _ownHeadMayBeQueued(Map<String, dynamic> j) {
+    if (j['hv'] == _headsVersion) return false;
+    final queued = ((j['jobs'] as Map?) ?? const {}).values.any((v) => v is Map && v['queued'] == true);
+    final qdel = ((j['qdel'] as Map?) ?? const {}).isNotEmpty;
+    if (!queued && !qdel) {
+      j['hv'] = _headsVersion; // nothing was queued: every position is confirmed
+      return false;
+    }
+    return true;
+  }
+
+  /// After the server accepted record [counter] of this phone's chain
+  /// ([sealed]): that is a confirmed position. Its digest can be worked out
+  /// only if the position before it is known; otherwise the next read of
+  /// the log notes it.
+  Future<void> _confirmAppend(Map<String, dynamic> j, int counter, Uint8List sealed) async {
+    if (!api.confirmsAppends) return;
+    final heads = ((j['heads'] as Map?) ?? {}).cast<String, dynamic>();
+    final prev = heads[_device] == null ? ChainState() : ChainState.fromJson(Map<String, dynamic>.from(heads[_device] as Map));
+    if (prev.counter != counter - 1 || (prev.counter > 0 && prev.digest.isEmpty)) return;
+    final h = hex(await sha256(sealed));
+    heads[_device] = ChainState(counter: counter, lastHash: h, digest: await chainDigest(prev.digest, h)).toJson();
+    j['heads'] = heads;
+  }
 
   Future<void> _commit(String fileId, Map<String, dynamic> job, String manifestId) async {
     final j = await journal.load();
@@ -516,19 +707,21 @@ class SyncEngine {
       if (e.status != 409) rethrow;
       // Our journal is behind the server: an earlier append went through but
       // its reply was lost. Re-sync the chain from the server and check
-      // whether this exact version is already committed.
+      // whether this exact version is already committed. (A server that
+      // is *behind* what it confirmed before is refused there.)
       final version = job['version'] as String;
-      final already = await _resyncChain(j, (o) => o.type == 'put' && o.file == fileId && o.version == version);
+      final already = await _resyncChain((o) => o.type == 'put' && o.file == fileId && o.version == version);
       if (!already) {
         await _commit(fileId, job, manifestId);
         return;
       }
-      _markCommitted(j, fileId);
-      await journal.save(j);
+      final k = await journal.load();
+      _markCommitted(k, fileId);
+      await journal.save(k);
       return;
     }
     j['chain'] = chain.toJson();
-    _noteHead(j, _device, chain);
+    await _confirmAppend(j, counter, sealed);
     _markCommitted(j, fileId);
     await journal.save(j);
   }
@@ -543,31 +736,26 @@ class SyncEngine {
       ..remove('abandoned');
   }
 
-  /// Rebuilds this device's chain position from the server's log. Returns
-  /// whether an op matching [wanted] is already in it.
-  Future<bool> _resyncChain(Map<String, dynamic> j, bool Function(LogOp) wanted) async {
-    final mine = (await api.readLog()).where((r) => r.device == _device).toList();
-    var found = false;
-    var state = ChainState();
-    for (final r in mine) {
-      // A record of ours that can't be read (see [verifyLog]) still holds
-      // its place: the next one is chained onto it.
-      final body = await sealer.tryOpen(r.device, r.counter, r.record);
-      found = found || (body?.ops.any(wanted) ?? false);
-      state = ChainState(counter: r.counter, lastHash: hex(await sha256(r.record)));
-    }
-    j['chain'] = state.toJson();
-    _noteHead(j, _device, state);
+  /// Takes this device's chain position from the server's log, which is
+  /// verified in full first: a log that rolled back what this phone
+  /// confirmed throws [RollbackException] and changes nothing. Returns
+  /// whether an op matching [wanted] is already in this device's chain.
+  Future<bool> _resyncChain(bool Function(LogOp) wanted) async {
+    final bodies = await _verifiedLog();
+    final j = await journal.load();
+    final head = ((j['heads'] as Map?) ?? const {})[_device];
+    j['chain'] = head == null ? {'c': 0, 'h': ''} : {'c': (head as Map)['c'], 'h': head['h']};
     await journal.save(j);
-    return found;
+    return bodies.any((b) => b.device == _device && b.ops.any(wanted));
   }
 
   /// Marks a file deleted in the log (pieces stay until pruning).
   Future<void> deleteFile(String fileId, String version) => deleteVersions(fileId, [version]);
 
-  /// Marks [versions] of a file deleted, in one log record. A delete for a
-  /// version that isn't the live one changes nothing, so when it isn't known
-  /// which of several is live on the server, delete them all.
+  /// Marks [versions] of a file deleted, in one log record. A deletion
+  /// names the versions it ends, so it ends them whatever order the server
+  /// lists records in (see [liveFiles]); when it isn't known which of
+  /// several is live on the server, delete them all.
   Future<void> deleteVersions(String fileId, List<String> versions) async {
     if (versions.isEmpty) return;
     final version = versions.first;
@@ -582,40 +770,130 @@ class SyncEngine {
         } on ApiException catch (e) {
           // 409: an earlier append went through but its reply was lost.
           if (e.status != 409 || tries >= 3) rethrow;
-          final done = await _resyncChain(j, (o) => o.type == 'del' && o.file == fileId && o.version == version);
+          final done = await _resyncChain((o) => o.type == 'del' && o.file == fileId && o.version == version);
           if (done) return;
           continue;
         }
         j['chain'] = chain.toJson();
-        _noteHead(j, _device, chain);
+        await _confirmAppend(j, counter, sealed);
         await journal.save(j);
         return;
       }
     }, () {});
   }
 
-  /// The files that are live in the backup: the log replayed in the
-  /// server's order, every chain verified (and checked against the chain
-  /// positions this client saw before).
-  ///
-  /// [asOf] ignores everything written after that time (as the writing
-  /// device's clock says), to undo later changes. [excludeDevices] ignores
-  /// everything those devices wrote, e.g. a phone that was taken.
-  Future<List<RestoreEntry>> liveFiles({DateTime? asOf, Set<String> excludeDevices = const {}}) async {
-    final bodies = await _verifiedLog();
-    final live = <String, RestoreEntry>{};
+  // ── Reading the log ──
+  //
+  // Which version of a file is current comes from what the records say,
+  // never from the order the server lists them in (it could reorder them):
+  // a version is replaced by any version that names it as its parent, and
+  // ended by any deletion that names it. What is left are the file's heads.
+  // One head: that is the current version. Several (two phones edited the
+  // same file without seeing each other's edit, a true conflict): the one
+  // with the latest time, as the writing phones' clocks said when sealing
+  // it, is current, then by device and version id so every phone picks the
+  // same; the others stay in the history as conflict copies and are never
+  // pruned. A phone's own later version always replaces its earlier one
+  // (its chain orders them). An edit made while another phone deleted the
+  // same version survives the deletion (an edit is never lost silently).
+
+  Map<String, List<BackupVersion>> _replay(
+    List<LogBody> bodies, {
+    DateTime? asOf,
+    Set<String> excludeDevices = const {},
+  }) {
+    final versions = <String, Map<String, BackupVersion>>{};
+    final endedBy = <String, List<LogBody>>{}; // file/version -> records that replaced or deleted it
+    final deletedBy = <String, List<LogBody>>{};
     for (final b in bodies) {
       if (excludeDevices.contains(b.device)) continue;
       if (asOf != null && b.time.isAfter(asOf)) continue;
       for (final op in b.ops) {
         if (op.type == 'put') {
-          live[op.file] = RestoreEntry(op.file, op.version, op.manifestId!, b.device, b.time);
-        } else if (op.type == 'del' && live[op.file]?.version == op.version) {
-          live.remove(op.file);
+          final byVersion = versions.putIfAbsent(op.file, () => {});
+          if (byVersion.containsKey(op.version)) continue; // a replayed op changes nothing
+          byVersion[op.version] = BackupVersion(op.file, op.version, op.manifestId!, b.device, b.time)
+            ..parent = op.parent
+            ..counter = b.counter
+            ..serverTime = b.serverTime;
+          if (op.parent != null) (endedBy['${op.file}/${op.parent}'] ??= []).add(b);
+        } else if (op.type == 'del') {
+          (deletedBy['${op.file}/${op.version}'] ??= []).add(b);
         }
       }
     }
-    return live.values.toList();
+    final out = <String, List<BackupVersion>>{};
+    for (final MapEntry(key: file, value: byVersion) in versions.entries) {
+      final all = byVersion.values.toList();
+      // A phone's own versions of a file: each later one replaces the
+      // earlier, whatever it named as parent.
+      final latestOwn = <String, BackupVersion>{};
+      for (final v in all) {
+        final l = latestOwn[v.device];
+        if (l == null || v.counter > l.counter) latestOwn[v.device] = v;
+      }
+      for (final v in all) {
+        final key = '$file/${v.version}';
+        final replacedBy = [...?endedBy[key]];
+        final own = latestOwn[v.device]!;
+        if (!identical(own, v)) {
+          for (final w in all) {
+            if (w.device == v.device && w.counter > v.counter) {
+              replacedBy.add(LogBody(device: w.device, counter: w.counter, prevHash: '', time: w.time, ops: const [])
+                ..serverTime = w.serverTime);
+            }
+          }
+        }
+        final deletions = deletedBy[key] ?? const <LogBody>[];
+        final ends = [...replacedBy, ...deletions];
+        if (ends.isEmpty) continue;
+        ends.sort((a, b) => a.time.compareTo(b.time));
+        v.retired = ends.first.time;
+        final times = [for (final e in ends) e.serverTime].whereType<DateTime>().toList()..sort();
+        v.retiredOnServer = times.isEmpty ? null : times.first;
+        v.deleted = replacedBy.isEmpty;
+      }
+      final heads = [for (final v in all) if (v.retired == null) v];
+      heads.sort(_newer);
+      for (final loser in heads.skip(1)) {
+        loser.conflict = true;
+      }
+      all.sort((a, b) => _newer(b, a));
+      out[file] = all;
+    }
+    return out;
+  }
+
+  /// Newest first: by the sealed time, then device, then counter, then
+  /// version id. The same answer on every phone, whatever the server did.
+  static int _newer(BackupVersion a, BackupVersion b) {
+    var c = b.time.compareTo(a.time);
+    if (c == 0) c = b.device.compareTo(a.device);
+    if (c == 0) c = b.counter.compareTo(a.counter);
+    if (c == 0) c = b.version.compareTo(a.version);
+    return c;
+  }
+
+  /// The files that are live in the backup (see [_replay] for how the
+  /// current version is chosen), every chain verified and checked against
+  /// the chain positions this client confirmed before.
+  ///
+  /// [asOf] ignores everything written after that time (as the writing
+  /// device's clock says), to undo later changes. [excludeDevices] ignores
+  /// everything those devices wrote, e.g. a phone that was taken.
+  Future<List<RestoreEntry>> liveFiles({DateTime? asOf, Set<String> excludeDevices = const {}}) async {
+    final files = _replay(await _verifiedLog(), asOf: asOf, excludeDevices: excludeDevices);
+    final out = <RestoreEntry>[];
+    var conflicts = 0;
+    for (final versions in files.values) {
+      final current = versions.where((v) => v.retired == null).toList()..sort(_newer);
+      if (current.isEmpty) continue;
+      if (current.length > 1) conflicts++;
+      final v = current.first;
+      out.add(RestoreEntry(v.fileId, v.version, v.manifestId, v.device, v.time));
+    }
+    conflictedFiles = conflicts;
+    return out;
   }
 
   /// How many records the log held, the last time it was read, that could
@@ -623,17 +901,24 @@ class SyncEngine {
   /// around then may be missing from what was restored or listed.
   int unreadableRecords = 0;
 
+  /// How many files, at the last [liveFiles], had been edited on two phones
+  /// at once (see [_replay]): the newer edit is current, the other is kept
+  /// in the history.
+  int conflictedFiles = 0;
+
   /// The whole log, every chain verified and checked against the chain
-  /// positions this client saw before (which it then remembers).
+  /// positions this client confirmed before, which are then moved forward.
+  /// Nothing is remembered from a log that fails.
   Future<List<LogBody>> _verifiedLog() async {
     final records = await _withRetry(() => api.readLog(), () {});
     final j = await journal.load();
     final heads = <String, ChainState>{};
     final unreadable = <({String device, int counter})>[];
-    final bodies =
-        await verifyLog(sealer, records, knownHeads: _knownHeads(j), headsOut: heads, unreadableOut: unreadable);
+    final bodies = await verifyLog(sealer, records,
+        knownHeads: _knownHeads(j), headsOut: heads, unreadableOut: unreadable, serverTimes: api.logTimes);
     unreadableRecords = unreadable.length;
     j['heads'] = {for (final e in heads.entries) e.key: e.value.toJson()};
+    _ownHeadMayBeQueued(j);
     await journal.save(j);
     return bodies;
   }
@@ -643,17 +928,22 @@ class SyncEngine {
   /// this device's chain as the server has it, and says which of this
   /// device's versions (`file/version`) and deletions arrived.
   ///
-  /// The chain position this device noted for itself is dropped first: it
-  /// counted records that were only queued, so the server being behind it
-  /// is expected here, not a rollback.
+  /// Records that were only queued were never confirmed, so the server may
+  /// be behind this phone's chain here. It must not be behind what the
+  /// server itself confirmed before: that is refused like any rollback.
   Future<({Set<String> puts, Set<String> dels})> syncOwnChain() async {
     final j0 = await journal.load();
-    ((j0['heads'] as Map?) ?? {}).remove(_device);
+    if (_ownHeadMayBeQueued(j0)) {
+      // Kept by code before Stage 4a, which also noted queued records:
+      // this once, as then, this phone's own position is taken afresh.
+      ((j0['heads'] as Map?) ?? {}).remove(_device);
+    }
+    j0['hv'] = _headsVersion;
     await journal.save(j0);
     final bodies = await _verifiedLog();
     final j = await journal.load();
     final head = ((j['heads'] as Map?) ?? const {})[_device];
-    j['chain'] = head ?? {'c': 0, 'h': ''};
+    j['chain'] = head == null ? {'c': 0, 'h': ''} : {'c': (head as Map)['c'], 'h': head['h']};
     await journal.save(j);
     final puts = <String>{}, dels = <String>{};
     for (final b in bodies) {
@@ -666,39 +956,27 @@ class SyncEngine {
   }
 
   /// Every file the log has seen, each with its versions oldest first:
-  /// current, replaced by a newer one, or deleted (see [BackupVersion]).
-  /// Versions that [prune] removed are still listed (the log keeps them);
-  /// their manifests are gone from the server.
-  Future<Map<String, List<BackupVersion>>> history() async {
-    final out = <String, List<BackupVersion>>{};
-    final current = <String, BackupVersion>{};
-    for (final b in await _verifiedLog()) {
-      for (final op in b.ops) {
-        if (op.type == 'put') {
-          final v = BackupVersion(op.file, op.version, op.manifestId!, b.device, b.time);
-          current[op.file]?.retired ??= b.time;
-          current[op.file] = v;
-          (out[op.file] ??= []).add(v);
-        } else if (op.type == 'del' && current[op.file]?.version == op.version) {
-          final v = current.remove(op.file)!;
-          v.retired = b.time;
-          v.deleted = true;
-        }
-      }
-    }
-    return out;
-  }
+  /// current, replaced by a newer one, deleted, or a conflict copy (see
+  /// [BackupVersion] and [_replay]). Versions that [prune] removed are still
+  /// listed (the log keeps them); their manifests are gone from the server.
+  Future<Map<String, List<BackupVersion>>> history() async => _replay(await _verifiedLog());
 
   /// Frees server space: deletes every piece no kept version needs. A
-  /// version is kept while it's current, and for [retention] after it was
-  /// replaced or deleted; older ones go, except for pieces they share with
-  /// a kept version. Pieces the log doesn't mention at all (an upload that
-  /// never finished) go too, once they're older than [retention].
+  /// version is kept while it's current (a conflict copy counts as
+  /// current), and for [retention] after it was replaced or deleted; older
+  /// ones go, except for pieces they share with a kept version. Pieces the
+  /// log doesn't mention at all (an upload that never finished) go too,
+  /// once they're older than [retention].
   ///
-  /// Nothing younger than [retention] (by the server's clock) is ever
-  /// deleted, so another phone's upload in progress keeps its pieces. The
-  /// log is verified first and every kept manifest read: if anything can't
-  /// be, nothing is deleted.
+  /// Every date here is the server's: when it took the record that
+  /// replaced or deleted a version, and when it stored a piece. A phone's
+  /// clock (which a phone in the wrong hands, or a wrong setting, could
+  /// put years back) never makes anything old enough to delete. A version
+  /// whose end the server didn't date is kept.
+  ///
+  /// Nothing younger than [retention] is ever deleted, so another phone's
+  /// upload in progress keeps its pieces. The log is verified first and
+  /// every kept manifest read: if anything can't be, nothing is deleted.
   ///
   /// Append-only accounts need [recovery] (the recovery key) to delete.
   Future<PruneReport> prune({
@@ -712,18 +990,12 @@ class SyncEngine {
     var dropped = 0;
     for (final versions in (await history()).values) {
       for (final v in versions) {
-        final retired = v.retired;
-        if (retired != null && retired.isBefore(cutoff)) {
+        final ended = v.retiredOnServer;
+        if (v.retired != null && ended != null && ended.isBefore(cutoff)) {
           dropped++;
           continue;
         }
-        keep.add(v.manifestId);
-        final top = Manifest.decode(
-          await codec.open(v.manifestId, await _withRetry(() => api.getPiece(v.manifestId), () {}), manifest: true),
-        );
-        keep.addAll(top.parts.map((p) => p.$1));
-        final m = top.parts.isEmpty ? top : await manifestOf(v.manifestId);
-        keep.addAll(m.pieces.map((p) => p.$1));
+        await _keepVersion(v.manifestId, keep);
       }
     }
     final doomed = <String>[];
@@ -743,12 +1015,69 @@ class SyncEngine {
       if (next == null) break;
       after = next;
     }
+    final deleted = await _deleteIds(doomed, recovery, keyIndex);
+    return PruneReport(dropped, deleted, bytes, kept);
+  }
+
+  /// Adds the manifest [manifestId], its parts and its pieces to [keep].
+  Future<void> _keepVersion(String manifestId, Set<String> keep) async {
+    keep.add(manifestId);
+    final top = Manifest.decode(await _fetchOpen(manifestId, manifest: true));
+    keep.addAll(top.parts.map((p) => p.$1));
+    final m = top.parts.isEmpty ? top : await manifestOf(manifestId);
+    keep.addAll(m.pieces.map((p) => p.$1));
+  }
+
+  Future<int> _deleteIds(List<String> ids, SimpleKeyPair? recovery, int keyIndex) async {
     var deleted = 0;
-    for (var i = 0; i < doomed.length; i += 500) {
-      final batch = doomed.sublist(i, min(doomed.length, i + 500));
+    for (var i = 0; i < ids.length; i += 500) {
+      final batch = ids.sublist(i, min(ids.length, i + 500));
       deleted += await _withRetry(() => api.deletePieces(batch, recovery: recovery, keyIndex: keyIndex), () {});
     }
-    return PruneReport(dropped, deleted, bytes, kept);
+    return deleted;
+  }
+
+  /// "Remove from the backup now", for a file that is deleted in the
+  /// backup: deletes its manifests and every piece of it that no version of
+  /// any other file uses, at once rather than at the next [prune]. The log
+  /// keeps its records (encrypted: that a file existed, its versions and
+  /// their dates, not its name or content).
+  ///
+  /// Refused ([StateError]) while any version of the file is current,
+  /// including a conflict copy. Like [prune], the log is verified and every
+  /// other version's manifest still on the server is read first; if any
+  /// can't be, nothing is deleted. Append-only accounts need [recovery].
+  Future<({int versions, int piecesDeleted})> removeFile(
+    String fileId, {
+    SimpleKeyPair? recovery,
+    int keyIndex = 0,
+  }) async {
+    final all = await history();
+    final mine = all[fileId];
+    if (mine == null) throw StateError('the backup has never held $fileId');
+    if (mine.any((v) => v.retired == null)) throw StateError('$fileId is still current in the backup');
+    final manifests = [
+      for (final vs in all.values)
+        for (final v in vs) v.manifestId,
+    ];
+    final gone = (await _withRetry(() => api.missing(manifests), () {})).toSet();
+    final keep = <String>{};
+    for (final MapEntry(key: file, value: vs) in all.entries) {
+      if (file == fileId) continue;
+      for (final v in vs) {
+        if (!gone.contains(v.manifestId)) await _keepVersion(v.manifestId, keep);
+      }
+    }
+    final doomed = <String>{};
+    var versions = 0;
+    for (final v in mine) {
+      if (gone.contains(v.manifestId)) continue;
+      versions++;
+      await _keepVersion(v.manifestId, doomed);
+    }
+    doomed.removeAll(keep);
+    final deleted = await _deleteIds(doomed.toList(), recovery, keyIndex);
+    return (versions: versions, piecesDeleted: deleted);
   }
 
   /// A file's content, piece by piece, each verified (AEAD and name), and
@@ -759,7 +1088,7 @@ class SyncEngine {
     var total = 0;
     for (var i = 0; i < m.pieces.length; i++) {
       final (id, len) = m.pieces[i];
-      final plain = await codec.open(id, await _withRetry(() => api.getPiece(id), () {}));
+      final plain = await _fetchOpen(id);
       if (plain.length != len) throw IntegrityException('piece $id has wrong length');
       macSink.add(plain);
       total += plain.length;
