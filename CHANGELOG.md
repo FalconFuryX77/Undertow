@@ -38,6 +38,15 @@ Every item marked **security** was a flaw in all earlier versions.
   are named "(while locked)". The place they wait in accepts anything
   sealed to the vault's public key, so someone with root could plant a
   file there; the name says the vault did not see it being made.
+- New: **capture keys** for the hidden recorder. With the switch on and
+  the screen off, volume-up starts a video with sound at once and
+  volume-up again stops it; volume-down takes a photo, every press
+  another, also while a video is recording. A button held down counts as
+  one press. Nothing depends on how quickly presses follow each other, and
+  there is no audio-only mode on these keys. The back camera is used with
+  no preview on the screen and no place recorded. Photos and videos are
+  sealed to the vault's public key as they are taken, wait until the vault
+  is next opened, and move in named "(while locked)".
 - Uploading while locked no longer stays off after the stop code or "Clear
   cache": it is set up again at the vault's next backup with a connection.
 - Honest messages: a stop code saved before the queue exists says it isn't

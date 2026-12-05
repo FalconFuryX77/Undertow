@@ -44,9 +44,9 @@ import java.security.SecureRandom
  * behave normally while you use the phone.
  *
  * In *capture keys* mode the two volume buttons do different things instead
- * of being counted ([CaptureKeys]): down takes a photo, up starts audio, up
- * twice quickly makes it a video, up again stops. Photos and video come
- * from [HiddenCamera], which shows nothing on the screen.
+ * of being counted ([CaptureKeys]): up starts a video with sound and stops
+ * it, down takes a photo. Both come from [HiddenCamera], which shows
+ * nothing on the screen.
  *
  * It runs as a foreground service of type microphone (and camera, in capture
  * keys mode): Android only lets an app use either from the background if
@@ -141,12 +141,11 @@ class RecorderService : Service() {
     private var keys: CaptureKeys? = null
     private var camera: HiddenCamera? = null
 
-    /** The audio just started is being replaced by a video. */
-    private var upgrading = false
+    /** A video has been asked for and the camera is still starting. */
+    private var starting = false
 
     /** Up was pressed again before the video had started: stop it as soon as it has. */
     private var stopWhenStarted = false
-    private var audioFiles = ArrayList<File>()
 
     override fun onCreate() {
         super.onCreate()
@@ -207,7 +206,7 @@ class RecorderService : Service() {
                 if (key == null || !startRecording(key)) stopIfIdle()
             }
             ACTION_STOP -> {
-                if (video || upgrading) stopCapture() else stopRecording()
+                if (video || starting) stopCapture() else stopRecording()
                 stopIfIdle()
             }
             ACTION_TOGGLE -> {
@@ -425,23 +424,42 @@ class RecorderService : Service() {
             c.photo(key) { ok -> if (ok) photos++ else lastError = c.lastError }
         }
 
-        override fun startAudio(): Boolean {
+        override fun startVideo(): Boolean {
             triggers++
             val key = armedKey ?: return false
-            return !stopping && !recording && startRecording(key)
-        }
-
-        override fun upgradeToVideo(): Boolean {
-            if (armedKey == null || camera == null || worker == null) return false
+            val c = camera ?: return false
+            // An audio recording (started inside the vault) has the
+            // microphone and the "recording" state: leave it alone.
+            if (recording || stopping) {
+                lastError = "microphone busy"
+                return false
+            }
             if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                 lastError = "camera permission missing"
                 return false
             }
-            // The audio recording gives up the microphone first; the video
-            // starts (with sound) as soon as it has: see [recorderEnded].
-            upgrading = true
+            lastError = null
+            recording = true
+            recordingKeyId = keyId(key)
+            startedAtMs = System.currentTimeMillis()
+            starting = true
             stopWhenStarted = false
-            stopRecording()
+            acquireWakeLock()
+            c.startVideo(key, withMic = true) { ok ->
+                main.post {
+                    starting = false
+                    if (ok) {
+                        video = true
+                        if (stopWhenStarted) {
+                            stopWhenStarted = false
+                            c.stopVideo { main.post { videoEnded() } }
+                        }
+                    } else {
+                        lastError = c.lastError
+                        captureEnded()
+                    }
+                }
+            }
             return true
         }
 
@@ -453,58 +471,17 @@ class RecorderService : Service() {
         override fun buzz(kind: CaptureKeys.Buzz) = buzz(
             when (kind) {
                 CaptureKeys.Buzz.PHOTO -> longArrayOf(0, 25)
-                CaptureKeys.Buzz.AUDIO -> longArrayOf(0, 90)
-                CaptureKeys.Buzz.VIDEO -> longArrayOf(0, 280)
+                CaptureKeys.Buzz.VIDEO -> longArrayOf(0, 90)
                 CaptureKeys.Buzz.STOP -> longArrayOf(0, 60, 120, 60)
             },
         )
     }
 
-    /** Stops whatever the capture keys have recording: the video, or the audio. */
+    /** Stops the capture keys' video, also one that is still starting. */
     private fun stopCapture() {
         when {
-            upgrading -> stopWhenStarted = true
+            starting -> stopWhenStarted = true
             video -> camera?.stopVideo { main.post { videoEnded() } }
-            else -> stopRecording()
-        }
-    }
-
-    /** On the main thread, once the audio that a video replaces has let go of the microphone. */
-    private fun startVideoAfterAudio() {
-        val key = armedKey
-        val c = camera
-        // What was recorded before the second press is a fraction of a
-        // second of sound that the video now covers.
-        audioFiles.forEach { RecordingFormat.shred(it) }
-        audioFiles.clear()
-        if (key == null || c == null || destroyed) {
-            upgrading = false
-            captureEnded()
-            return
-        }
-        c.startVideo(key, withMic = true) { ok ->
-            main.post {
-                upgrading = false
-                if (ok) {
-                    video = true
-                    if (stopWhenStarted) {
-                        stopWhenStarted = false
-                        c.stopVideo { main.post { videoEnded() } }
-                    }
-                } else {
-                    // No video: better the sound alone than nothing.
-                    val why = c.lastError
-                    recording = false
-                    recordingKeyId = null
-                    if (!stopWhenStarted && startRecording(key)) {
-                        lastError = why
-                        keys?.onVideoFailed(audioGoesOn = true)
-                    } else {
-                        lastError = why
-                        captureEnded()
-                    }
-                }
-            }
         }
     }
 
@@ -516,6 +493,7 @@ class RecorderService : Service() {
 
     /** Nothing is recording any more: the keys are ready for the next press. */
     private fun captureEnded() {
+        video = false
         recording = false
         recordingKeyId = null
         stopWhenStarted = false
@@ -550,14 +528,10 @@ class RecorderService : Service() {
             vaultKey,
             framesPerFile = rotateFrames,
             legacyV1 = legacyV1,
-            onFile = { file ->
-                activeFile = file
-                synchronized(audioFiles) { audioFiles.add(file) }
-            },
+            onFile = { file -> activeFile = file },
             onEnded = { thread, error -> main.post { recorderEnded(thread, error) } },
         )
         lastError = null
-        synchronized(audioFiles) { audioFiles.clear() }
         worker = t
         recordingKeyId = keyId(vaultKey)
         startedAtMs = System.currentTimeMillis()
@@ -584,11 +558,6 @@ class RecorderService : Service() {
         stopping = false
         if (error != null) lastError = error
         activeFile = null
-        if (upgrading) {
-            // Still "recording": the video takes over from here.
-            startVideoAfterAudio()
-            return
-        }
         recording = false
         recordingKeyId = null
         releaseWakeLock()

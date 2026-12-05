@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs integration_test/capture_keys_device_test.dart and plays the user's
 # part: when the test prints "[cap] <keys>", the volume keys are pressed
-# ("down", "up", "up up", "down down"); "hold-down" holds volume-down for
-# 1.5 s; "screen-off ..." turns the screen off first; "wake" wakes it.
+# ("down", "up", "down down"); "hold-down" holds volume-down for 1.5 s;
+# "screen-off ..." turns the screen off first; "wake" wakes it.
 #
 # Holding a button and pressing with the screen off need *hardware* key
 # events. `input keyevent` injects keys, which Android does not deliver to
@@ -42,15 +42,14 @@ ADB="$ADB" bash "$(dirname "$0")/device_test.sh" integration_test/capture_keys_d
   --dart-define=HARDWARE_KEYS=$HARDWARE > "$LOG" 2>&1 &
 TEST=$!
 
-# press 114 115 ...: Linux key codes, 114 volume-down, 115 volume-up, a
-# quarter of a second apart (two ups land inside the half second that
-# makes a video).
+# press 114 115 ...: Linux key codes, 114 volume-down, 115 volume-up, one
+# second apart (nothing depends on the time between presses any more).
 press() {
   local c
   if [ -n "$KEYDEV" ]; then
     local cmd=""
     for c in "$@"; do
-      cmd="$cmd sendevent $KEYDEV 1 $c 1; sendevent $KEYDEV 0 0 0; sendevent $KEYDEV 1 $c 0; sendevent $KEYDEV 0 0 0; sleep 0.25;"
+      cmd="$cmd sendevent $KEYDEV 1 $c 1; sendevent $KEYDEV 0 0 0; sendevent $KEYDEV 1 $c 0; sendevent $KEYDEV 0 0 0; sleep 1;"
     done
     "$ADB" -s "$DEVICE" shell "$cmd"
   else

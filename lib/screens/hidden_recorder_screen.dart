@@ -274,7 +274,7 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 icon: Icons.vibration_rounded,
                 title: 'Buzz to confirm',
                 detail: _trigger.capture
-                    ? 'A tick for a photo, a short buzz for audio, a long one for video, two when it stops.'
+                    ? 'A tick for a photo, one buzz when a video starts, two when it stops.'
                     : 'One buzz when it starts, two when it stops.',
                 value: _vibrate,
                 onChanged: _busy ? null : _setVibrate,
@@ -284,7 +284,7 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
               UiSwitchRow(
                 switchKey: const Key('trigger-capture'),
                 title: 'Capture keys',
-                detail: 'Down takes a photo. Up records audio; up twice, video. Up again stops.',
+                detail: 'Up starts a video, and stops it. Down takes a photo.',
                 value: _trigger.capture,
                 onChanged: _busy ? null : _setCapture,
               ),
@@ -314,9 +314,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
             UiGroup(label: 'How it works', dividerIndent: 16, children: [
               if (_trigger.capture) ...[
                 _point('Photo', 'With the screen off, press volume-down. Every press takes another photo, '
-                    'also while audio or video is recording. Nothing appears on the screen.'),
-                _point('Audio and video', 'Press volume-up once and audio starts at once. Press it again within '
-                    'half a second and it becomes a video with sound. Press volume-up again to stop either.'),
+                    'also while a video is recording. Nothing appears on the screen.'),
+                _point('Video', 'Press volume-up once and a video with sound starts at once. Press volume-up '
+                    'again to stop it.'),
                 _point('No second chances', 'A press always does something: there is no check for accidental '
                     'presses, so a pocket can take photos. An unwanted photo costs less than a missed one.'),
                 _point('What you get', 'The back camera, pointed wherever the phone points, with no preview. '

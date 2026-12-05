@@ -6,46 +6,38 @@ package com.example.gesture_unlock
  * service feeds it key events and carries out what it asks for, so the
  * rules can be tested on their own.
  *
- *  - **Down** takes a photo, at once. Every press takes another, also while
- *    something is recording.
- *  - **Up** starts an audio recording, at once. A second up within
- *    [upgradeWindowMs] turns it into a video.
- *  - **Up** again stops whatever is recording.
+ *  - **Up** starts a video, with sound, at once. Up again stops it.
+ *  - **Down** takes a photo, at once. Every press takes another, also
+ *    while a video is recording.
  *
- * There is no guard against accidental presses: an unwanted capture is
- * cheaper than a missed one.
+ * One press, one action: nothing depends on how quickly two presses follow
+ * each other, because phones don't report that reliably. There is no guard
+ * against accidental presses either: an unwanted capture is cheaper than a
+ * missed one.
  */
-class CaptureKeys(
-    private val actions: Actions,
-    private val upgradeWindowMs: Long = 500,
-) {
+class CaptureKeys(private val actions: Actions) {
     interface Actions {
         fun photo()
 
-        /** False if nothing started (no permission, microphone busy). */
-        fun startAudio(): Boolean
-
         /**
-         * Replaces the audio recording just started by a video. False if
-         * that can't even be tried (no camera permission): the audio goes
-         * on. If the camera then fails to start, [onVideoFailed] follows.
+         * Starts a video. False if that can't even be tried (no camera
+         * permission, something else is recording). If the camera then
+         * fails to start, [onStopped] follows.
          */
-        fun upgradeToVideo(): Boolean
+        fun startVideo(): Boolean
 
-        /** Asks the recording to finish; [onStopped] follows when it has. */
+        /** Asks the video to finish; [onStopped] follows when its file is complete. */
         fun stop()
 
         fun buzz(kind: Buzz)
     }
 
-    enum class Buzz { PHOTO, AUDIO, VIDEO, STOP }
+    enum class Buzz { PHOTO, VIDEO, STOP }
 
-    enum class State { IDLE, AUDIO, VIDEO, STOPPING }
+    enum class State { IDLE, VIDEO, STOPPING }
 
     var state = State.IDLE
         private set
-
-    private var audioStartedAt = 0L
 
     /** The button being held down, so its key repeats aren't taken for presses. */
     private var held = 0
@@ -67,7 +59,7 @@ class CaptureKeys(
         held = direction
         lastEventAt = nowMs
         if (repeat) return
-        if (direction < 0) down() else up(nowMs)
+        if (direction < 0) down() else up()
     }
 
     private fun down() {
@@ -75,45 +67,22 @@ class CaptureKeys(
         actions.buzz(Buzz.PHOTO)
     }
 
-    private fun up(nowMs: Long) {
+    private fun up() {
         when (state) {
-            State.IDLE -> if (actions.startAudio()) {
-                state = State.AUDIO
-                audioStartedAt = nowMs
-                actions.buzz(Buzz.AUDIO)
+            State.IDLE -> if (actions.startVideo()) {
+                state = State.VIDEO
+                actions.buzz(Buzz.VIDEO)
             }
-            State.AUDIO -> if (nowMs - audioStartedAt <= upgradeWindowMs) {
-                if (actions.upgradeToVideo()) {
-                    state = State.VIDEO
-                    actions.buzz(Buzz.VIDEO)
-                }
-                // Otherwise the audio goes on, and the next up stops it.
-                audioStartedAt = Long.MIN_VALUE / 2
-            } else {
-                stop()
+            State.VIDEO -> {
+                state = State.STOPPING
+                actions.stop()
+                actions.buzz(Buzz.STOP)
             }
-            State.VIDEO -> stop()
-            State.STOPPING -> Unit // the last recording is still being written
+            State.STOPPING -> Unit // the last video is still being written
         }
     }
 
-    private fun stop() {
-        state = State.STOPPING
-        actions.stop()
-        actions.buzz(Buzz.STOP)
-    }
-
-    /**
-     * The video that [Actions.upgradeToVideo] promised didn't start.
-     * [audioGoesOn]: an audio recording was started in its place, and the
-     * next up stops it; otherwise nothing is recording.
-     */
-    fun onVideoFailed(audioGoesOn: Boolean) {
-        state = if (audioGoesOn) State.AUDIO else State.IDLE
-        audioStartedAt = Long.MIN_VALUE / 2
-    }
-
-    /** The recording has ended, by [stop] or on its own (an error, storage full). */
+    /** The video has ended: by [Actions.stop], on its own (storage full), or it never started. */
     fun onStopped() {
         state = State.IDLE
     }

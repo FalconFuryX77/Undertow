@@ -1,8 +1,8 @@
 // The hidden recorder's capture keys, on a device: volume-down takes a
-// photo (every press another, also while recording), volume-up starts
-// audio, up twice quickly makes it a video, up again stops; a held button
-// counts once; all of it with the screen off; everything arrives sealed
-// and moves into the vault as real photos, audio and video.
+// photo (every press another, also while a video records), volume-up
+// starts a video with sound at once and up again stops it; a held button
+// counts once; all of it again with the screen off; everything arrives
+// sealed and moves into the vault as real photos and videos with sound.
 //
 // Run through tool/capture_keys_test.sh, which presses the keys when this
 // test prints "[cap] ...".
@@ -26,7 +26,7 @@ const hardwareKeys = bool.fromEnvironment('HARDWARE_KEYS', defaultValue: false);
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('capture keys: photos, audio, video, held button, screen off, import', (t) async {
+  testWidgets('capture keys: photos, video, held button, screen off, import', (t) async {
     expect(await Permission.microphone.isGranted, isTrue, reason: 'the script grants the microphone');
     expect(await Permission.camera.isGranted, isTrue, reason: 'the script grants the camera');
     final base = await getTemporaryDirectory();
@@ -72,6 +72,7 @@ void main() {
     final armed = await until((s) => s.armed && s.capture, 'arming with the capture keys');
     final photos0 = armed.photos;
     var photos = photos0;
+    var videos = 0;
 
     // ── Down: a photo, at once; every press another ──
     ask('down');
@@ -80,37 +81,33 @@ void main() {
     ask('down down');
     await until((s) => s.photos == photos + 2, 'two more photos');
     photos += 2;
-    expect((await VaultRecorder.status()).recording, isFalse);
+    var now = await VaultRecorder.status();
+    expect(now.recording, isFalse, reason: 'volume-down must not start a recording');
+    expect(now.video, isFalse);
 
-    // ── Up: audio, at once; down still takes photos; up stops ──
+    // ── Up: a video with sound, at once ──
     ask('up');
-    final audio = await until((s) => s.recording, 'audio to start');
-    expect(audio.video, isFalse);
-    await hold(2);
-    ask('down');
-    await until((s) => s.photos == photos + 1, 'a photo while audio records');
-    photos++;
-    expect((await VaultRecorder.status()).recording, isTrue, reason: 'the photo must not end the recording');
-    ask('up');
-    await until((s) => !s.recording, 'audio to stop');
-
-    // ── Up twice quickly: video; down takes a photo from it; up stops ──
-    ask('up up');
     await until((s) => s.recording && s.video, 'the video to start');
     await hold(3);
+    // ── Down during the video: a photo, and the video goes on ──
     ask('down');
-    await until((s) => s.photos == photos + 1, 'a photo while video records');
+    await until((s) => s.photos == photos + 1, 'a photo while the video records');
     photos++;
-    expect((await VaultRecorder.status()).video, isTrue, reason: 'the photo must not end the video');
+    now = await VaultRecorder.status();
+    expect(now.recording && now.video, isTrue, reason: 'the photo must not end the video');
     await hold(1);
+    // ── Up again: the video stops ──
     ask('up');
     await until((s) => !s.recording && !s.video, 'the video to stop');
+    videos++;
 
     if (hardwareKeys) {
       // ── A held button counts once ──
       ask('hold-down');
       await hold(4);
-      expect((await VaultRecorder.status()).photos, photos + 1, reason: 'holding the button took more than one photo');
+      now = await VaultRecorder.status();
+      expect(now.photos, photos + 1, reason: 'holding volume-down did not take exactly one photo');
+      expect(now.recording, isFalse);
       photos++;
 
       // ── With the screen really off ──
@@ -119,14 +116,20 @@ void main() {
       ask('screen-off down');
       await until((s) => s.photos == photos + 1, 'a photo with the screen off', seconds: 60, pump: false);
       photos++;
-      // Audio only here. The test's key presses arrive too slowly with the
-      // screen off for two of them to land within half a second, so a video
-      // started with the screen off is not covered by this test.
       ask('up');
-      await until((s) => s.recording && !s.video, 'audio with the screen off', seconds: 60, pump: false);
+      await until((s) => s.recording && s.video, 'a video with the screen off', seconds: 60, pump: false);
       await hold(3, pump: false);
+      ask('down');
+      await until((s) => s.photos == photos + 1, 'a photo during the video with the screen off',
+          seconds: 60, pump: false);
+      photos++;
+      now = await VaultRecorder.status();
+      expect(now.recording && now.video, isTrue, reason: 'the photo must not end the video (screen off)');
+      await hold(1, pump: false);
       ask('up');
-      await until((s) => !s.recording, 'audio to stop with the screen off', seconds: 60, pump: false);
+      await until((s) => !s.recording && !s.video, 'the video to stop with the screen off',
+          seconds: 60, pump: false);
+      videos++;
       ask('wake');
       await hold(2, pump: false);
     }
@@ -134,11 +137,9 @@ void main() {
     await VaultRecorder.disarm();
     await until((s) => !s.armed, 'disarming', pump: false);
 
-    // ── Everything moves in: real photos, one audio, the videos ──
-    const expectedVideos = 1;
-    final expectedAudio = hardwareKeys ? 2 : 1;
+    // ── Everything moves in: real photos and videos with sound, no audio ──
     final taken = photos - photos0;
-    expect(await vault.importRecordings(), taken + expectedAudio + expectedVideos);
+    expect(await vault.importRecordings(), taken + videos);
     final items = svc.session!.entries.map((e) => e.item).toList();
     final shots = items.where((i) => i.category == VaultCategory.image).toList();
     expect(shots, hasLength(taken));
@@ -152,22 +153,25 @@ void main() {
       expect(frame.image.height, greaterThan(300), reason: shot.title);
       frame.image.dispose();
     }
-    expect(items.where((i) => i.tags.contains('recording')), hasLength(expectedAudio));
-    final videos = items.where((i) => i.category == VaultCategory.video).toList();
-    expect(videos, hasLength(expectedVideos));
-    for (final v in videos) {
+    expect(items.where((i) => i.tags.contains('recording')), isEmpty, reason: 'an audio-only recording was made');
+    final clips = items.where((i) => i.category == VaultCategory.video).toList();
+    expect(clips, hasLength(videos));
+    expect(items, hasLength(taken + videos), reason: 'something other than photos and videos moved in');
+    for (final v in clips) {
+      expect(v.title, contains(VaultProvider.whileLocked), reason: v.title);
       final mp4 = await svc.session!.readAll(svc.session!.entryById(v.id)!);
       final probe = await VaultRecorder.probeMedia(mp4);
       final tracks = (probe['tracks'] as List).cast<Map<Object?, Object?>>();
-      expect(tracks.any((x) => (x['mime'] as String).startsWith('video/')), isTrue, reason: v.title);
+      expect(tracks.any((x) => (x['mime'] as String).startsWith('video/')), isTrue, reason: '${v.title} has no picture');
       expect(tracks.any((x) => (x['mime'] as String).startsWith('audio/')), isTrue, reason: '${v.title} has no sound');
-      expect((probe['durationMs'] as num).toInt(), greaterThan(1500), reason: v.title);
+      // MediaMetadataRetriever reports the duration as text.
+      expect(int.parse(probe['durationMs'] as String), greaterThan(1500), reason: v.title);
     }
     // ignore: avoid_print
-    print('[cap] moved in: ${shots.length} photos (${shots.first.fileSizeBytes} B the first), $expectedAudio audio, ${videos.length} video');
+    print('[cap] moved in: ${shots.length} photos (${shots.first.fileSizeBytes} B the first), '
+        '${clips.length} videos (screen-off phases: $hardwareKeys)');
 
-    // The half second of audio a video replaces is not kept, and nothing
-    // else is left behind.
+    // Nothing is left behind.
     expect(staging.listSync().map((e) => e.path).toSet().difference(stagedBefore), isEmpty);
     await svc.lock();
     await dir.delete(recursive: true);

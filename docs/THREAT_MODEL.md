@@ -112,7 +112,12 @@ after forcing an unlock of the phone itself, with time and tools.
   something was recorded (not what, or for which vault). After a duress
   PIN, those that no remaining vault can read are shredded.
 - While the hidden recorder is armed, Android lists the app as running, and
-  the system privacy log records microphone use.
+  the system privacy log records microphone use. With the capture keys,
+  each photo and video also uses the camera: Android shows its camera (and,
+  for video, microphone) indicator while it is in use and records each use
+  in the privacy log. No place is recorded for these hidden captures.
+  Their photos and videos wait sealed to the vault's public key, like
+  recordings, until the vault is next opened.
 - The keystore holds the device-binding key (`db0`), a key the settings
   storage creates at first start, and, once upload-while-locked has been
   used, its key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`,

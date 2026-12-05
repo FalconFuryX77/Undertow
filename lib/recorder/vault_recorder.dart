@@ -391,9 +391,9 @@ class TriggerSettings {
   final bool assist;
 
   /// Capture keys: instead of counting presses of one button, the two do
-  /// different things. Down takes a photo (every press another). Up starts
-  /// audio; up again within half a second makes it a video; up again stops.
-  /// [button] and [presses] are then unused.
+  /// different things. Up starts a video with sound, and stops it. Down
+  /// takes a photo, every press another. [button] and [presses] are then
+  /// unused.
   final bool capture;
 
   const TriggerSettings({this.button = -1, this.presses = 3, this.assist = false, this.capture = false});
