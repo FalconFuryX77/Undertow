@@ -215,6 +215,11 @@ sealed with aad = "log" ‖ device ‖ counter
   version it replaced (the edit was undone), or pick the winner of a
   conflict. The server's own dates (`created_at` on each record) are used
   for pruning only.
+- **Versions.** v3.4 changed nothing that is sealed: records, manifests and
+  pieces are as before, and a backup written before restores (a test keeps
+  one made by the previous code). A phone still on an earlier version
+  writes the same records, but it replays the log in the server's order
+  and has none of the checks above.
 - **Records that can't be read** (v3.3). Anyone holding an upload-only
   login (§9), or the server, can append a record that isn't sealed under
   `K_log`. Until v3.3 one such record made the whole log fail to verify, so

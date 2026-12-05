@@ -324,7 +324,9 @@ void main() {
       // ── Remove from the backup now: the note leaves the vault, then the server ──
       final noteId = vaultService.session!.entries.firstWhere((e) => e.item.title == noteTitle).item.id;
       await vaultService.session!.delete(noteId);
-      await Provider.of<VaultProvider>(ctx, listen: false).loadVault();
+      // Dismissing scrolled the list; the button is at the top.
+      await settle(t, 400);
+      await t.scrollUntilVisible(find.text('Back up now'), -300, scrollable: find.byType(Scrollable).first, maxScrolls: 40);
       await tapWhenReady(t, find.text('Back up now'));
       await waitFor(t, find.textContaining('1 removed'), timeout: const Duration(seconds: 60));
       await scrollToAndTap(t, find.byKey(const Key('history-open')));
@@ -335,10 +337,10 @@ void main() {
       await waitFor(t, find.byKey(const Key('recovery-input')));
       await t.enterText(find.byKey(const Key('recovery-input')), code);
       await tapWhenReady(t, find.byKey(const Key('recovery-ok')));
-      await waitFor(t, find.textContaining('from the server.'), timeout: const Duration(seconds: 60));
+      await waitFor(t, find.textContaining('from the server.'), timeout: const Duration(seconds: 25));
       await waitFor(t, find.byKey(Key('remove-now-$noteId')), gone: true, timeout: const Duration(seconds: 60));
       await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
-      await waitFor(t, find.text('Back up now'));
+      await waitFor(t, find.byKey(const Key('history-open')));
 
       // ── Start over: a new account, with a NEW recovery code ──
       final oldAccount = VaultSync().status(vaultService.session!).account;
@@ -360,7 +362,16 @@ void main() {
       }
       await t.pump();
       await tapWhenReady(t, find.byKey(const Key('recovery-confirm')));
-      await waitFor(t, find.textContaining('Moved to a new backup account'), timeout: const Duration(seconds: 120));
+      // Done, or an error (shown before the inactivity lock can hide it).
+      await waitFor(
+        t,
+        find.byWidgetPredicate((w) =>
+            (w is Text && (w.data ?? '').contains('Moved to a new backup account')) ||
+            (w is Icon && w.icon == Icons.error_outline_rounded)),
+        timeout: const Duration(seconds: 180),
+      );
+      expect(find.byIcon(Icons.error_outline_rounded), findsNothing,
+          reason: find.byType(Text).evaluate().map((e) => (e.widget as Text).data ?? '').join(' | '));
       expect(VaultSync().status(vaultService.session!).account, isNot(oldAccount));
       expect(VaultSync().startOverPending(vaultService.session!), isFalse);
       await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));

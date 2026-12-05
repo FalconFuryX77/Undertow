@@ -399,6 +399,15 @@ class _BackupScreenState extends State<BackupScreen> {
             'stays with the old account and goes with it. Type the current recovery code.');
     if (secret == null || !mounted) return;
     Uint8List? fresh;
+    String? invite;
+    if (_sync.startOverNeedsNewCode(session) && !VaultSync.hasInvite(session)) {
+      // Connected before v3.4, when the invite code wasn't kept.
+      invite = await _askInvite();
+      if (invite == null || !mounted) {
+        CryptoPrimitives.wipe(secret);
+        return;
+      }
+    }
     if (_sync.startOverNeedsNewCode(session)) {
       fresh = VaultSync.newRecoverySecret();
       final ok = await _confirmRecoverySecret(
@@ -413,7 +422,10 @@ class _BackupScreenState extends State<BackupScreen> {
         return;
       }
     }
-    final r = await _withProgress('Starting over…', (p) => _sync.startOver(session, secret, newSecret: fresh, onProgress: p));
+    final r = await _withProgress(
+      'Starting over…',
+      (p) => _sync.startOver(session, secret, newSecret: fresh, invite: invite, onProgress: p),
+    );
     CryptoPrimitives.wipe(secret);
     if (fresh != null) CryptoPrimitives.wipe(fresh);
     if (r != null && mounted) {
@@ -432,6 +444,10 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   String? _note;
+
+  /// The server's invite code, for the new account of "start over"; empty
+  /// if the server needs none. Null if cancelled.
+  Future<String?> _askInvite() => showDialog<String>(context: context, builder: (_) => const _InviteDialog());
 
   // Results, notes and errors are shown at the top of the list, but the
   // controls that produce them (restore, free up space, phones) are further
@@ -941,62 +957,82 @@ class _BackupScreenState extends State<BackupScreen> {
 
 /// Asks for the backup's recovery code, for something that needs it
 /// (revoking, starting over, removing from the server). Never kept.
-Future<Uint8List?> askBackupRecoveryCode(BuildContext context, String why) async {
-  final c = TextEditingController();
-  String? problem;
-  final result = await context.read<UnlockProvider>().holdingInactivityLock(
-        () => showDialog<Uint8List>(
-          context: context,
-          builder: (ctx) => StatefulBuilder(
-            builder: (ctx, setLocal) => AlertDialog(
-              title: Text('Recovery code'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(why, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const Key('recovery-input'),
-                    controller: c,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enableIMEPersonalizedLearning: false,
-                    maxLines: 3,
-                    minLines: 2,
-                    style: AppFonts.firaCode(fontSize: 13, color: Ui.ink),
-                    decoration: InputDecoration(
-                      hintText: 'xxxx xxxx xxxx …',
-                      hintStyle: AppFonts.firaCode(fontSize: 13, color: Ui.ink3),
-                      errorText: problem,
-                      filled: true,
-                      fillColor: Ui.canvas,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                    ),
-                  ),
-                ],
+Future<Uint8List?> askBackupRecoveryCode(BuildContext context, String why) =>
+    context.read<UnlockProvider>().holdingInactivityLock(() => showRecoveryInputDialog(context, why));
+
+/// The prompt itself: the code typed, parsed, or null if cancelled.
+Future<Uint8List?> showRecoveryInputDialog(BuildContext context, String why) =>
+    showDialog<Uint8List>(context: context, builder: (_) => _RecoveryInputDialog(why: why));
+
+/// The recovery-code prompt. Owns its text controller, so the controller
+/// lives as long as the dialog, closing animation included. (Disposed by
+/// the caller as soon as the dialog returned, as before, it was still used
+/// by the closing animation's frames, and Flutter threw.)
+class _RecoveryInputDialog extends StatefulWidget {
+  final String why;
+  const _RecoveryInputDialog({required this.why});
+
+  @override
+  State<_RecoveryInputDialog> createState() => _RecoveryInputDialogState();
+}
+
+class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
+  final _c = TextEditingController();
+  String? _problem;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        // Scrolls: with the keyboard up, a long explanation doesn't fit.
+        scrollable: true,
+        title: const Text('Recovery code'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.why, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('recovery-input'),
+              controller: _c,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              maxLines: 3,
+              minLines: 2,
+              style: AppFonts.firaCode(fontSize: 13, color: Ui.ink),
+              decoration: InputDecoration(
+                hintText: 'xxxx xxxx xxxx …',
+                hintStyle: AppFonts.firaCode(fontSize: 13, color: Ui.ink3),
+                errorText: _problem,
+                filled: true,
+                fillColor: Ui.canvas,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
               ),
-              actions: [
-                TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                TextButton(
-                  key: const Key('recovery-ok'),
-                  onPressed: () {
-                    final secret = VaultSync.parseRecoverySecret(c.text);
-                    if (secret == null) {
-                      setLocal(() => problem = 'That is not a recovery code (16 groups of 4).');
-                      return;
-                    }
-                    Navigator.pop(ctx, secret);
-                  },
-                  child: const Text('Continue'),
-                ),
-              ],
             ),
-          ),
+          ],
         ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('recovery-ok'),
+            onPressed: () {
+              final secret = VaultSync.parseRecoverySecret(_c.text);
+              if (secret == null) {
+                setState(() => _problem = 'That is not a recovery code (16 groups of 4).');
+                return;
+              }
+              Navigator.pop(context, secret);
+            },
+            child: const Text('Continue'),
+          ),
+        ],
       );
-  c.dispose();
-  return result;
 }
 
 /// Shows the recovery code, then hides it and asks for two of its groups,
@@ -1142,4 +1178,49 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
             ],
     );
   }
+}
+
+/// Asks for the server's invite code (for "start over"). Owns its text
+/// controller, so it lives through the closing animation.
+class _InviteDialog extends StatefulWidget {
+  const _InviteDialog();
+
+  @override
+  State<_InviteDialog> createState() => _InviteDialogState();
+}
+
+class _InviteDialogState extends State<_InviteDialog> {
+  final _c = TextEditingController();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Invite code'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('The new account is made on the same server. If it needs an invite code, type it here; '
+              'otherwise leave this empty.', style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('start-over-invite'),
+            controller: _c,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('start-over-invite-ok'),
+            onPressed: () => Navigator.pop(context, _c.text.trim()),
+            child: const Text('Continue'),
+          ),
+        ],
+      );
 }

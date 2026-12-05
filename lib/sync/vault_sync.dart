@@ -482,14 +482,13 @@ class VaultSync {
     final uri = normalizeServer(server);
     final viaTor = tor ?? usesTor(session);
     final api = _api(uri, tor: viaTor, timeout: const Duration(seconds: 20));
+    final code = (invite ?? '').trim().isEmpty ? null : invite!.trim();
     try {
-      final (identity, secret) = await createAccount(
-        api,
-        invite: (invite ?? '').trim().isEmpty ? null : invite!.trim(),
-        recoverySecret: recoverySecret,
-      );
+      final (identity, secret) = await createAccount(api, invite: code, recoverySecret: recoverySecret);
       await session.putExtras({
-        _configKey: {'server': uri.toString(), 'identity': identity.toJson()},
+        // The invite code is kept (inside the vault) for "start over", which
+        // makes a new account on the same server.
+        _configKey: {'server': uri.toString(), 'identity': identity.toJson(), 'invite': ?code},
         _torKey: viaTor ? true : null,
       });
       return formatRecoverySecret(secret);
@@ -1012,7 +1011,20 @@ class VaultSync {
           ..remove('arm')
           ..remove('revoke');
         await session.putExtra(_lockedKey, c.isEmpty ? null : c);
-        await connect(session, server: server.toString(), invite: invite, recoverySecret: newSecret);
+        // The new account needs the server's invite code, if it asks for
+        // one: the one given, or the one kept when this vault connected.
+        // (Before v3.4 none was passed, so on a server that needs one,
+        // starting over always failed here.)
+        final keptInvite = (session.extras[_configKey] as Map?)?['invite'] as String?;
+        try {
+          await connect(session, server: server.toString(), invite: invite ?? keptInvite, recoverySecret: newSecret);
+        } on SyncSetupException catch (e) {
+          if (e.message.contains('invite')) {
+            throw SyncSetupException('The server needs an invite code to make the new account. The old backup is '
+                'untouched; start over again and give the invite code.', e);
+          }
+          rethrow;
+        }
         await session.putExtras({VaultJournalStore.key: null, _lastKey: null});
       }
       final summary = await backupAll(session, onProgress: onProgress, holdForWifi: false);
@@ -1094,6 +1106,10 @@ class VaultSync {
   /// An interrupted "start over" is waiting to finish (its old account
   /// still open).
   bool startOverPending(VaultSession session) => session.extras[_retireKey] != null;
+
+  /// Whether this vault kept the server's invite code when it connected
+  /// (since v3.4), so "start over" can make its new account without asking.
+  static bool hasInvite(VaultSession s) => ((s.extras[_configKey] as Map?)?['invite'] as String?) != null;
 
   /// Whether [startOver] needs a new recovery code: always, unless an
   /// earlier attempt already made the new account.

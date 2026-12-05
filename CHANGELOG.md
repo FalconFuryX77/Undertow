@@ -229,10 +229,19 @@ version.
   what it can't do: a server that kept copies may still have the encrypted
   pieces, and the backup's history still shows that something was saved
   and deleted, and when.
+- "Start over" never worked on a server that needs an invite code: the new
+  account was asked for without one, and the server refused it. The vault
+  now keeps the invite code it connected with (inside the vault) and uses
+  it; a vault connected before this version is asked for it. Found on the
+  emulator.
+- The recovery-code prompt (revoking, starting over, freeing space) threw
+  an error as it closed: its text field was released while the closing
+  animation still drew it. Found on the emulator; fixed and tested.
 - Nothing sealed changes: backups made by earlier versions restore (tested
-  with one made by the previous code), and phones on earlier versions can
-  share a backup with this one; they keep the old weaknesses. The server
-  gains a column and a table, created in place on start.
+  with one made by the previous code). A phone still on an earlier version
+  writes the same records as this one, but reads the backup the old way and
+  keeps the old weaknesses. The server gains a column and a table, created
+  in place when it starts, and answers older apps as before.
 
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 

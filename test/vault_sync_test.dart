@@ -1032,6 +1032,83 @@ void main() {
     });
   });
 
+  test('start over on a server that needs an invite code uses the one kept at connect', () async {
+    // A server of its own, which wants an invite code.
+    final data = await Directory.systemTemp.createTemp('invite_server');
+    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = probe.port;
+    await probe.close();
+    Process? srv;
+    try {
+      srv = await Process.start(
+        'python',
+        ['-m', 'uvicorn', 'app.main:create_app', '--factory', '--port', '$port', '--log-level', 'warning'],
+        workingDirectory: '${Directory.current.path}/server',
+        environment: {
+          'SYNC_DB_URL': 'sqlite:///${data.path.replaceAll(r'\', '/')}/sync.db',
+          'SYNC_BLOB_DIR': '${data.path}/blobs',
+          'SYNC_STAGING_DIR': '${data.path}/staging',
+          'SYNC_INVITE_CODES': 'team-code',
+        },
+      );
+    } catch (_) {
+      markTestSkipped('python sync server not available');
+      return;
+    }
+    srv.stderr.drain<void>();
+    srv.stdout.drain<void>();
+    final url = Uri.parse('http://127.0.0.1:$port');
+    final client = HttpClient();
+    for (var i = 0; i < 80; i++) {
+      try {
+        final r = await (await client.getUrl(url.resolve('/health'))).close();
+        await r.drain<void>();
+        if (r.statusCode == 200) break;
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    }
+    client.close(force: true);
+    try {
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final s = await newVault();
+      final rs = VaultSync.newRecoverySecret();
+      await sync.connect(s, server: url.toString(), invite: 'team-code', recoverySecret: rs);
+      expect(VaultSync.hasInvite(s), isTrue);
+      await s.upsertItem(fileItem('n', 'Note', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+      await sync.backupAll(s);
+      final old = sync.status(s).account;
+      // Before v3.4 the new account was asked for without the code: 403.
+      final rs2 = VaultSync.newRecoverySecret();
+      final r = await sync.startOver(s, rs, newSecret: rs2);
+      expect(r.backup.uploaded, 1);
+      expect(sync.status(s).account, isNot(old));
+      expect(VaultSync.hasInvite(s), isTrue, reason: 'kept for the next start over');
+
+      // A vault connected before the code was kept: it has to be given.
+      final cfg = Map<String, dynamic>.from(s.extras['sync.config'] as Map)..remove('invite');
+      await s.putExtra('sync.config', cfg);
+      expect(VaultSync.hasInvite(s), isFalse);
+      final rs3 = VaultSync.newRecoverySecret();
+      final second = sync.status(s).account;
+      await expectLater(
+        sync.startOver(s, rs2, newSecret: rs3),
+        throwsA(isA<SyncSetupException>().having((e) => e.message, 'message', contains('invite code'))),
+      );
+      expect(sync.status(s).account, second, reason: 'the old backup is untouched');
+      await sync.startOver(s, rs2, newSecret: rs3, invite: 'team-code');
+      expect(sync.status(s).account, isNot(second));
+      expect(sync.startOverPending(s), isFalse);
+      await s.close();
+    } finally {
+      srv.kill();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      try {
+        await data.delete(recursive: true);
+      } catch (_) {}
+    }
+  });
+
   test('an onion address always goes through Tor, whatever the switch says', () {
     final onion = Uri.parse('http://abcdefghijklmnop.onion');
     expect(VaultSync.goesThroughTor(onion, false), isTrue);
