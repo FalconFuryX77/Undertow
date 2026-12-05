@@ -18,7 +18,9 @@ import 'platform_keys.dart';
 /// through this phone's hardware keystore (so a copy of it taken off the
 /// phone can't be read), it is rewritten whole with a fresh nonce each time,
 /// and it always holds four slots, one per container record, unused ones
-/// random. Each slot is readable only with its vault's key.
+/// random. Each slot is readable only with its vault's key: its commit
+/// number is masked with that key, so even opened with the phone's key the
+/// file doesn't show which slots are in use, or how many.
 ///
 /// It can't tell anything apart that happened on another phone or after the
 /// app was reinstalled (the state file is gone), and someone who controls
@@ -58,10 +60,33 @@ class RollbackGuard {
     await tmp.rename(file.path);
   }
 
-  static Future<Uint8List> _tag(Uint8List vaultKey, int gen) async {
+  /// Format 1 kept each slot's commit number in the clear inside the sealed
+  /// file. The file's key needs no PIN, so anyone able to use the phone's
+  /// keystore could open it and count the slots holding small numbers: the
+  /// number of vaults. Still read, and replaced at the vault's next commit.
+  static Future<Uint8List> _tagV1(Uint8List vaultKey, int gen) async {
     final g = ByteData(8)..setUint64(0, gen);
     final mac = await CryptoPrimitives.hmacSha256(vaultKey, [...utf8.encode('rb'), ...g.buffer.asUint8List()]);
     return Uint8List.sublistView(mac, 0, slotLen - 8);
+  }
+
+  /// Format 2: the commit number is hidden under a mask only the vault's key
+  /// gives, so a used slot is as random-looking as an unused one.
+  static Future<Uint8List> _mask(Uint8List vaultKey) async =>
+      Uint8List.sublistView(await CryptoPrimitives.hmacSha256(vaultKey, utf8.encode('rb2/mask')), 0, 8);
+
+  static Future<Uint8List> _tag(Uint8List vaultKey, int gen) async {
+    final g = ByteData(8)..setUint64(0, gen);
+    final mac = await CryptoPrimitives.hmacSha256(vaultKey, [...utf8.encode('rb2/tag'), ...g.buffer.asUint8List()]);
+    return Uint8List.sublistView(mac, 0, slotLen - 8);
+  }
+
+  static bool _same(Uint8List tag, Uint8List slot) {
+    var d = 0;
+    for (var i = 0; i < tag.length; i++) {
+      d |= tag[i] ^ slot[8 + i];
+    }
+    return d == 0;
   }
 
   /// The commit number last recorded for the vault in [record] with
@@ -70,12 +95,16 @@ class RollbackGuard {
     final key = await _key();
     try {
       final slot = (await _read(key))[record];
-      final gen = ByteData.sublistView(slot, 0, 8).getUint64(0);
-      final tag = await _tag(vaultKey, gen);
-      for (var i = 0; i < tag.length; i++) {
-        if (tag[i] != slot[8 + i]) return null;
+      final mask = await _mask(vaultKey);
+      final hidden = Uint8List(8);
+      for (var i = 0; i < 8; i++) {
+        hidden[i] = slot[i] ^ mask[i];
       }
-      return gen;
+      final gen = ByteData.sublistView(hidden).getUint64(0);
+      if (_same(await _tag(vaultKey, gen), slot)) return gen;
+      final plain = ByteData.sublistView(slot, 0, 8).getUint64(0);
+      if (_same(await _tagV1(vaultKey, plain), slot)) return plain;
+      return null;
     } finally {
       CryptoPrimitives.wipe(key);
     }
@@ -88,7 +117,42 @@ class RollbackGuard {
       final s = await _read(key);
       final slot = Uint8List(slotLen);
       ByteData.sublistView(slot, 0, 8).setUint64(0, gen);
+      final mask = await _mask(vaultKey);
+      for (var i = 0; i < 8; i++) {
+        slot[i] ^= mask[i];
+      }
       slot.setRange(8, slotLen, await _tag(vaultKey, gen));
+      s[record] = slot;
+      await _write(key, s);
+    } finally {
+      CryptoPrimitives.wipe(key);
+    }
+  }
+
+  /// Format 1's slot for [gen] (tests of the upgrade path only).
+  static Future<Uint8List> debugSlotV1(Uint8List vaultKey, int gen) async {
+    final slot = Uint8List(slotLen);
+    ByteData.sublistView(slot, 0, 8).setUint64(0, gen);
+    slot.setRange(8, slotLen, await _tagV1(vaultKey, gen));
+    return slot;
+  }
+
+  /// The four slots as stored, opened with the phone's key alone: what
+  /// someone with the phone but no PIN can see (tests).
+  Future<List<Uint8List>> debugSlots() async {
+    final key = await _key();
+    try {
+      return await _read(key);
+    } finally {
+      CryptoPrimitives.wipe(key);
+    }
+  }
+
+  /// Overwrites one slot as it is (tests of the upgrade path only).
+  Future<void> debugPutSlot(int record, Uint8List slot) async {
+    final key = await _key();
+    try {
+      final s = await _read(key);
       s[record] = slot;
       await _write(key, s);
     } finally {

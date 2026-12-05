@@ -295,6 +295,44 @@ void main() {
       expect(recordings(), hasLength(beforeOff + 1));
     }
 
+    // ── 4. The recorder belongs to the vault that was open last ──
+    const otherPin = 'recorder-other-2';
+    await svc.session!.createDecoy(pin: otherPin);
+    final mine = await RecordingKeys.publicKey(svc.session!);
+    await VaultRecorder.arm(mine, vibrate: false, alwaysListen: true);
+    await svc.session!.putExtra(RecordingKeys.armedKey, true);
+    await until((s) => s.armed, 'arming for the ownership check', pump: false);
+    await VaultRecorder.record(mine);
+    await until((s) => s.recording, 'a recording to start before the lock', pump: false);
+    await hold(2, pump: false);
+    await svc.lock();
+    final whileShut = await VaultRecorder.status();
+    expect(whileShut.armed && whileShut.recording, isTrue, reason: 'it must keep running for its own vault while locked');
+
+    // Another vault is opened: the recording stops and is kept, the
+    // recorder is off, and that vault can neither read nor delete it.
+    expect(await svc.unlockWithPin(otherPin), isNotNull);
+    await vault.claimRecorder();
+    await until((s) => !s.armed && !s.recording, 'the recorder to stop for another vault', pump: false);
+    expect(await vault.importRecordings(), 0);
+    expect(staging.listSync().map((e) => e.path).toSet().difference(stagedBefore), isNotEmpty,
+        reason: 'the recording must be kept for its own vault');
+    await svc.lock();
+
+    // Its own vault: armed again by itself, and the recording moves in,
+    // named as captured while locked.
+    expect(await svc.unlockWithPin(pin), isNotNull);
+    await vault.claimRecorder();
+    final back = await until((s) => s.armed, 'its own vault to arm the recorder again', pump: false);
+    expect(back.armedKey, await RecordingKeys.id(svc.session!));
+    final beforeOwn = recordings().length;
+    expect(await vault.importRecordings(), 1);
+    expect(recordings(), hasLength(beforeOwn + 1));
+    expect(recordings().where((i) => i.title.contains(VaultProvider.whileLocked)), isNotEmpty);
+    // ignore: avoid_print
+    print('[rec] ownership: off for another vault, on again for its own');
+    await svc.session!.putExtra(RecordingKeys.armedKey, null);
+
     await VaultRecorder.disarm();
     await until((s) => !s.armed, 'disarming', pump: false);
 

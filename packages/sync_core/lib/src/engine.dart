@@ -550,8 +550,10 @@ class SyncEngine {
     var found = false;
     var state = ChainState();
     for (final r in mine) {
-      final body = await sealer.open(r.device, r.counter, r.record);
-      found = found || body.ops.any(wanted);
+      // A record of ours that can't be read (see [verifyLog]) still holds
+      // its place: the next one is chained onto it.
+      final body = await sealer.tryOpen(r.device, r.counter, r.record);
+      found = found || (body?.ops.any(wanted) ?? false);
       state = ChainState(counter: r.counter, lastHash: hex(await sha256(r.record)));
     }
     j['chain'] = state.toJson();
@@ -616,13 +618,21 @@ class SyncEngine {
     return live.values.toList();
   }
 
+  /// How many records the log held, the last time it was read, that could
+  /// not be read and were left out. More than none means something saved
+  /// around then may be missing from what was restored or listed.
+  int unreadableRecords = 0;
+
   /// The whole log, every chain verified and checked against the chain
   /// positions this client saw before (which it then remembers).
   Future<List<LogBody>> _verifiedLog() async {
     final records = await _withRetry(() => api.readLog(), () {});
     final j = await journal.load();
     final heads = <String, ChainState>{};
-    final bodies = await verifyLog(sealer, records, knownHeads: _knownHeads(j), headsOut: heads);
+    final unreadable = <({String device, int counter})>[];
+    final bodies =
+        await verifyLog(sealer, records, knownHeads: _knownHeads(j), headsOut: heads, unreadableOut: unreadable);
+    unreadableRecords = unreadable.length;
     j['heads'] = {for (final e in heads.entries) e.key: e.value.toJson()};
     await journal.save(j);
     return bodies;

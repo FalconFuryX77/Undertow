@@ -70,6 +70,9 @@ class BackupSummary {
   /// Items sealed into the upload queue because there was no connection;
   /// the phone sends them when a network appears, even while locked.
   final int queued;
+
+  /// There was no connection and the queue had no room for the rest.
+  final bool queueFull;
   const BackupSummary({
     required this.total,
     required this.uploaded,
@@ -82,6 +85,7 @@ class BackupSummary {
     this.previews = 0,
     this.waitingForWifi = 0,
     this.queued = 0,
+    this.queueFull = false,
   });
 }
 
@@ -89,7 +93,12 @@ class RestoreSummary {
   final int restored;
   final int alreadyHere;
   final List<String> failed;
-  const RestoreSummary(this.restored, this.alreadyHere, this.failed);
+
+  /// Records in the backup's log that could not be read and were left out.
+  /// Whatever one of them said (a file saved, or deleted) is not reflected
+  /// in what was restored.
+  final int unreadable;
+  const RestoreSummary(this.restored, this.alreadyHere, this.failed, {this.unreadable = 0});
 }
 
 /// A device of the backup account, for the Backup screen.
@@ -187,24 +196,21 @@ class VaultSync {
   /// when backup can't reach the server, what it would have sent is sealed
   /// into a queue that the phone sends when a network appears. The phone
   /// holds only a login that can add to the backup, never read or delete.
-  static bool lockedUpload(VaultSession s) {
-    final c = _locked(s);
-    return c['on'] != false && c['stopped'] != true;
-  }
-
-  /// The queue was wiped by the emergency stop ("Clear cache" in the cover
-  /// app, or the stop code on the lock screen). It stays off until it's
-  /// turned on again here.
-  static bool lockedUploadStopped(VaultSession s) => _locked(s)['stopped'] == true;
+  ///
+  /// The queue belongs to the vault that was open last ([claimQueue]). It is
+  /// set up again by itself the next time its vault backs up with a
+  /// connection, whatever cleared it: another vault being opened, the stop
+  /// code, or "Clear cache".
+  static bool lockedUpload(VaultSession s) => _locked(s)['on'] != false;
 
   /// Whether a stop code is set for this vault.
   static bool hasStopCode(VaultSession s) => _locked(s)['tag'] != null;
 
   Future<void> setLockedUpload(VaultSession s, bool on) async {
     final c = _locked(s);
+    c.remove('stopped'); // written by versions before 3.3
     if (on) {
       c['on'] = true;
-      c.remove('stopped');
     } else {
       c['on'] = false;
       // Wiped now; the next backup sends what it held directly, and turns
@@ -217,7 +223,10 @@ class VaultSync {
   /// Sets ([code]) or removes (null) the stop code: typed on the lock
   /// screen, it looks like a wrong PIN and wipes the upload queue and its
   /// login. It must open nothing (throws CredentialInUseException).
-  Future<void> setStopCode(VaultSession s, String? code) async {
+  ///
+  /// Returns whether the code is in force now. It isn't until this vault's
+  /// queue exists, which takes one backup with a connection.
+  Future<bool> setStopCode(VaultSession s, String? code) async {
     final c = _locked(s);
     final tag = code == null ? null : await s.stopTag(code);
     if (tag == null) {
@@ -225,8 +234,10 @@ class VaultSync {
     } else {
       c['tag'] = base64Encode(tag);
     }
-    if (await _queueIsMine(s)) await outbox.setStopTag(tag);
+    final mine = await _queueIsMine(s);
+    if (mine) await outbox.setStopTag(tag);
     await s.putExtra(_lockedKey, c);
+    return mine && tag != null;
   }
 
   /// What the queue holds for this vault (null if it isn't this vault's).
@@ -285,7 +296,12 @@ class VaultSync {
   /// Whether a request to [server] is sent through Tor, given the switch.
   static bool goesThroughTor(Uri server, bool torSwitch) => torSwitch || isOnion(server);
 
-  Future<void> setTor(VaultSession s, bool on) => s.putExtra(_torKey, on ? true : null);
+  /// The queue's background sender follows at once: it must not go on
+  /// sending directly after the switch was turned on.
+  Future<void> setTor(VaultSession s, bool on) async {
+    await s.putExtra(_torKey, on ? true : null);
+    if (await _queueIsMine(s)) await outbox.setTor(usesTor(s));
+  }
 
   /// Whether Orbot's proxy is up.
   static Future<bool> torAvailable() async {
@@ -495,6 +511,12 @@ class VaultSync {
     }
   }
 
+  static const String _unreadableKey = 'sync.unreadable';
+
+  /// How many records the backup's log held at the last restore that could
+  /// not be read (see [RestoreSummary.unreadable]).
+  static int unreadableAtRestore(VaultSession s) => (s.extras[_unreadableKey] as num?)?.toInt() ?? 0;
+
   Future<RestoreSummary> _restore(
     SyncApi api,
     SyncIdentity identity,
@@ -543,7 +565,13 @@ class VaultSync {
       }
     }
     onProgress?.call(live.length, live.length, '');
-    return RestoreSummary(restored, already, failed);
+    // Kept with the vault: a restore onto a new phone opens the vault
+    // straight away, and the warning must still be there to read.
+    final unreadable = engine.unreadableRecords;
+    if (session.isOpen && unreadableAtRestore(session) != unreadable) {
+      await session.putExtra(_unreadableKey, unreadable == 0 ? null : unreadable);
+    }
+    return RestoreSummary(restored, already, failed, unreadable: unreadable);
   }
 
   /// Streams [m]'s content into the vault as [base] (a note's text goes in
@@ -775,7 +803,34 @@ class VaultSync {
 
   /// Forgets the backup account on this phone. Nothing on the server is
   /// deleted.
+  ///
+  /// The upload queue and the login it kept go too: left behind, the phone
+  /// would go on sending to an account this vault says it has forgotten.
+  /// The login is also turned off on the server if it can be reached now;
+  /// if not, it stays valid there until it expires, but nothing on this
+  /// phone holds it any more.
   Future<void> disconnect(VaultSession session) async {
+    final c = _locked(session);
+    final hadQueue = c['arm'] != null || c['revoke'] == true;
+    if (await _queueIsMine(session)) await outbox.stop();
+    if (hadQueue) {
+      final cfg = session.extras[_configKey] as Map?;
+      if (cfg != null) {
+        final api = _api(Uri.parse(cfg['server'] as String), tor: usesTor(session), timeout: const Duration(seconds: 8));
+        try {
+          await useIdentity(api, SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map)));
+          await api.revokeUploadTokens();
+        } catch (_) {
+          // No connection: see above.
+        } finally {
+          api.close();
+        }
+      }
+      c
+        ..remove('arm')
+        ..remove('revoke');
+      await session.putExtra(_lockedKey, c.isEmpty ? null : c);
+    }
     await session.putExtra(VaultJournalStore.key, null);
     await session.putExtra(_lastKey, null);
     await session.putExtra(_configKey, null);
@@ -1007,6 +1062,7 @@ class VaultSync {
         retries: retries,
         elapsed: clock.elapsed,
         queued: queued,
+        queueFull: true,
       );
     }
   }
@@ -1071,22 +1127,32 @@ class VaultSync {
     }
   }
 
-  /// Notices, without the network, that the queue this vault armed is gone:
-  /// the emergency stop ("Clear cache", or the stop code). Locked upload is
-  /// then off (and says so) until it's turned on again here; the login the
-  /// queue had is turned off on the server at the next online backup.
-  /// Called at unlock. True if it noticed a stop just now.
-  Future<bool> noticeStop(VaultSession s) async {
+  /// Called at every unlock, before anything else touches the queue, and
+  /// needing no network: **the upload queue belongs to the vault that was
+  /// open last.**
+  ///
+  /// A queue on the phone that this vault didn't set up is another vault's.
+  /// It is wiped here, with its login and its key, so that once a vault has
+  /// been opened (a decoy, under pressure) nothing in the queue points at
+  /// any other. Nothing is lost: its own vault sends what it held directly
+  /// at its next backup, and sets the queue up again.
+  ///
+  /// And if this vault's own queue is gone (wiped that way, or by the stop
+  /// code or "Clear cache"), that is noted, so the login it had is turned
+  /// off on the server at the next backup. True if it was.
+  Future<bool> claimQueue(VaultSession s) async {
+    final st = await outbox.status();
+    if (!st.supported) return false;
     final c = _locked(s);
     final arm = c['arm'] as String?;
+    if (st.armed && arm != null && st.armId == arm) return false; // mine, as I left it
+    // Not mine, or unreadable leftovers: gone either way.
+    await outbox.stop();
     if (arm == null) return false;
-    final st = await outbox.status();
-    if (!st.supported || (st.armed && st.armId == arm)) return false;
     c
-      ..['on'] = false
-      ..['stopped'] = true
       ..['revoke'] = true
-      ..remove('arm');
+      ..remove('arm')
+      ..remove('stopped');
     await s.putExtra(_lockedKey, c);
     return true;
   }
@@ -1097,7 +1163,7 @@ class VaultSync {
   Future<void> _keepArmed(VaultSession session, SyncApi api, String server) async {
     final st0 = await outbox.status();
     if (!st0.supported) return;
-    await noticeStop(session);
+    await claimQueue(session);
     final c = _locked(session);
     if (c['revoke'] == true) {
       // The login a stopped (or switched-off) queue had stops working.
@@ -1117,7 +1183,6 @@ class VaultSync {
       }
       return;
     }
-    if (st.armed && !mine) return; // another vault's queue: left alone
     final tag = c['tag'] == null ? null : base64Decode(c['tag'] as String);
     if (!mine || st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))) {
       final t = await api.uploadToken();

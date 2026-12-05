@@ -327,10 +327,11 @@ class _BackupScreenState extends State<BackupScreen> {
     }
     final r = await _withProgress('Reading the backup…', (p) => _sync.restoreMissing(session, asOf: asOf, onProgress: p));
     if (r != null && mounted) {
-      setState(() => _note = r.restored == 0
+      final what = r.restored == 0
           ? 'Nothing to restore: every backed-up file is already here.'
           : 'Restored ${r.restored} ${r.restored == 1 ? 'file' : 'files'}'
-              '${r.failed.isEmpty ? '' : '; ${r.failed.length} could not be restored'}.');
+              '${r.failed.isEmpty ? '' : '; ${r.failed.length} could not be restored'}.';
+      setState(() => _note = '$what${_unreadableNote(r.unreadable)}');
     }
   }
 
@@ -714,6 +715,10 @@ class _BackupScreenState extends State<BackupScreen> {
           key: const Key('restore-missing'),
           icon: Icons.download_for_offline_outlined,
           title: 'Restore files from the backup',
+          detailKey: const Key('restore-warning'),
+          detail: s == null || VaultSync.unreadableAtRestore(s) == 0
+              ? null
+              : _unreadableNote(VaultSync.unreadableAtRestore(s)).trim(),
           onTap: _busy ? null : _restoreMissing,
         ),
         UiRow(
@@ -750,7 +755,18 @@ class _BackupScreenState extends State<BackupScreen> {
     ];
   }
 
+  /// See [RestoreSummary.unreadable].
+  static String _unreadableNote(int n) => n == 0
+      ? ''
+      : ' $n ${n == 1 ? 'record' : 'records'} in the backup\'s log could not be read and '
+          '${n == 1 ? 'was' : 'were'} left out: something saved or deleted around then may be missing here.';
+
   Widget _resultCard(BackupSummary s) {
+    if (s.queueFull) {
+      return _okCard('No connection, and the upload queue is full: '
+          '${s.queued == 0 ? 'nothing more was queued' : '${s.queued} ${s.queued == 1 ? 'item was' : 'items were'} queued'}. '
+          'The rest goes up the next time this vault is open with a signal.');
+    }
     if (s.queued > 0 && s.uploaded == 0) {
       return _okCard('No connection: ${s.queued} ${s.queued == 1 ? 'item is' : 'items are'} queued, and go up '
           'as soon as there is a signal, even with the vault locked.');
@@ -780,19 +796,18 @@ class _BackupScreenState extends State<BackupScreen> {
   /// Locked upload: the switch, what the queue holds, and the stop code.
   Widget _lockedCard(VaultSession s) {
     return FutureBuilder<OutboxStatus?>(
-      // A stop while the vault was locked is noted first, even offline.
-      future: _sync.noticeStop(s).then((_) => _sync.queueStatus(s)),
+      future: _sync.claimQueue(s).then((_) => _sync.queueStatus(s)),
       builder: (context, snap) {
         final on = VaultSync.lockedUpload(s);
-        final stopped = VaultSync.lockedUploadStopped(s);
         final q = snap.data;
         final String line;
-        if (stopped) {
-          line = 'Stopped: the cache was cleared, or the stop code was typed. The queue and its login are gone. '
-              'Turn it on again when it\'s safe.';
-        } else if (!on) {
+        if (!on) {
           line = 'Off: backup runs only while the vault is open.';
-        } else if (q != null && q.count > 0) {
+        } else if (q == null) {
+          // No queue of this vault's on the phone: never set up, or cleared
+          // (another vault was opened, the stop code, "Clear cache").
+          line = 'On, but not set up on this phone right now. It is set up at the next backup with a connection.';
+        } else if (q.count > 0) {
           line = 'On: ${formatBytes(q.bytes)} waiting for a signal.';
         } else {
           line = 'On. With no signal, new things wait in a sealed queue and go up as soon as there is one, even locked.';
@@ -844,7 +859,7 @@ class _BackupScreenState extends State<BackupScreen> {
             Text(
               'If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its '
               'login are wiped. Your vault and your backup stay as they are. "Clear cache" in Video Trimmer\'s menu '
-              'does the same. Uploading while locked then stays off until you turn it on here.',
+              'does the same. Uploading while locked starts again the next time this vault backs up with a connection.',
               style: AppFonts.ui(fontSize: 13, color: Ui.ink2),
             ),
             const SizedBox(height: 12),
@@ -886,8 +901,14 @@ class _BackupScreenState extends State<BackupScreen> {
     b.dispose();
     if (result == null || !mounted) return;
     try {
-      await _sync.setStopCode(s, result.isEmpty ? null : result);
-      if (mounted) setState(() => _note = result.isEmpty ? 'Stop code removed.' : 'Stop code set.');
+      final inForce = await _sync.setStopCode(s, result.isEmpty ? null : result);
+      if (mounted) {
+        setState(() => _note = result.isEmpty
+            ? 'Stop code removed.'
+            : inForce
+                ? 'Stop code set.'
+                : 'Stop code saved. It works once the upload queue is set up: after the next backup with a connection.');
+      }
     } on CredentialInUseException {
       // Saying why would tell whoever tried that the code opens something.
       if (!mounted) return;

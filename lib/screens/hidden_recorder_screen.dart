@@ -102,8 +102,11 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
         final session = context.read<VaultService>().session;
         if (session == null) return;
         await _arm(session);
+        await session.putExtra(RecordingKeys.armedKey, true);
       } else {
         await VaultRecorder.disarm();
+        final session = context.read<VaultService>().session;
+        if (session != null) await session.putExtra(RecordingKeys.armedKey, null);
       }
       for (var i = 0; i < 20; i++) {
         await _refresh();

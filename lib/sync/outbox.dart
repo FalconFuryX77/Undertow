@@ -15,6 +15,9 @@ class OutboxStatus {
   final DateTime? expires;
   final int count, bytes, cap;
   final bool hasStopCode;
+
+  /// Whether the background sender goes through Tor.
+  final bool tor;
   const OutboxStatus({
     this.supported = true,
     this.armed = false,
@@ -24,6 +27,7 @@ class OutboxStatus {
     this.bytes = 0,
     this.cap = 0,
     this.hasStopCode = false,
+    this.tor = false,
   });
 }
 
@@ -55,6 +59,9 @@ abstract class Outbox {
   Future<Uint8List> read(String name);
   Future<void> remove(String name);
   Future<void> setStopTag(Uint8List? tag);
+
+  /// Whether the background sender goes through Tor from now on.
+  Future<void> setTor(bool tor);
 
   /// The lock screen's check of a PIN that opened nothing: if it's the stop
   /// code, everything is wiped ([stop]). True if it was.
@@ -89,6 +96,7 @@ class PlatformOutbox implements Outbox {
       bytes: (m['bytes'] as num).toInt(),
       cap: (m['cap'] as num).toInt(),
       hasStopCode: m['stop'] == true,
+      tor: m['tor'] == true,
     );
   }
 
@@ -128,6 +136,9 @@ class PlatformOutbox implements Outbox {
 
   @override
   Future<void> setStopTag(Uint8List? tag) => _ch.invokeMethod<void>('setStop', {'tag': tag});
+
+  @override
+  Future<void> setTor(bool tor) => _ch.invokeMethod<void>('setTor', {'tor': tor});
 
   @override
   Future<bool> stopIfMatches(Uint8List tag) async {
@@ -177,6 +188,7 @@ class MemoryOutbox implements Outbox {
       bytes: queue.fold(0, (a, e) => a + e.$1.size),
       cap: cap,
       hasStopCode: s['stop'] != null,
+      tor: s['tor'] == true,
     );
   }
 
@@ -218,6 +230,12 @@ class MemoryOutbox implements Outbox {
     } else {
       state!['stop'] = tag;
     }
+  }
+
+  @override
+  Future<void> setTor(bool tor) async {
+    if (state == null) throw StateError('not armed');
+    state!['tor'] = tor;
   }
 
   @override

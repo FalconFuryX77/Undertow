@@ -75,10 +75,21 @@ void main() {
       }
     }
 
+    // Waits until [f] can really be tapped: the keyboard opening and the
+    // list scrolling can leave it covered for a moment, and a tap then
+    // lands on nothing (this made the test fail now and then).
     Future<void> tap(Finder f) async {
       await waitFor(f);
-      await t.ensureVisible(f);
-      await t.pump(const Duration(milliseconds: 300));
+      final end = DateTime.now().add(const Duration(seconds: 20));
+      while (true) {
+        await t.ensureVisible(f);
+        for (var i = 0; i < 4; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await t.pump();
+        }
+        if (f.hitTestable().evaluate().isNotEmpty) break;
+        if (DateTime.now().isAfter(end)) fail('$f never became tappable');
+      }
       await t.tap(f);
       await t.pump();
     }

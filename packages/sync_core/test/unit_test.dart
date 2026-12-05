@@ -147,10 +147,17 @@ void main() {
       await expectLater(verifyLog(LogSealer(keys), swapped), throwsA(isA<IntegrityException>()));
     });
 
-    test('a record moved to another device or counter is refused', () async {
+    test('a record moved to another device or counter is never taken as genuine', () async {
       final c = await chain(2);
+      // Relabelled by the server: it no longer opens, so nothing in it is
+      // used, and it is reported as unreadable.
       final moved = [(seq: 1, device: 'devB', counter: 1, record: c[0].record)];
-      await expectLater(verifyLog(LogSealer(keys), moved), throwsA(isA<IntegrityException>()));
+      final unreadable = <({String device, int counter})>[];
+      expect(await verifyLog(LogSealer(keys), moved, unreadableOut: unreadable), isEmpty);
+      expect(unreadable.single, (device: 'devB', counter: 1));
+      // Moved to another place in its own chain: the counters no longer run.
+      final shifted = [(seq: 1, device: c[1].device, counter: 2, record: c[1].record)];
+      await expectLater(verifyLog(LogSealer(keys), shifted), throwsA(isA<IntegrityException>()));
     });
   });
 

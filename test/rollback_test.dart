@@ -7,6 +7,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
+import 'package:gesture_unlock/vault/rollback_guard.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 
 VaultItem _note(String id) => VaultItem(
@@ -86,5 +87,54 @@ void main() {
     final s2 = await vault.unlockWithPin('482913');
     expect(s2, isNotNull);
     expect(s2!.rolledBack, isFalse);
+  });
+
+  test('opened with the phone key alone, the state file does not show how many vaults there are', () async {
+    final guard = RollbackGuard(File('${tmp.path}/${VaultService.rollbackStateName}'), FixedDeviceBinding());
+    final s = await vault.create(pin: '482913', initialChunks: 32);
+    await s.upsertItem(_note('a'));
+    await s.upsertItem(_note('b'));
+    await vault.lock();
+
+    // One vault in use, three slots unused. Its commit number is small; an
+    // unused slot's first eight bytes are random, so read as a number they
+    // are huge. If the used slot's number were readable, it would stand out.
+    final slots = await guard.debugSlots();
+    final small = slots.where((x) => x.sublist(0, 4).every((b) => b == 0)).length;
+    expect(small, 0, reason: 'a slot shows a plain commit number: used slots can be counted');
+
+    // And the vault itself still reads its number back.
+    final again = (await vault.unlockWithPin('482913'))!;
+    expect(again.rolledBack, isFalse);
+    final key = await again.rollbackKey();
+    expect(await guard.recorded(again.recordIndex, key), isNotNull);
+  });
+
+  test('a state file from before the change still catches a rollback, then is rewritten hidden', () async {
+    final guard = RollbackGuard(File('${tmp.path}/${VaultService.rollbackStateName}'), FixedDeviceBinding());
+    final s = await vault.create(pin: '482913', initialChunks: 32);
+    await s.upsertItem(_note('a'));
+    final key = Uint8List.fromList(await s.rollbackKey());
+    final record = s.recordIndex;
+    await vault.lock();
+    final container = await vault.containerFile();
+    final older = await container.readAsBytes();
+
+    var s2 = (await vault.unlockWithPin('482913'))!;
+    await s2.upsertItem(_note('b'));
+    await vault.lock();
+    final gen = (await guard.recorded(record, key))!;
+
+    // As the old version would have left it: the number in the clear.
+    await guard.debugPutSlot(record, await RollbackGuard.debugSlotV1(key, gen));
+    expect(ByteData.sublistView((await guard.debugSlots())[record], 0, 8).getUint64(0), gen);
+    expect(await guard.recorded(record, key), gen, reason: 'the old format must still be read');
+
+    await container.writeAsBytes(older, flush: true);
+    s2 = (await vault.unlockWithPin('482913'))!;
+    expect(s2.rolledBack, isTrue, reason: 'the rollback went unnoticed across the format change');
+    await vault.lock();
+    final after = (await guard.debugSlots())[record];
+    expect(after.sublist(0, 4).every((b) => b == 0), isFalse, reason: 'the slot was not rewritten in the hidden format');
   });
 }

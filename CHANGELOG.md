@@ -3,6 +3,49 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## v3.3.0 (unreleased): what runs while locked, and what it gives away
+
+Every item marked **security** was a flaw in all earlier versions.
+
+- **security** The upload queue and the hidden recorder now belong to the
+  vault that was open last. Before, the first vault to set up uploading
+  while locked kept the queue: it survived a duress PIN, pointing at the
+  vault that had just been destroyed, and with the decoy open it showed an
+  upload login that wasn't the decoy's. The recorder stayed armed for a
+  vault other than the open one. Now, opening any vault wipes a queue that
+  isn't its own (with its login and stop code) and switches off a recorder
+  armed for another vault, at once and without a connection. Each comes
+  back by itself when its own vault is next opened. Nothing is lost: what a
+  wiped queue held is sent directly at the next backup.
+- **security** A duress PIN now shreds recordings left waiting for the
+  vault it destroyed. They could never be opened again, and they showed
+  that a vault had been there.
+- **security** The file that detects a rolled-back vault kept each vault's
+  commit number readable to anyone able to use the phone's keystore, so the
+  number of vaults could be counted. The numbers are now hidden under each
+  vault's own key. Old files are read and rewritten.
+- **security** One record in the backup's log that could not be read made
+  the whole backup unrestorable from the app, and stopped the phone from
+  adding to it. Anyone holding the phone's upload-only login could add
+  such a record. It is now left out and reported, and everything else
+  restores. Records that were dropped or swapped are still caught.
+- **security** Turning on Tor did not reach the queue that uploads while
+  locked, which went on sending directly until it was next set up, and
+  Disconnect left the queue and its login on the phone. Both now take
+  effect at once, the login is turned off on the server, and the queue
+  always uses Tor for an onion address.
+- **security** Recordings and videos that arrive while the vault is locked
+  are named "(while locked)". The place they wait in accepts anything
+  sealed to the vault's public key, so someone with root could plant a
+  file there; the name says the vault did not see it being made.
+- Uploading while locked no longer stays off after the stop code or "Clear
+  cache": it is set up again at the vault's next backup with a connection.
+- Honest messages: a stop code saved before the queue exists says it isn't
+  in force yet, and a backup that couldn't queue everything says so instead
+  of "Backup finished: 0 sent".
+- The recorder's device test had been failing since the app was renamed
+  (it called the assistant activity by its old name). Fixed in the test.
+
 ## v3.2.2 (unreleased): first batch of fixes from the December review
 
 Every item here was a flaw in all earlier versions. If you run one, upgrade.

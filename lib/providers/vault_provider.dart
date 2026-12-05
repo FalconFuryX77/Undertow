@@ -95,8 +95,66 @@ class VaultProvider extends ChangeNotifier {
 
   Future<void> loadVault() async {
     _refreshFromSession();
-    // Recordings made while the vault was locked move in now.
-    unawaited(importRecordings().catchError((Object _) => 0));
+    // The recorder is taken over (or switched off) first; then recordings
+    // made while the vault was locked move in.
+    unawaited(claimRecorder().then((_) => importRecordings()).catchError((Object _) => 0));
+  }
+
+  /// Called at every unlock: **the hidden recorder belongs to the vault
+  /// that was open last.**
+  ///
+  /// Armed (or recording) for another vault, it is switched off, so that
+  /// once a vault has been opened nothing is left running for a different
+  /// one. A vault that wants it armed arms it again here, by itself.
+  ///
+  /// Recordings waiting for another vault are left where they are: they
+  /// can't be read here, and deleting them would destroy what someone
+  /// recorded. Except after a duress PIN: the vault they were for is gone,
+  /// nothing can ever read them, and they are shredded.
+  Future<void> claimRecorder() async {
+    final session = _vault.session;
+    if (session == null || !VaultRecorder.isAvailable) return;
+    try {
+      final st = await VaultRecorder.status();
+      final mine = await RecordingKeys.id(session);
+      final armedHere = st.armed && mine != null && st.armedKey == mine;
+      if (st.recording && (mine == null || st.recordingKey != mine)) await VaultRecorder.stop();
+      if (st.armed && !armedHere) await VaultRecorder.disarm();
+      if (!session.isOpen) return;
+      if (armedHere && !RecordingKeys.wantsArmed(session)) {
+        // Armed by a version that didn't keep note of it.
+        await session.putExtra(RecordingKeys.armedKey, true);
+      } else if (!armedHere && RecordingKeys.wantsArmed(session)) {
+        await VaultRecorder.arm(
+          await RecordingKeys.publicKey(session),
+          vibrate: RecordingKeys.vibrate(session),
+          trigger: TriggerSettings.of(session),
+        );
+      }
+      if (session.openedByDuress) await _shredUnreadableRecordings(session);
+    } catch (e) {
+      debugPrint('recorder not claimed: $e');
+    }
+  }
+
+  Future<void> _shredUnreadableRecordings(VaultSession session) async {
+    final keys = RecordingKeys.all(session);
+    try {
+      for (final p in await VaultRecorder.pending()) {
+        var readable = false;
+        for (final k in keys) {
+          if (await VaultRecorder.open(p.id, k) != null) {
+            readable = true;
+            break;
+          }
+        }
+        if (!readable) await VaultRecorder.discard(p.id);
+      }
+    } finally {
+      for (final k in keys) {
+        k.wipe();
+      }
+    }
   }
 
   Future<int>? _importing;
@@ -106,12 +164,18 @@ class VaultProvider extends ChangeNotifier {
   /// is decrypted in memory with the vault's private key, stored as a vault
   /// file, and its encrypted staging copy is shredded. Recordings belonging
   /// to the other vault are left alone. Returns how many moved in.
-  Future<int> importRecordings() {
+  ///
+  /// [startedHere]: the open vault started the capture itself just now (its
+  /// own recorder or camera screen). Anything else arrived while the vault
+  /// was locked, and says so in its name: the staging area takes files
+  /// sealed to a public key, so while locked it is the phone, not the vault,
+  /// that vouches for what lands there.
+  Future<int> importRecordings({bool startedHere = false}) {
     final session = _vault.session;
     // A run for another (now locked) vault doesn't count for this one.
     if (_importing != null && identical(_importingFor, session)) return _importing!;
     _importingFor = session;
-    final run = _importRecordings(session);
+    final run = _importRecordings(session, startedHere);
     _importing = run;
     return run.whenComplete(() {
       if (identical(_importing, run)) {
@@ -121,7 +185,12 @@ class VaultProvider extends ChangeNotifier {
     });
   }
 
-  Future<int> _importRecordings(VaultSession? session) async {
+  /// In the name of everything that came in while the vault was locked.
+  static const String whileLocked = ' (while locked)';
+  static const String whileLockedTag = 'while-locked';
+
+  Future<int> _importRecordings(VaultSession? session, bool startedHere) async {
+    final mark = startedHere ? '' : whileLocked;
     if (session == null || !VaultRecorder.isAvailable) return 0;
     final keys = RecordingKeys.all(session);
     if (keys.isEmpty) return 0; // this vault has never recorded
@@ -146,14 +215,14 @@ class VaultProvider extends ChangeNotifier {
           if (found == null) continue; // another vault's
           final r = found;
           if (r.video) {
-            if (await _importVideo(session, p.id, keys, tag)) moved++;
+            if (await _importVideo(session, p.id, keys, tag, mark)) moved++;
             continue;
           }
           if (r.empty) {
             await VaultRecorder.discard(p.id);
             continue;
           }
-          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}.${r.ext}';
+          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}$mark.${r.ext}';
           await _vault.whileBusy(
             () => session.importBytes(
               r.data,
@@ -165,7 +234,7 @@ class VaultProvider extends ChangeNotifier {
                 fileSizeBytes: r.data.length,
                 createdAt: r.startedAt,
                 updatedAt: DateTime.now(),
-                tags: ['recording', tag],
+                tags: ['recording', tag, if (!startedHere) whileLockedTag],
               ),
             ),
           );
@@ -204,7 +273,7 @@ class VaultProvider extends ChangeNotifier {
 
   /// Streams one staged camera video into the vault as an MP4: decrypted
   /// and packed on the fly, never whole in memory or on disk.
-  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag) async {
+  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, String mark) async {
     StagedVideo? v;
     for (final k in keys) {
       v = await VaultRecorder.openVideo(id, k);
@@ -217,7 +286,7 @@ class VaultProvider extends ChangeNotifier {
       return false;
     }
     try {
-      final title = 'Video ${_stamp(video.startedAt)}${video.complete ? '' : ' (cut short)'}.mp4';
+      final title = 'Video ${_stamp(video.startedAt)}${video.complete ? '' : ' (cut short)'}$mark.mp4';
       videoProgress.value = 0;
       await _vault.whileBusy(
         () => session.importStream(
@@ -230,7 +299,7 @@ class VaultProvider extends ChangeNotifier {
             fileSizeBytes: video.length,
             createdAt: video.startedAt,
             updatedAt: DateTime.now(),
-            tags: ['camera', tag],
+            tags: ['camera', tag, if (mark.isNotEmpty) whileLockedTag],
           ),
           video.read,
           onProgress: (f) => videoProgress.value = f,
