@@ -308,8 +308,25 @@ class Outbox(context: Context) {
 
     enum class Run { DONE, RETRY }
 
-    /** Sends the queue in order. Never reads anything back from the server. */
+    /**
+     * Sends the queue in order. Never reads anything back from the server.
+     *
+     * One pass at a time: the one-off job ([kick]) and the periodic one can
+     * be started together, and before this both sent the same pieces (each
+     * piece twice, seen on the emulator). A job that finds another pass
+     * running retries later, by when that pass has emptied the queue or
+     * stopped. The gate is a file lock, so it holds across processes too.
+     */
     fun upload(): Run {
+        if (!stateFile.exists()) return Run.DONE
+        return try {
+            UploadGate(File(dir, "l")).runIfFree(Run.RETRY) { uploadQueue() }
+        } catch (_: java.io.IOException) {
+            Run.DONE // the queue was wiped meanwhile (the emergency stop)
+        }
+    }
+
+    private fun uploadQueue(): Run {
         while (true) {
             val (s, entry) = synchronized(lock) {
                 val s = load() ?: return Run.DONE
@@ -437,6 +454,32 @@ object OutboxHttp {
             try {
                 conn.disconnect()
             } catch (_: Exception) {
+            }
+        }
+    }
+}
+
+/**
+ * Lets one upload pass run at a time. A lock on [file]: held by another
+ * process, or by another job in this one (OverlappingFileLockException),
+ * the pass doesn't run and [busy] is returned. The file is never created
+ * where its folder is gone (the queue was wiped): that is an IOException.
+ */
+class UploadGate(private val file: File) {
+    fun <T> runIfFree(busy: T, block: () -> T): T {
+        java.io.RandomAccessFile(file, "rw").use { raf ->
+            val held = try {
+                raf.channel.tryLock()
+            } catch (_: java.nio.channels.OverlappingFileLockException) {
+                null
+            } ?: return busy
+            try {
+                return block()
+            } finally {
+                try {
+                    held.release()
+                } catch (_: Exception) {
+                }
             }
         }
     }

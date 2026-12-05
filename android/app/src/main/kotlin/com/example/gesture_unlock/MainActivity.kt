@@ -776,7 +776,14 @@ class MainActivity : FlutterActivity() {
     // offline on another machine.
 
     private fun deviceHmac(data: ByteArray): ByteArray {
-        val key = (keyStore.getKey(DEVICE_HMAC_ALIAS, null) as? SecretKey) ?: generateHmacKey()
+        // Made only if there is none: an existing db0 that can't be read is
+        // an error, never replaced (that would lose every vault it binds).
+        val key = KeyGuard.existingOrNew(
+            DEVICE_HMAC_ALIAS,
+            { keyStore.containsAlias(DEVICE_HMAC_ALIAS) },
+            { keyStore.getKey(DEVICE_HMAC_ALIAS, null) as? SecretKey },
+            ::generateHmacKey,
+        )
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(key)
         return mac.doFinal(data)

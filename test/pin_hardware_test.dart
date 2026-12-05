@@ -24,6 +24,26 @@ class _RefusingMeasure extends FixedDeviceBinding {
   Future<Duration> measureRound() async => throw Exception('keystore busy');
 }
 
+/// The same keys as `FixedDeviceBinding()`, but the second hardware key
+/// (`db1`) fails: a keystore that refuses it, or can't make it.
+class _ChainFails extends FixedDeviceBinding {
+  @override
+  Future<Uint8List> chain(Uint8List input, int n) async => throw KeystoreUnavailableException('db1 refused');
+}
+
+/// db1 refuses its first use, then works.
+class _ChainFailsOnce extends FixedDeviceBinding {
+  bool _failed = false;
+  @override
+  Future<Uint8List> chain(Uint8List input, int n) async {
+    if (!_failed) {
+      _failed = true;
+      throw KeystoreUnavailableException('db1 busy');
+    }
+    return super.chain(input, n);
+  }
+}
+
 VaultItem _meta(String id) => VaultItem(
       id: id,
       title: '$id.bin',
@@ -202,6 +222,50 @@ void main() {
       await s.close();
       expect(await tryPin('real-pin-34'), isTrue, reason: 'upgraded at the next unlock');
       expect(await tryPin('real-pin-34'), isFalse);
+    });
+
+    test('db1 failing: a vault from before 3.4 still opens, un-upgraded and with no slot written; later it upgrades', () async {
+      await fixture('v34.bin');
+      final before = await file.readAsBytes();
+      final failing = VaultCrypto(binding: _ChainFails(), pinParams: KdfParams.testing, growChunks: 8);
+      final s = (await VaultContainer(file, failing).unlockWithPin(pb('real-pin-34')))!;
+      expect(s.debugHardwareUnknown, isTrue);
+      expect(s.pinSlotRewritten, isFalse);
+      expect(s.entries.single.item.id, 'r0');
+      await s.close();
+      final after = await file.readAsBytes();
+      expect(after.sublist(0, ContainerLayout.chunkSize), before.sublist(0, ContainerLayout.chunkSize),
+          reason: 'not a byte of the header changed: no hardware-cost slot, no PIN slot written');
+      // A wrong PIN can't be told from a PIN under the key that can't be
+      // used now: an error, not "no match".
+      await expectLater(VaultContainer(file, failing).unlockWithPin(pb('wrong-pin-1')), throwsA(isA<KeystoreUnavailableException>()));
+      expect(await tryPin('real-pin-34'), isTrue, reason: 'upgraded once db1 works');
+    });
+
+    test('db1 failing only for a moment: an existing hardware-cost slot is never replaced', () async {
+      // The real vault is upgraded, its decoy (still under the old key) is not.
+      await fixture('v34.bin');
+      expect(await tryPin('real-pin-34'), isTrue);
+      final header = (await file.readAsBytes()).sublist(0, ContainerLayout.chunkSize);
+      // Reading the slot fails, then db1 works again within the same unlock.
+      final flaky = VaultCrypto(binding: _ChainFailsOnce(), pinParams: KdfParams.testing, growChunks: 8);
+      final d = (await VaultContainer(file, flaky).unlockWithPin(pb('decoy-pin-34')))!;
+      expect(d.pinSlotRewritten, isFalse, reason: 'not upgraded while the cost is unknown');
+      await d.close();
+      expect((await file.readAsBytes()).sublist(0, ContainerLayout.chunkSize), header,
+          reason: 'a new hardware-cost slot would have orphaned the real vault');
+      expect(await tryPin('real-pin-34'), isFalse, reason: 'the real vault still opens');
+      expect(await tryPin('decoy-pin-34'), isTrue);
+    });
+
+    test('db1 failing on an upgraded vault: an error, never "wrong PIN"', () async {
+      final s = await VaultContainer.create(file, crypto, pin: pb('12345678'), initialChunks: 16);
+      await s.close();
+      final failing = VaultCrypto(binding: _ChainFails(), pinParams: KdfParams.testing, growChunks: 8);
+      for (final pin in ['12345678', '87654321']) {
+        await expectLater(VaultContainer(file, failing).unlockWithPin(pb(pin)), throwsA(isA<KeystoreUnavailableException>()), reason: pin);
+      }
+      expect(await tryPin('12345678'), isFalse, reason: 'nothing was changed by the failed attempts');
     });
 
     test('a torn write of the PIN slot itself: the pending copy still opens', () async {

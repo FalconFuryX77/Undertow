@@ -124,18 +124,21 @@ after forcing an unlock of the phone itself, with time and tools.
 - The keystore holds the device-binding keys (`db0`, made by every
   version, and `db1`, made by v3.4 and later), a key the settings storage
   creates at first start, and, once upload-while-locked has been used, its
-  key (`rc0`).
+  key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`, are
+  deleted on start.)
 - **Exports.** Since v3.4 each export goes where the user picks, and the
   vault lists it (inside the vault) so it can be deleted from there. To be
   able to delete it after the app's process has ended, the app keeps
-  Android's lasting permission for that document until it is deleted;
-  Android's own list of such permissions names the exported documents, as
-  the documents themselves do. Exports made before v3.4 sit in the app's
-  own folder on shared storage (`Android/data/…/files/Download`), which the
-  Files app doesn't show; "What I exported" lists them and deletes them.
-  They are listed in every vault, because nothing says which vault made
-  them. (Keys from the old fingerprint unlock, `k0`–`k3`,
-  are deleted on start.)
+  Android's lasting permission for that document until it is deleted from
+  the vault's list. Android keeps its own list of such permissions, outside
+  the app, and it names the exported documents (as the documents
+  themselves do) until then; a copy the user deletes or moves elsewhere
+  stays in Android's list until it is removed from the vault's list.
+  Exports made before v3.4 sit in the app's own folder on shared storage
+  (`Android/data/…/files/Download`), which the Files app doesn't show;
+  "What I exported" lists them and deletes them. They are listed in
+  **every vault, a decoy included**, because nothing says which vault made
+  them: someone shown the decoy sees their names.
 - If the phone is seized **while the vault is unlocked**, keys are in RAM:
   every file key, the decoy's keys, the backup keys and the recording keys
   are loaded when the vault opens (**not yet** loaded per file), and Dart
@@ -179,6 +182,20 @@ after forcing an unlock of the phone itself, with time and tools.
   vault), guesses at that PIN still cost one fast hardware operation. The
   vault suggests setting such a duress PIN again. A duress PIN that falls
   opens the vault that set it, as its PIN would.
+- **A copy taken before the upgrade.** The old key `db0` stays on the
+  phone (the rollback guard's state file is sealed under it, and slots not
+  yet upgraded need it). So a copy of the vault file taken before the
+  upgrade, together with root on the same phone, can still be guessed at
+  the old speed: one fast `db0` operation per guess. The slow step protects
+  a PIN from the moment its slot is rewritten, and only copies made after
+  that.
+- **If the phone's keystore fails** on the new key (it refuses, or can't
+  make it), a vault set up before v3.4 still opens with its PIN, without
+  being upgraded, and is upgraded at a later unlock. Such a failure is
+  shown as an error ("The phone's key store did not answer") and is not
+  counted as a wrong PIN, so it never starts a lockout; it also means that
+  while the keystore keeps failing, PINs tried at the lock screen are not
+  counted either.
 - **Android 14 and older:** the hardware key keeps working while the phone
   is locked, because Android's documentation lists bugs in Android 12 to 14
   where keys made "unlocked only" were deleted when the screen lock was

@@ -84,7 +84,9 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
             ? 'Not recognised.'
             : isChecking
                 ? 'Checking…'
-                : 'Enter your PIN.';
+                : provider.keystoreTrouble
+                    ? "The phone's key store did not answer. Try again."
+                    : 'Enter your PIN.';
 
     return Scaffold(
       appBar: AppBar(

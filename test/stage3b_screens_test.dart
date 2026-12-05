@@ -2,6 +2,7 @@
 // exported", and the export list kept inside the vault.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -22,6 +23,12 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:provider/provider.dart';
 
 import 'support/pins.dart';
+
+/// db1 refuses (a keystore that fails, or can't make the key).
+class _ChainFails extends FixedDeviceBinding {
+  @override
+  Future<Uint8List> chain(Uint8List input, int n) async => throw KeystoreUnavailableException('db1 refused');
+}
 
 void main() {
   late Directory tmp;
@@ -85,6 +92,32 @@ void main() {
     expect(unlock.shortPinSuggested, isFalse);
   });
 
+  test('a keystore failure is not a wrong PIN: no lockout count, a plain message; a later unlock works', () async {
+    await vault.create(pin: pb('12345678'), initialChunks: 16);
+    await vault.lock();
+    final broken = VaultService(
+      crypto: VaultCrypto(binding: _ChainFails(), pinParams: KdfParams.testing, growChunks: 8, minPinLength: 6),
+      storageDir: () async => tmp,
+    );
+    final auth = AuthService();
+    final u = UnlockProvider(
+      vaultService: broken,
+      authService: auth,
+      shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+      afterLock: () async {},
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    for (var i = 0; i < UnlockProvider.maxFailedAttempts + 1; i++) {
+      expect(await u.verifyPin(pb('12345678')), isFalse);
+      expect(u.keystoreTrouble, isTrue);
+    }
+    expect(await auth.getFailedAttempts(), 0, reason: 'never counted');
+    expect(await auth.getLockoutEndTime(), isNull, reason: 'no lockout');
+    u.dispose();
+    expect(await unlock.verifyPin(pb('12345678')), isTrue, reason: 'with the keystore back, it opens');
+    expect(unlock.keystoreTrouble, isFalse);
+  });
+
   testWidgets('the suggestion is one line in the vault, and it can be dismissed', (t) async {
     phone(t);
     await t.runAsync(() async {
@@ -125,7 +158,9 @@ void main() {
     expect(find.text('Screen lock: none'), findsOneWidget);
     expect(find.textContaining('anyone holding it can use it'), findsOneWidget);
     expect(find.text('Vault key: Software only'), findsOneWidget);
-    expect(find.textContaining('stops working while the phone is locked'), findsOneWidget);
+    expect(find.textContaining('With no screen lock, nothing stops the key being used'), findsOneWidget,
+        reason: 'with no screen lock the phone is never locked');
+    expect(find.textContaining('only while the phone is unlocked'), findsNothing);
     expect(find.text('Accessibility services: Screen Helper'), findsOneWidget);
     expect(find.text('Keyboard: Fancy Keys (installed separately)'), findsOneWidget);
     await t.scrollUntilVisible(find.text('Android 16 · security patch 2026-11-05'), 200);
@@ -133,6 +168,32 @@ void main() {
     expect(find.byType(Switch), findsNothing, reason: 'nothing to change here');
     await t.pumpAndSettle();
     await t.pump(const Duration(seconds: 1)); // the window-protection timer of an earlier lock
+  });
+
+  testWidgets('This phone: the vault key line for a locked phone, on Android 15+ and on 14 and older', (t) async {
+    phone(t);
+    PhoneFacts facts(int sdk) => PhoneFacts(
+          screenLock: true,
+          keyLevel: 'tee',
+          unlockedOnly: sdk >= 35,
+          accessibility: const [],
+          keyboard: 'Keys',
+          keyboardIsSystem: true,
+          release: '$sdk',
+          sdk: sdk,
+          patch: '2026-11-05',
+        );
+    await t.pumpWidget(app(PhoneScreen(key: const Key('a'), load: () async => facts(35))));
+    await t.pump();
+    expect(find.text('Screen lock: set'), findsOneWidget);
+    expect(find.textContaining('works only while the phone is unlocked'), findsOneWidget);
+    expect(find.textContaining('With no screen lock'), findsNothing);
+    await t.pumpWidget(app(PhoneScreen(key: const Key('b'), load: () async => facts(34))));
+    await t.pump();
+    expect(find.textContaining('keeps working while the phone is locked; Android 15 and later'), findsOneWidget);
+    expect(find.textContaining('works only while the phone is unlocked'), findsNothing);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 1));
   });
 
   testWidgets('What I exported: delete one, honest about a copy out of reach, delete all, old folder', (t) async {

@@ -52,7 +52,14 @@ queue_files() { # files waiting in the queue; "gone" if the app itself isn't the
   if printf '%s' "$out" | grep -q "unknown package"; then echo gone; return; fi
   printf '%s\n' "$out" | grep -v "No such file" | grep -c . || true
 }
-puts() { [ -n "$SERVER_LOG" ] && grep -c '"PUT /v1/pieces/[^"]*" 20[01]' "$SERVER_LOG" || echo "?"; }
+# Piece uploads in the server's log since this run started: "<requests> <distinct pieces>".
+LOG_FROM=1
+puts() {
+  [ -n "$SERVER_LOG" ] || { echo "? ?"; return; }
+  local lines; lines="$(tail -n +"$LOG_FROM" "$SERVER_LOG" | grep -oE '"PUT /v1/pieces/[0-9a-f]+ HTTP/1.1" 20[01]' || true)"
+  echo "$(printf '%s' "$lines" | grep -c . || true) $(printf '%s' "$lines" | grep -oE 'pieces/[0-9a-f]+' | sort -u | grep -c . || true)"
+}
+[ -n "$SERVER_LOG" ] && LOG_FROM=$(( $(wc -l < "$SERVER_LOG") + 1 ))
 
 python tool/slow_proxy.py "$RELAY_PORT" 8080 "$RATE" > build/tmp/slow_proxy.log 2>&1 &
 RELAY=$!
@@ -75,7 +82,10 @@ l="$(wait_line "phase0 uploading" 240)" || { fails_in_log; bad "the background j
 MAIN0="$(main_pid)"
 sh input keyevent KEYCODE_HOME
 PUTS0="$(puts)"
-say "$l; pressed Home (pid $MAIN0); uploads on the server so far: $PUTS0; files queued: $(queue_files)"
+say "$l; pressed Home (pid $MAIN0); piece uploads so far (requests, distinct pieces): $PUTS0; files queued: $(queue_files)"
+# Before the lock nothing was cut off, so every piece went up once.
+set -- $PUTS0
+[ "$1" = "$2" ] || bad "pieces were sent more than once before the lock ($1 requests for $2 pieces)"
 for _ in $(seq 1 40); do [ "$(main_pid)" != "$MAIN0" ] && break; sleep 0.25; done
 [ "$(main_pid)" != "$MAIN0" ] || bad "the main process $MAIN0 did not end on the lock"
 say "main process $MAIN0 ended"
@@ -93,7 +103,7 @@ while :; do
   sleep 2
 done
 ELAPSED=$(( $(date +%s) - START ))
-say "queue empty $ELAPSED s after the lock; uploads on the server now: $(puts) (were $PUTS0)"
+say "queue empty $ELAPSED s after the lock; piece uploads now (requests, distinct pieces): $(puts) (were $PUTS0)"
 [ -n "$SEEN" ] || say "note: no new main process was seen (it may have come and gone between checks)"
 
 sh am start -n "$ACT" >/dev/null

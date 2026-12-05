@@ -74,7 +74,21 @@ Every item marked **security** was a flaw in all earlier versions.
   the vault says so in one line. A PIN slot is now always written twice
   (first to a spare place in its record, then over the old one), so a
   write cut off half-way can no longer leave a vault that no PIN opens.
-  That was possible before, for any PIN change.
+  That was possible before, for any PIN change. Limits: the old key (`db0`)
+  stays on the phone, because the rollback guard and slots not yet
+  upgraded need it, so a copy of the vault file taken before the upgrade,
+  with root on the same phone, can still be guessed at the old speed; the
+  slow step protects a PIN from the moment its slot is rewritten. Until a
+  duress PIN set earlier is set again, it can be guessed at the old speed,
+  and it opens the vault that set it.
+- **security** A failure of the phone's keystore is no longer a wrong PIN.
+  Before, it counted towards the lockout like one. Now it is shown as "The
+  phone's key store did not answer. Try again." and not counted. If the new
+  key fails, a vault set up before v3.4 still opens with its PIN, without
+  being upgraded (it upgrades at a later unlock), and nothing is written to
+  its header. The app never makes a new hardware key over one that exists
+  but can't be read just then (that would have lost every vault sealed
+  under it); before, a `db0` that read as nothing was silently replaced.
 - **security** PINs are typed on the app's own keypad, everywhere: the
   lock screen, setup, moving a vault in, the PIN check and new-PIN dialogs
   in Settings, and the stop code. Before, they went through the phone's
@@ -100,7 +114,12 @@ Every item marked **security** was a flaw in all earlier versions.
   and deletes the half-written copy before the lock completes, now also
   when the copy is a picked document, and the copy is listed before its
   first byte is written, so none is left unlisted (checked on the emulator
-  through Android's own picker, `tool/saf_export_test.sh`).
+  through Android's own picker, `tool/saf_export_test.sh`). Two traces:
+  exports made before v3.4 are listed in every vault, a decoy included,
+  because nothing says which vault made them; and Android's own list of
+  the app's lasting document permissions (kept so a copy can be deleted
+  after the app's process has ended) names each exported document until it
+  is deleted from the vault's list.
 - "This phone", in Settings: whether a screen lock is set, where the
   vault's hardware key lives (StrongBox, TEE or software), which
   accessibility services are on, which keyboard is in use and whether it
@@ -123,6 +142,12 @@ Every item marked **security** was a flaw in all earlier versions.
   stalls the relay causes, and the queue is empty about nine and a half
   minutes after the lock, with the app not opened; the vault then finds
   everything on the server.
+- Uploading while locked: one upload pass at a time. The one-off job
+  started after an offline backup and the periodic job could run together,
+  and each sent every piece, so each went up twice (seen on the emulator:
+  every piece answered "created", then "already there"). A file lock now
+  lets one pass run, across processes too; a job that finds one running
+  tries again later.
 
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 

@@ -10,6 +10,7 @@ import '../services/shake_detector.dart';
 import '../services/vault_service.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
+import '../vault/platform_keys.dart' show KeystoreUnavailableException;
 import '../vault/vault_container.dart';
 
 /// Drives unlocking and locking: PIN entry, lockout after failed attempts,
@@ -163,6 +164,10 @@ class UnlockProvider extends ChangeNotifier {
   /// can dismiss). In memory only; cleared by the next lock.
   bool shortPinSuggested = false;
 
+  /// The last check failed because the phone's keystore did not answer (not
+  /// a wrong PIN, not counted). The lock screen says so.
+  bool keystoreTrouble = false;
+
   void dismissShortPinSuggestion() {
     shortPinSuggested = false;
     notifyListeners();
@@ -177,6 +182,7 @@ class UnlockProvider extends ChangeNotifier {
     }
     // Busy before the first await, so a burst of submissions can't get
     // several guesses in flight at once.
+    keystoreTrouble = false;
     state = UnlockState.authenticating;
     notifyListeners();
     // A lockout may have started while a vault was open (refused PIN
@@ -216,7 +222,17 @@ class UnlockProvider extends ChangeNotifier {
         await _onSuccessfulUnlock();
         return true;
       }
-    } catch (_) {}
+    } on KeystoreUnavailableException {
+      // Not a wrong PIN: the phone's keystore failed. Counting it would let
+      // a flaky keystore lock the owner out of a vault it can't even test.
+      keystoreTrouble = true;
+      state = UnlockState.locked;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      // Anything else (a damaged or missing vault file) counts as a failed
+      // attempt, as before.
+    }
     try {
       await _onFailedAttempt();
     } finally {

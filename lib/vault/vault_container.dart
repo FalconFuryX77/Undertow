@@ -508,12 +508,16 @@ class VaultContainer {
           keys.wipe();
           if (duress == null || !await session._executeDuress(duress.$1, duress.$2)) {
             await session.close();
+            // Only the pre-3.4 key could be tried: whether this PIN opens a
+            // slot under the current key can't be known. An error, not "no".
+            final unknown = session._hwUnknown;
+            if (unknown != null) throw unknown;
             return null;
           }
           session.openedByDuress = true;
           return session;
         }
-        if (hit.rewrite && !crypto.legacyWrites) {
+        if (hit.rewrite && !crypto.legacyWrites && session._hwUnknown == null) {
           try {
             await session._writePinSlot(hit.record, await session._writeKey(keys), hit.vk);
             session.pinSlotRewritten = true;
@@ -541,7 +545,16 @@ class VaultContainer {
     final salt = _readAt(raf, 0, ContainerLayout.saltLen);
     final session = VaultSession._(this, raf, salt);
     try {
-      if (!crypto.legacyWrites) session._rounds = await session._readHwSlot();
+      if (!crypto.legacyWrites) {
+        try {
+          session._rounds = await session._readHwSlot();
+        } on KeystoreUnavailableException catch (e) {
+          // Unknown, not absent: the slot may be there and unreadable just
+          // now. Only the pre-3.4 key is tried, nothing is upgraded, and no
+          // hardware-cost slot is written (it could replace a real one).
+          session._hwUnknown = e;
+        }
+      }
     } catch (_) {
       await session.close();
       rethrow;
@@ -653,6 +666,14 @@ class VaultSession {
   /// PIN guess), from its hardware-cost slot; null until it has one.
   int? _rounds;
 
+  /// Set when the hardware-cost slot couldn't be read because the keystore
+  /// failed: whether the container has a hardware cost is then unknown
+  /// (three states: known rounds, known absent, unknown).
+  KeystoreUnavailableException? _hwUnknown;
+
+  /// Tests: the keystore failed when this session tried the hardware key.
+  bool get debugHardwareUnknown => _hwUnknown != null;
+
   /// Tests: the hardware cost read from (or written to) this container.
   int? get debugHardwareRounds => _rounds;
 
@@ -706,6 +727,9 @@ class VaultSession {
   Future<int> _ensureHwSlot() async {
     final have = _rounds;
     if (have != null) return have;
+    // Never write a slot when it is unknown whether one is there.
+    final unknown = _hwUnknown;
+    if (unknown != null) throw unknown;
     final rounds = HardwareCost.roundsFor(await _crypto.binding.measureRound());
     final plain = Uint8List(ContainerLayout.hwSlotPlain);
     plain[0] = 1;

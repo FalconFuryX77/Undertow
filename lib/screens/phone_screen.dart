@@ -57,9 +57,19 @@ class _PhoneScreenState extends State<PhoneScreen> {
           'and try PINs faster elsewhere.',
       _ => 'Every PIN try runs about a second of work under this key.',
     };
-    final locked = f.unlockedOnly
-        ? ' On this Android version the key also stops working while the phone is locked.'
-        : ' On this Android version the key keeps working while the phone is locked (Android 15 and later stop that).';
+    final String locked;
+    if (!f.screenLock) {
+      // With no screen lock the phone is never locked.
+      locked = ' With no screen lock, nothing stops the key being used whenever the phone is on.';
+    } else if (f.unlockedOnly) {
+      // Set when the key is made; a key made before an update to 15 keeps
+      // working while locked, and this can't be read back from the key.
+      locked = ' On Android 15 and later the app makes this key so that it works only while the phone is '
+          'unlocked (a key made before the phone was updated to 15 keeps working while it is locked).';
+    } else {
+      locked = ' On this Android version the key keeps working while the phone is locked; Android 15 and later '
+          'can stop that.';
+    }
     return '$where$locked';
   }
 

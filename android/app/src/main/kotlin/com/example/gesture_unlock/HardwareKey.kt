@@ -41,9 +41,12 @@ object HardwareKey {
 
     private const val MAX_ROUNDS = 1_000_000
 
+    /** The key; made only if there is none (see [KeyGuard]). */
     @Synchronized
-    fun key(ks: KeyStore): SecretKey {
-        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+    fun key(ks: KeyStore): SecretKey =
+        KeyGuard.existingOrNew(ALIAS, { ks.containsAlias(ALIAS) }, { ks.getKey(ALIAS, null) as? SecretKey }) { create(ks) }
+
+    private fun create(ks: KeyStore): SecretKey {
         val strong = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) generate(strongBox = true) else null
         } catch (_: Exception) {

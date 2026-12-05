@@ -55,17 +55,36 @@ class HardwareCost {
   }
 }
 
+/// The phone's keystore did not do what was asked (refused, failed to make
+/// a key, or answered nothing usable). Says nothing about the PIN: it must
+/// never be counted as a wrong guess.
+class KeystoreUnavailableException implements Exception {
+  final Object? cause;
+  KeystoreUnavailableException([this.cause]);
+  @override
+  String toString() => 'KeystoreUnavailableException: $cause';
+}
+
 const _channel = MethodChannel('app.vault/keys');
 
 class AndroidDeviceBinding implements DeviceBinding {
+  /// One keystore call: any failure becomes [KeystoreUnavailableException].
+  static Future<T> _call<T>(String method, Map<String, Object?> args, bool Function(T?) ok) async {
+    final T? out;
+    try {
+      out = await _channel.invokeMethod<T>(method, args);
+    } on PlatformException catch (e) {
+      throw KeystoreUnavailableException('${e.code}: ${e.message}');
+    } on MissingPluginException catch (e) {
+      throw KeystoreUnavailableException(e);
+    }
+    if (!ok(out)) throw KeystoreUnavailableException('$method gave no usable answer');
+    return out as T;
+  }
+
   @override
   Future<Uint8List> bind(Uint8List input) async {
-    final out = await _channel.invokeMethod<Uint8List>('deviceHmac', {
-      'data': input,
-    });
-    if (out == null || out.length != 32) {
-      throw StateError('device binding unavailable');
-    }
+    final out = await _call<Uint8List>('deviceHmac', {'data': input}, (o) => o != null && o.length == 32);
     // Channel results are read-only views; copy so callers can wipe them.
     return Uint8List.fromList(out);
   }
@@ -73,20 +92,13 @@ class AndroidDeviceBinding implements DeviceBinding {
   @override
   Future<Uint8List> chain(Uint8List input, int rounds) async {
     if (rounds < 1) throw ArgumentError.value(rounds, 'rounds');
-    final out = await _channel.invokeMethod<Uint8List>('hwChain', {
-      'data': input,
-      'rounds': rounds,
-    });
-    if (out == null || out.length != 32) {
-      throw StateError('device binding unavailable');
-    }
+    final out = await _call<Uint8List>('hwChain', {'data': input, 'rounds': rounds}, (o) => o != null && o.length == 32);
     return Uint8List.fromList(out);
   }
 
   @override
   Future<Duration> measureRound() async {
-    final ns = await _channel.invokeMethod<int>('hwMeasure');
-    if (ns == null || ns <= 0) throw StateError('device binding unavailable');
+    final ns = await _call<int>('hwMeasure', {}, (o) => o != null && o > 0);
     return Duration(microseconds: (ns / 1000).ceil());
   }
 }
