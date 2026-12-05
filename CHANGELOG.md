@@ -149,6 +149,91 @@ Every item marked **security** was a flaw in all earlier versions.
   lets one pass run, across processes too; a job that finds one running
   tries again later.
 
+### The backup server can no longer rewrite history (Stage 4a)
+
+The backup server is not trusted: it may drop, reorder or replay what it
+stores, or have things put into it. These are flaws of every earlier
+version.
+
+- **security** A server could roll back a phone's own backup history. If
+  it dropped the newest records, the phone's next upload was refused, the
+  phone took the server's shorter history as the truth and carried on on
+  top of it: whatever the dropped records said was gone, unnoticed. It
+  could also swap an older record for junk, or drop records while the
+  phone was settling its locked-upload queue. Now each vault remembers,
+  inside the vault, the last position of the backup's history the server
+  confirmed, for every phone, with a digest of everything up to it. A
+  history that is shorter, or differs anywhere before that point, is
+  refused: nothing is sent on top, nothing on the phone changes, and the
+  Backup screen says so until you have read it. Restore, version history
+  and freeing space refuse it too. A phone that has never seen the
+  backup (a new phone being restored) still can't tell.
+- **security** The order of changes between phones was whatever the server
+  said, so it could bring back a deleted file, undo an edit, or decide
+  which of two edits won. Now the order comes from what each sealed change
+  says it replaces: a version is replaced by any version that names it as
+  its parent and ended by any deletion that names it, whatever order the
+  server lists them in. When two phones edit the same version without
+  seeing each other's edit, the one with the later time (as the phone that
+  made it says, sealed) is current, the same on every phone, and the other
+  is kept in Version history as a conflict copy, never pruned. An edit
+  made while another phone deleted the same version survives the deletion.
+  A restore says how many files had such a conflict.
+- **security** Someone with the upload-only login (the locked phone's
+  queue keeps one; with root it can be lifted, along with the names of the
+  pieces waiting in the queue) could put junk under a piece's name before
+  the phone uploaded it. The server then answered "already stored", the
+  phone believed the file was backed up, and the file could not be
+  restored. Now the phone checks what the server holds under every name
+  against what it sealed (the digest; failing that, the piece must open
+  with the backup's keys), during every backup and, for what the locked
+  queue sent, at the next settling. Junk is replaced and an alarm says how
+  many pieces were affected. The server lets a phone's full login replace
+  only a piece that an upload-only login stored, and keeps the replaced
+  bytes aside instead of deleting them (a restore falls back to them), so
+  no login can destroy anything this way. Junk the server won't replace
+  leaves that file not backed up, with its own alarm. Pieces stored before
+  this version count as final.
+- **security** "Start over" kept the same recovery code for the new
+  account, so a recovery code that might have been seen could never be
+  replaced, and keys never really rotated. Now "Start over" shows a new
+  recovery code to write down and confirm, moves the vault to a new
+  account with new keys, and closes the old account, so the old code and
+  the old keys open nothing new. Before closing the old account it brings
+  back into the vault the files only the backup held (not what revoked
+  phones did), uploads everything (originals too, even with "Full size only
+  on Wi-Fi" on), and checks the new backup is complete: every item current
+  at the version this phone sent, with its manifest and every piece on the
+  server. If anything is missing the old account is kept, and "Finish
+  starting over" sends what was missing. Version history stays with the old
+  account and goes with it.
+- **security** A "Start over" interrupted after the code was checked but
+  before the new account existed went on, the next time, to back up to the
+  old account and then close it, emptying the only backup. It now makes the
+  new account first.
+- **security** When a recovery code opened more than one account on the
+  server, the app restored the one the server listed last. Now it restores
+  none and says why: one code opens one account since this version.
+- **security** Pruning ("Free up server space") went by the dates the
+  phones' clocks wrote into the history, so a phone with its clock set
+  years back could make a deletion old enough to remove at once. It now
+  goes by the server's own dates; a change the server didn't date is kept.
+- "Ignore what a revoked phone did" was in the code but nowhere in the
+  app. Restoring now offers it, and "Start over" uses it. A file restored
+  that way, or as the backup was on an earlier date, is sent again by the
+  next backup, so the backup holds what the vault holds.
+- A deleted file stayed on the server until the next "Free up server
+  space". Version history now has "Remove from the backup now" for a file
+  deleted from the vault and the backup: its pieces (except those another
+  file shares) are deleted at once, with the recovery code. The screen says
+  what it can't do: a server that kept copies may still have the encrypted
+  pieces, and the backup's history still shows that something was saved
+  and deleted, and when.
+- Nothing sealed changes: backups made by earlier versions restore (tested
+  with one made by the previous code), and phones on earlier versions can
+  share a backup with this one; they keep the old weaknesses. The server
+  gains a column and a table, created in place on start.
+
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
 Every item marked **security** was a flaw in all earlier versions.

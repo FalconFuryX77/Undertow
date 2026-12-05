@@ -146,11 +146,14 @@ void main() {
         ..insert(0, r);
     }
 
+    /// Lists the record last, and dates it after everything else: a server
+    /// that lies about the order lies about its clock too.
     void moveToEnd(MemoryServer s, String device, int counter) {
       final r = s.log.firstWhere((r) => r.device == device && r.counter == counter);
       s.log
         ..remove(r)
         ..add(r);
+      s.times[r.seq] = DateTime.now().toUtc().add(const Duration(hours: 1));
     }
 
     test('a deleted file does not come back when the server puts the deletion first', () async {
@@ -183,6 +186,27 @@ void main() {
       final c = await phone(s, 'C');
       final out = await c.restoreAll(await Directory.systemTemp.createTemp('n2'));
       expect(await out.single.readAsString(), 'second');
+      expect(c.conflictedFiles, 0, reason: 'an edit of a version is not a conflict with it');
+    });
+
+    test('an edit replaces what it names even when the editing phone\'s clock is behind', () async {
+      final s = MemoryServer();
+      final a = await phone(s, 'A');
+      await put(a, 'f', 'first');
+      final v1 = await versionOf(a, 'f');
+      // Phone B's clock is an hour behind: its edit says it was made before
+      // the version it edits. What it names as its parent decides.
+      final body = LogBody(
+        device: 'B',
+        counter: 1,
+        prevHash: '',
+        time: DateTime.now().subtract(const Duration(hours: 1)),
+        ops: [LogOp.put(file: 'f', version: 'v2', manifestId: 'm' * 64, parent: v1)],
+      );
+      s.append('B', 1, await c.seal(keys.log, body.encode(), utf8.encode('log:B:1')));
+      final reader = await phone(s, 'C');
+      expect(await versionOf(reader, 'f'), 'v2');
+      expect(reader.conflictedFiles, 0);
     });
 
     test('a true concurrent edit on two phones: the same winner whatever the order, the other kept', () async {

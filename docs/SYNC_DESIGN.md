@@ -183,6 +183,38 @@ sealed with aad = "log" ‖ device ‖ counter
   the server dropped or reordered records, and the client raises an alarm.
   Withholding the *newest* records is only detectable against a state the
   client has already seen. That's the usual limit without a trusted third party.
+- **Confirmed positions** (v3.4). Each vault's journal (inside the vault)
+  keeps, for every phone's chain, the last position the server confirmed:
+  by accepting an append, or by showing it in a log that verified. With it
+  goes a digest of the whole chain up to there (SHA-256 over the previous
+  digest and each record's hash), so the position pins every record
+  before it, not only the last one. A log that is shorter than a confirmed
+  position, or differs anywhere before it, raises `RollbackException`:
+  nothing is appended on top and nothing is remembered from it, and the app
+  shows an alarm. Records only put in the locked queue are not confirmed,
+  so the server may be behind them when the queue is settled; it may not be
+  behind what it confirmed. Before v3.4 the phone, when the server refused
+  an append because it had dropped records, took the server's shorter
+  chain as the truth and appended over the gap; the settling of the queue
+  dropped this phone's remembered position altogether; and an earlier
+  record swapped for junk passed, because only the last record's hash was
+  remembered and the record after junk isn't link-checked (below). A
+  journal kept by earlier code is settled the old way once (its position
+  for this phone may count queued records), then the new way.
+- **Order between phones** (v3.4). What is current comes from the sealed
+  records, never from the order the server lists them in: a version is
+  replaced by any `PUT` that names it as `parent`, ended by any `DEL` that
+  names it, and a phone's later version (by its own counter) replaces its
+  earlier one. What is left are the file's *heads*. One head is the
+  current version. Several heads are a real conflict (two phones edited
+  without seeing each other's edit): the one with the latest sealed time,
+  then device, counter and version id, is current, so every phone picks
+  the same; the others are conflict copies (see §12). Before v3.4 the log
+  was replayed in the server's order, so the server could put a deletion
+  before the version it deleted (the file came back), an edit before the
+  version it replaced (the edit was undone), or pick the winner of a
+  conflict. The server's own dates (`created_at` on each record) are used
+  for pruning only.
 - **Records that can't be read** (v3.3). Anyone holding an upload-only
   login (§9), or the server, can append a record that isn't sealed under
   `K_log`. Until v3.3 one such record made the whole log fail to verify, so
@@ -212,13 +244,14 @@ device key.
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
-| `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have |
-| `PUT /v1/pieces/{id}` | Upload one piece. Idempotent: `201` new, `200` already stored. Request carries `Content-Digest: sha-256=…`; the server verifies it and echoes the stored digest |
+| `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others |
+| `PUT /v1/pieces/{id}` | Upload one piece. Idempotent: `201` new, `200` already stored, never overwritten, and the stored digest is echoed. Request carries `Content-Digest: sha-256=…`; the server verifies it. With `Replace-Digest: sha-256=…` (full logins only, v3.4) it replaces a piece an upload-only login stored, if that is the digest stored; the old bytes are set aside, not deleted (`409` for any other piece, `403` from an upload-only login) |
+| `GET /v1/pieces/{id}/asides` · `GET /v1/pieces/{id}?aside=…` | Digests of bytes set aside under the id, and those bytes (full logins only, v3.4) |
 | `GET /v1/uploads/{id}` · `PATCH /v1/uploads/{id}` | Resume *within* a piece: the server reports how many bytes it holds; `PATCH` appends a part at `Upload-Offset` (409 with the right offset if wrong). Once `Upload-Length` is reached, the whole piece must match `Piece-Digest` (else 422 and the partial data is discarded) before it is committed |
 | `GET /v1/pieces/{id}` | Download, with `Range` support for resuming |
 | `GET /v1/pieces?after=…` | Paged listing (id, size, created), used for pruning |
 | `POST /v1/pieces/delete` | Delete unreferenced pieces. Refused for device tokens in append-only mode |
-| `POST /v1/log` · `GET /v1/log?after=seq` | Append a record / read records |
+| `POST /v1/log` · `GET /v1/log?after=seq` | Append a record / read records (each with the server's `created_at`, v3.4) |
 
 Storage: PostgreSQL holds accounts, devices, tokens, the piece index
 (`account, id, size, sha256, created`) and the log. MinIO holds piece bytes
@@ -242,6 +275,23 @@ When a file is added (or a note saved) with the vault unlocked:
 **The server is the source of truth for which pieces exist.** If the journal
 loses progress (crash between checkpoints), the next "missing?" query costs a
 few hundred bytes and nothing is re-sent.
+
+**But not for what they hold** (v3.4). Anyone with an upload-only login
+(§9), or the server, can put anything under any piece name. Sealing is
+deterministic (§4), so the phone knows the SHA-256 of what it would send.
+For every piece the server says it has, the phone compares the stored
+digest with its own; if they differ it downloads the piece and tries to
+open it (a genuine piece sealed another way, by an older version, still
+opens and matches its name). Anything else is junk: it is counted, raises
+an alarm in the app, and is replaced (`Replace-Digest`, §7). The server
+allows that only for a piece an upload-only login stored, and keeps the
+replaced bytes aside; a restore that finds a piece that won't open tries
+them. A piece the server won't replace means the file is not committed
+(`UntrustedPieceException`) and the app says the backup can't be trusted
+to hold it. Before v3.4 "already stored" was believed, and such a file was
+reported backed up but could not be restored. Against a server older than
+v3.4, which reports no digests, every piece it already has is downloaded
+and opened.
 
 ### 8.1 Riding short pockets of signal
 
@@ -322,6 +372,11 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   anything still queued itself, then reads its own chain from the server and
   checks which queued versions and deletions arrived. Whatever didn't (the
   queue was wiped, or a record was lost) is backed up again directly.
+  Since v3.4 it also checks the pieces the queue sent: the vault noted the
+  SHA-256 of each when it sealed it, and a file with a piece the server
+  lacks or holds junk under (put there first with the same upload-only
+  login) is backed up again as a newer version, whose upload replaces the
+  junk (§8). The app raises an alarm when there was junk.
 - **Emergency stop**, for a tense moment, without unlocking anything:
   "Clear cache" in Video Trimmer's menu, or the stop code typed on the lock
   screen (it looks like a wrong PIN). Either shreds the queue and its state,
@@ -371,6 +426,11 @@ QR image itself.
 **Old phone gone (recovery):** on a new phone, enter the server address and
 the 24-word phrase. The phrase derives the recovery key, which registers this
 device, and `K_wrap`, which unwraps SRK from the escrow by trial decryption.
+The server is asked which accounts list the recovery key. Since v3.4 a code
+opens one account ("start over" makes a new code for the new account), so
+if the server names more than one, nothing is restored: choosing would be
+up to the server, which could hand back an old account it kept. (Before,
+the one the server listed last was taken.)
 Then the phone reads the log from the latest checkpoint, downloads previews
 first if bandwidth is poor, then originals (with `Range` resume), and checks
 each file's `mac` before importing it into the local vault.
@@ -380,8 +440,20 @@ each file's `mac` before importing it into the local vault.
    device you don't recognise in the list (the seized phone could have paired
    one before you acted). The server refuses their credentials from then on,
    and the attacker can't re-register because they don't have RS.
-2. Rotate SRK to a new epoch, wrapped under RS. Everything uploaded afterwards
-   is under keys the seized phone never had.
+2. Rotate the keys: **"Start over on a new account"** (as built, v3.4). The
+   vault gets a new account with a new SRK, a new device key and a new
+   recovery code, shown and confirmed first. Before anything changes, the
+   old code is checked and files only the old backup holds come back into
+   the vault, leaving out what revoked phones wrote. Then everything is
+   uploaded under the new keys (originals too), the new backup is checked
+   complete (every item current at the version this phone sent, its
+   manifest and every piece on the server), and only then is the old
+   account closed. Old versions are not carried over. After it, the old
+   code and the old keys open nothing new; what the server did with the old
+   account's data is up to the server (see THREAT_MODEL A5). Before v3.4
+   the new account kept the old code, nothing checked the new backup, and
+   a run interrupted before the new account existed later backed up to the
+   old account and then closed it.
 3. Anything the seized phone could already read (its own vault, and data it
    had downloaded) stays exposed. Revocation stops future access only.
 
@@ -416,18 +488,38 @@ This mirrors the container's "4 records, can't tell how many are used":
 - **Deletes:** a DEL hides the file. Its pieces stay until pruning, after a
   retention period (default 30 days).
 - **Conflicts:** photos, video and audio never change after capture, so only
-  notes can conflict. Two versions with the same parent → keep both and show
-  a "conflict copy". Delete vs. edit → the edit wins (never lose data silently).
+  notes (and renames) can conflict. Two phones editing the same version
+  without seeing each other's edit leave two heads (§6): as built (v3.4),
+  the one with the later sealed time is current on every phone, the other
+  is listed in Version history as a conflict copy, can be restored as a
+  copy, and is never pruned; a restore says how many files had one. Delete
+  vs. edit → the edit wins, whatever order the server lists them in (never
+  lose data silently).
 - **Pruning** ("Free up server space" in the app): a device with SRK
-  verifies the whole log, keeps every current version and every version
-  replaced or deleted less than the retention period ago (7, 30, 90 or 365
-  days; 30 by default), reads all their manifests, then deletes every piece
-  none of them references, and only if the server dated it before the
-  retention cut-off too, so another phone's upload still under way keeps its
-  pieces. If the log fails verification or a kept manifest can't be read,
-  nothing is deleted. Only clients can do this; the server can't see
-  references. The log itself is never pruned, so history still lists removed
-  versions (as no longer on the server).
+  verifies the whole log, keeps every current version (conflict copies
+  included) and every version replaced or deleted less than the retention
+  period ago (7, 30, 90 or 365 days; 30 by default), reads all their
+  manifests, then deletes every piece none of them references, and only if
+  the server dated it before the retention cut-off too, so another phone's
+  upload still under way keeps its pieces. If the log fails verification or
+  a kept manifest can't be read, nothing is deleted. Only clients can do
+  this; the server can't see references. The log itself is never pruned, so
+  history still lists removed versions (as no longer on the server).
+  When a version was replaced or deleted is the server's date of the record
+  that did it (v3.4); a version the server didn't date is kept. Before, the
+  date came from the writing phone's clock, so a phone with its clock set
+  back could make a deletion old enough to prune at once.
+- **Remove from the backup now** (v3.4, in Version history): for a file
+  deleted from the vault and from the backup, deletes its manifests and
+  every piece of it no version of another file uses, at once, with the
+  recovery code. Refused while any version of it is current. A server that
+  kept copies still has them, and the log still shows that a file was
+  saved and deleted, and when.
+- **Ignoring a revoked phone** (v3.4 in the app): "Restore files from the
+  backup" can leave out everything written by phones the server lists as
+  revoked; "Start over" does so when it brings files back. A file restored
+  that way, or as of an earlier date, is not current in the backup, so the
+  next backup sends it again as a newer version of what was restored.
 - **Version history** (in the app): every file the log has seen, with each
   version current, replaced or deleted; any version still on the server can
   be restored as a copy next to the current file.
@@ -501,7 +593,7 @@ real phone network, and the previews' effect on it.
 | M0 | Commit the container work; test it on a real phone (keystore, decoy). **Done** |
 | M1 | Server (Compose: FastAPI, Postgres, S3), piece + log API, failure harness, CLI client. **Done: 31 server tests; the Compose stack runs with Postgres and SeaweedFS (S3), and behind Caddy with HTTPS; a flaky-link proxy and a CLI client exist** |
 | M2 | `sync_core` and automatic backup in the app (mode A). **Done: on change, on unlock, when a network appears, with retries; over Tor through Orbot** |
-| M3 | Restore, recovery code, revocation, key rotation. **Done in the app (restore on a new phone, restore missing files "as of" a time, devices and revocation, "start over" on a new account). Pairing by QR code is not built** |
+| M3 | Restore, recovery code, revocation, key rotation. **Done in the app (restore on a new phone, restore missing files "as of" a time or ignoring revoked phones, devices and revocation, "start over" on a new account with a new recovery code). Pairing by QR code is not built** |
 | M4 | Previews. **Done (§5)** |
 | M5 | Locked outbox (mode B) and offload. **Not built: design under discussion (§9)** |
 | M6 | Version history UI, pruning, append-only mode; measurements published. **Done (§12, §14)** |

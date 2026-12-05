@@ -218,6 +218,11 @@ Runs or seizes the server that stores synced material.
 | Content-defined piece boundaries are keyed, so piece sizes don't fingerprint known files | Built |
 | Piece sizes padded to buckets (Padmé) | Built |
 | Change log records chained per device, so reordering or dropping records in the middle is detected (checked on restore) | Built |
+| Each vault remembers the last position of every phone's chain the server confirmed, with a digest of everything before it; a log that is shorter or differs before that point is refused with an alarm, and nothing is added on top | Built (v3.4). Before, a server that dropped the newest records made the phone carry on from the shorter history, and an earlier record swapped for junk went unnoticed |
+| Which version is current comes from what each sealed change says it replaces, not from the order the server lists changes in | Built (v3.4). Before, the server's order decided, so it could bring back a deleted file or undo an edit |
+| What the server holds under each piece name is checked against what the phone sealed, during backup and for what the locked queue sent; junk is replaced (the server keeps the replaced bytes aside) and an alarm raised | Built (v3.4). Before, junk put there first by an upload-only login made a file unrestorable while the phone reported it backed up |
+| Pruning goes by the server's dates, not a phone's clock | Built (v3.4) |
+| A recovery code that opens more than one account restores none, so the server can't choose which account comes back | Built (v3.4) |
 | "Append-only" server mode (the default): phones can upload but not delete; only the recovery key can delete | Built |
 
 **What the server learns:** the account, the registered devices, IP addresses
@@ -225,7 +230,14 @@ and timing of every request, the number and padded sizes of stored pieces,
 total storage used, and which pieces were uploaded together (timing
 correlation). It can refuse service, delete data (unless append-only mode is on
 and the operator is honest), or withhold the newest records. Withholding is
-detected only against a newer state the client has already seen.
+detected only against a state the vault has already seen: a phone being
+restored from the recovery code has seen nothing, so a server that keeps an
+old copy of an account (or of all of it, under a new id) can hand that copy
+to a new phone undetected. It can also show different phones different but
+self-consistent histories; each phone only checks against what it saw.
+Closing an account ("Start over") asks the server to delete it; a server
+that keeps copies still has them, encrypted under keys that no longer
+open anything new.
 
 ### A6. Network observer
 ISP, state-level monitoring, or a hostile Wi-Fi network.
@@ -249,7 +261,7 @@ and the device's credentials.
 | Devices never hold the recovery secret (shown once when backup is set up); only it can revoke devices or let a revoked one back in | Built |
 | Revocation lists every registered device, so any device the seized phone paired before revocation can be cut off too | Server |
 | Revoking the seized device from another device stops all further server access | Server |
-| Rotating the sync key protects everything uploaded afterwards | Planned |
+| Rotating the keys protects everything uploaded afterwards: "Start over" moves the vault to a new account with a new sync key, device key and recovery code, checks the new backup is complete, then closes the old account | Built (v3.4). Before, "Start over" kept the old recovery code, so a code that had been seen stayed good |
 | Append-only mode stops the seized device from deleting server copies | Built |
 
 **Residual risk:** anything the seized device could already read stays exposed.
@@ -311,6 +323,9 @@ the 256-bit path in the URL they can't read from it.
 | Clipboard | Copy inside the vault stays in the vault's own clipboard, in the app's memory, and is dropped on lock. Text sent out with "Copy to phone" is marked sensitive and cleared after a minute or on lock, but a keyboard's own clipboard history may keep it. Text pasted in from outside stays on the phone's clipboard, and in any keyboard history, as it was. The recovery code can't be copied. |
 | Backup accounts per vault (by design) | Each vault that backs up has its own account, so whoever runs the server can count them (from the same address, unless over Tor). Acceptable because the server is yours; nothing on the phone shows it, and a decoy's recovery code can only reach the decoy's account. See [SYNC_DESIGN.md §11](SYNC_DESIGN.md#11-decoys-and-sync). |
 | Pruning with several phones | Freeing up server space deletes pieces that only old versions used. If another phone backs up the same content at that very moment and finds those pieces still there, its new version can lose them; a restore then refuses that file (every file is checked end to end) rather than return it wrong. |
+| Conflicting edits | When two phones edit the same version of a note without seeing each other's edit, the later one by the phones' own (sealed) clocks is current; a phone whose clock runs ahead wins such conflicts. The other edit is kept in Version history as a conflict copy and is never pruned. |
+| Pieces stored before v3.4 | The server marks which pieces an upload-only login stored only from v3.4 on. Junk stored that way before cannot be replaced: the phone finds it, raises an alarm and does not mark that file backed up. "Start over" moves the vault to a clean account. |
+| Replaced pieces | A phone's full login can replace a piece an upload-only login stored. The server keeps the old bytes aside (counted in the account's space) and a restore falls back to them, so nothing is lost, but a phone in the wrong hands can make the server hold junk under such a name until the owner's next backup replaces it again. |
 | Moving a vault | Anyone holding the moved copy *and* its transfer code can open the vaults in it without a PIN until the new phone finishes the move. The code is shown once and never stored. |
 | Tor | Backups over Tor go through Orbot's local proxy; if Orbot isn't running the app refuses rather than falling back. Trust in Orbot is assumed. |
 | Container format needs external review | It is a composition of standard primitives (see [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)) and hasn't been reviewed by a third party. |
@@ -321,6 +336,5 @@ Closed since the review of 2026-11-16: duress PIN, rollback detection, PIN
 normalisation, recording-key rotation (daily, with structureless staging
 files), clipboard handling, padded backup log records, chain-head checks,
 restore "as of" a time, manifests for very large
-files, sandboxed image decoding, and nested decoys. ("Ignoring a revoked
-phone's changes" was listed here before; the engine can do it but no screen
-offers it yet.)
+files, sandboxed image decoding, nested decoys, and (v3.4) ignoring a
+revoked phone's changes when restoring.
