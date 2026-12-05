@@ -364,6 +364,9 @@ class MainActivity : FlutterActivity() {
                         "triggers" to RecorderService.triggers,
                         "armedKey" to RecorderService.armedKeyId,
                         "recordingKey" to RecorderService.recordingKeyId,
+                        "capture" to RecorderService.captureMode,
+                        "video" to RecorderService.video,
+                        "photos" to RecorderService.photos,
                     ),
                 )
                 "arm" -> {
@@ -374,7 +377,8 @@ class MainActivity : FlutterActivity() {
                             .putExtra(RecorderService.EXTRA_ALWAYS_LISTEN, call.argument<Boolean>("alwaysListen") ?: false)
                             .putExtra(RecorderService.EXTRA_BUTTON, call.argument<Int>("button") ?: -1)
                             .putExtra(RecorderService.EXTRA_PRESSES, call.argument<Int>("presses") ?: 3)
-                            .putExtra(RecorderService.EXTRA_ASSIST, call.argument<Boolean>("assist") ?: false),
+                            .putExtra(RecorderService.EXTRA_ASSIST, call.argument<Boolean>("assist") ?: false)
+                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false),
                     )
                     result.success(true)
                 }
@@ -414,7 +418,7 @@ class MainActivity : FlutterActivity() {
                     // way round, a rotation in between would offer the part
                     // that was just started.
                     val listed = RecorderService.stagingDir(this).listFiles()
-                    val active = setOfNotNull(RecorderService.activeFile, VaultCamera.activeFile)
+                    val active = setOfNotNull(RecorderService.activeFile, VaultCamera.activeFile, HiddenCamera.activeFile)
                     val files = listed
                         ?.filter { it.isFile && it.name.endsWith(".bin") && it !in active }
                         ?.sortedBy { it.lastModified() }
@@ -438,6 +442,14 @@ class MainActivity : FlutterActivity() {
                         }
                         if (kind == RecordingReader.Kind.VIDEO) {
                             mapOf("video" to true)
+                        } else if (kind == RecordingReader.Kind.PHOTO) {
+                            // Not whole (the phone died as it was written): nothing to keep.
+                            val photo = RecordingReader.openPhoto(file, pub, key)
+                            if (photo == null) {
+                                mapOf("empty" to true)
+                            } else {
+                                mapOf("photo" to true, "data" to photo.second, "startedAt" to photo.first)
+                            }
                         } else if (rec == null) {
                             null
                         } else if (rec.frames.isEmpty() || rec.sampleRate == 0) {
@@ -515,7 +527,8 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun isActive(f: File) = f == RecorderService.activeFile || f == VaultCamera.activeFile
+    private fun isActive(f: File) =
+        f == RecorderService.activeFile || f == VaultCamera.activeFile || f == HiddenCamera.activeFile
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun probeMedia(data: ByteArray): Map<String, Any?> {

@@ -83,4 +83,6 @@ dependencies {
     implementation("androidx.media3:media3-muxer:1.9.2")
     // Uploading while the vault is locked (Outbox): runs when a network appears.
     implementation("androidx.work:work-runtime-ktx:2.10.1")
+    // Rules that need no phone (CaptureKeys): cd android && ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
 }

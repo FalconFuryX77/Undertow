@@ -18,6 +18,15 @@ class RecorderStatus {
   final String? armedKey;
   final String? recordingKey;
 
+  /// Armed with the capture keys (see [TriggerSettings.capture]).
+  final bool capture;
+
+  /// What is recording is a video from the capture keys, not audio.
+  final bool video;
+
+  /// Photos the capture keys have taken since the recorder was started.
+  final int photos;
+
   const RecorderStatus({
     this.armed = false,
     this.recording = false,
@@ -26,6 +35,9 @@ class RecorderStatus {
     this.triggers = 0,
     this.armedKey,
     this.recordingKey,
+    this.capture = false,
+    this.video = false,
+    this.photos = 0,
   });
 }
 
@@ -77,15 +89,27 @@ class OpenedRecording {
   /// This vault's, but a video from the camera: it is too big for memory
   /// and moves in through [VaultRecorder.openVideo] instead.
   final bool video;
+
+  /// This vault's, and a photo from the capture keys: [data] is its JPEG.
+  final bool photo;
   const OpenedRecording(this.data, this.ext, this.startedAt, this.duration, this.complete)
       : empty = false,
-        video = false;
+        video = false,
+        photo = false;
+  const OpenedRecording.photo(this.data, this.startedAt)
+      : ext = 'jpg',
+        duration = Duration.zero,
+        complete = true,
+        empty = false,
+        video = false,
+        photo = true;
   OpenedRecording.empty({this.video = false})
       : data = Uint8List(0),
         ext = '',
         startedAt = DateTime.fromMillisecondsSinceEpoch(0),
         duration = Duration.zero,
         complete = false,
+        photo = false,
         empty = !video;
 }
 
@@ -112,6 +136,9 @@ class VaultRecorder {
       triggers: (m['triggers'] as num?)?.toInt() ?? 0,
       armedKey: m['armedKey'] as String?,
       recordingKey: m['recordingKey'] as String?,
+      capture: m['capture'] == true,
+      video: m['video'] == true,
+      photos: (m['photos'] as num?)?.toInt() ?? 0,
     );
   }
 
@@ -136,6 +163,7 @@ class VaultRecorder {
         'button': trigger.button,
         'presses': trigger.presses,
         'assist': trigger.assist,
+        'capture': trigger.capture,
       });
 
   /// Whether the assistant-button entry point is switched on, and whether
@@ -184,6 +212,12 @@ class VaultRecorder {
     if (m == null) return null;
     if (m['video'] == true) return OpenedRecording.empty(video: true);
     if (m['empty'] == true) return OpenedRecording.empty();
+    if (m['photo'] == true) {
+      return OpenedRecording.photo(
+        m['data'] as Uint8List,
+        DateTime.fromMillisecondsSinceEpoch((m['startedAt'] as num).toInt()),
+      );
+    }
     return OpenedRecording(
       m['data'] as Uint8List,
       m['ext'] as String,
@@ -356,17 +390,24 @@ class TriggerSettings {
   /// this app chosen as the phone's digital assistant app).
   final bool assist;
 
-  const TriggerSettings({this.button = -1, this.presses = 3, this.assist = false});
+  /// Capture keys: instead of counting presses of one button, the two do
+  /// different things. Up starts a video with sound, and stops it. Down
+  /// takes a photo, every press another. [button] and [presses] are then
+  /// unused.
+  final bool capture;
+
+  const TriggerSettings({this.button = -1, this.presses = 3, this.assist = false, this.capture = false});
 
   static const TriggerSettings standard = TriggerSettings();
   static const int minPresses = 2;
   static const int maxPresses = 6;
   static const String extraKey = 'rec.trigger';
 
-  bool get usesVolume => button != 0;
+  /// The counted-press trigger is in use (not in capture keys mode).
+  bool get usesVolume => !capture && button != 0;
 
   /// At least one way to trigger it.
-  bool get isUsable => usesVolume || assist;
+  bool get isUsable => capture || usesVolume || assist;
 
   static TriggerSettings of(VaultSession s) {
     final m = s.extras[extraKey];
@@ -377,16 +418,18 @@ class TriggerSettings {
       button: button.clamp(-1, 1),
       presses: presses.clamp(minPresses, maxPresses),
       assist: m['assist'] == true,
+      capture: m['capture'] == true,
     );
   }
 
   Future<void> save(VaultSession s) =>
-      s.putExtra(extraKey, {'button': button, 'presses': presses, 'assist': assist});
+      s.putExtra(extraKey, {'button': button, 'presses': presses, 'assist': assist, if (capture) 'capture': true});
 
-  TriggerSettings copyWith({int? button, int? presses, bool? assist}) => TriggerSettings(
+  TriggerSettings copyWith({int? button, int? presses, bool? assist, bool? capture}) => TriggerSettings(
         button: button ?? this.button,
         presses: presses ?? this.presses,
         assist: assist ?? this.assist,
+        capture: capture ?? this.capture,
       );
 
   String get volumeLabel => button > 0 ? 'Volume-up' : 'Volume-down';
@@ -395,6 +438,7 @@ class TriggerSettings {
   /// assistant button".
   String describe() {
     final parts = [
+      if (capture) 'the volume keys',
       if (usesVolume) '${volumeLabel.toLowerCase()} ×$presses',
       if (assist) 'the assistant button',
     ];
@@ -403,8 +447,12 @@ class TriggerSettings {
 
   @override
   bool operator ==(Object other) =>
-      other is TriggerSettings && other.button == button && other.presses == presses && other.assist == assist;
+      other is TriggerSettings &&
+      other.button == button &&
+      other.presses == presses &&
+      other.assist == assist &&
+      other.capture == capture;
 
   @override
-  int get hashCode => Object.hash(button, presses, assist);
+  int get hashCode => Object.hash(button, presses, assist, capture);
 }

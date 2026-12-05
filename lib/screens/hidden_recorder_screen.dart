@@ -7,6 +7,9 @@ import '../providers/unlock_provider.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/vault_service.dart';
 import '../vault/vault_container.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'camera_screen.dart' show ensurePermission;
 import 'recorder_screen.dart';
 import '../theme/ui.dart';
 
@@ -99,6 +102,11 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
           return;
         }
         if (!mounted) return;
+        if (_trigger.capture && !await ensurePermission(context, Permission.camera)) {
+          _setError('The camera permission is needed for photos and video.');
+          return;
+        }
+        if (!mounted) return;
         final session = context.read<VaultService>().session;
         if (session == null) return;
         await _arm(session);
@@ -143,6 +151,16 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
     });
     await t.save(session);
     if (_armedHere) await _arm(session);
+  }
+
+  /// Capture keys on or off. The camera permission is asked for here, with
+  /// the app on screen: it can't be asked for with the screen off.
+  Future<void> _setCapture(bool on) async {
+    if (on && !await ensurePermission(context, Permission.camera)) {
+      _setError('The camera permission is needed for photos and video.');
+      return;
+    }
+    await _setTrigger(_trigger.copyWith(capture: on));
   }
 
   Future<void> _setAssist(bool on) async {
@@ -243,9 +261,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 switchKey: const Key('hidden-armed'),
                 detailKey: const Key('hidden-state'),
                 icon: _recordingHere ? Icons.fiber_manual_record_rounded : Icons.screen_lock_portrait_outlined,
-                title: '${_capitalised(what)} records',
+                title: _trigger.capture ? 'The volume keys capture' : '${_capitalised(what)} records',
                 detail: _recordingHere
-                    ? 'Recording now. ${_capitalised(what)} to stop.'
+                    ? (_trigger.capture ? 'Recording now. Volume-up to stop.' : 'Recording now. ${_capitalised(what)} to stop.')
                     : _armedHere
                         ? 'Armed. Works with the screen off.'
                         : 'Off',
@@ -255,14 +273,25 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
               UiSwitchRow(
                 icon: Icons.vibration_rounded,
                 title: 'Buzz to confirm',
-                detail: 'One buzz when it starts, two when it stops.',
+                detail: _trigger.capture
+                    ? 'A tick for a photo, one buzz when a video starts, two when it stops.'
+                    : 'One buzz when it starts, two when it stops.',
                 value: _vibrate,
                 onChanged: _busy ? null : _setVibrate,
               ),
             ]),
             UiGroup(label: 'Trigger', dividerIndent: 16, children: [
-              _setting('Volume button', _volumeChoice()),
-              _setting('Presses', _pressesChoice()),
+              UiSwitchRow(
+                switchKey: const Key('trigger-capture'),
+                title: 'Capture keys',
+                detail: 'Up starts a video, and stops it. Down takes a photo.',
+                value: _trigger.capture,
+                onChanged: _busy ? null : _setCapture,
+              ),
+              if (!_trigger.capture) ...[
+                _setting('Volume button', _volumeChoice()),
+                _setting('Presses', _pressesChoice()),
+              ],
               UiSwitchRow(
                 switchKey: const Key('trigger-assist'),
                 title: 'Assistant button',
@@ -283,6 +312,17 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 child: Text(_error!, key: const Key('hidden-error'), style: Ui.detail(color: Ui.alert)),
               ),
             UiGroup(label: 'How it works', dividerIndent: 16, children: [
+              if (_trigger.capture) ...[
+                _point('Photo', 'With the screen off, press volume-down. Every press takes another photo, '
+                    'also while a video is recording. Nothing appears on the screen.'),
+                _point('Video', 'Press volume-up once and a video with sound starts at once. Press volume-up '
+                    'again to stop it.'),
+                _point('No second chances', 'A press always does something: there is no check for accidental '
+                    'presses, so a pocket can take photos. An unwanted photo costs less than a missed one.'),
+                _point('What you get', 'The back camera, pointed wherever the phone points, with no preview. '
+                    'The first photo waits up to a second for the light to settle; the next ones are instant. '
+                    'No place is recorded.'),
+              ],
               if (_trigger.usesVolume)
                 _point('Volume', 'With the screen off, press ${_trigger.volumeLabel.toLowerCase()} '
                     '${_trigger.presses} times quickly (about half a second per press). Do it again to stop. '
@@ -299,8 +339,13 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
               _point('Unlock soon after', 'Until you unlock this vault, its recordings wait, encrypted, '
                   "in the app's storage. Nobody can play them, but a forensic examination of the phone could "
                   "show that recordings exist that the vault you opened can't read."),
-              _point('Android shows it', 'The green microphone dot appears while recording, and the system '
-                  'lists the app as running. If music or a video is playing, the volume keys control that instead.'),
+              _point('Android shows it', _trigger.capture
+                  ? 'A green dot appears on the screen while the microphone or camera is in use, the system '
+                      'lists the app as running, and its privacy log records each use. While armed, the volume '
+                      'keys do not change the volume with the screen off. If music or a video is playing, they '
+                      'control that instead.'
+                  : 'The green microphone dot appears while recording, and the system '
+                      'lists the app as running. If music or a video is playing, the volume keys control that instead.'),
             ]),
           ],
         ),
