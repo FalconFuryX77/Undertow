@@ -231,6 +231,52 @@ class SyncApi {
     return r['deleted'] as int;
   }
 
+  /// Whether a log record this client appends is on the server once
+  /// [appendLog] returns. False for an API that only queues it for later
+  /// (the app's locked upload), whose records are not confirmed yet.
+  bool get confirmsAppends => true;
+
+  /// The SHA-256 (hex) of what the server holds under each of [ids] that it
+  /// has, or null if this server doesn't say (one older than Stage 4a).
+  Future<Map<String, String>?> stored(List<String> ids) async {
+    final out = <String, String>{};
+    for (var i = 0; i < ids.length; i += 500) {
+      final batch = ids.sublist(i, ids.length < i + 500 ? ids.length : i + 500);
+      final r = await _json('POST', '/v1/pieces/missing', body: {'ids': batch}, headers: await _auth());
+      final d = r['digests'];
+      if (d is! Map) return null;
+      d.forEach((k, v) => out[k as String] = v as String);
+    }
+    return out;
+  }
+
+  /// Replaces what the server holds under [id] (whose SHA-256 is
+  /// [replacing]) with [data]. The server allows it only for a piece an
+  /// upload-only login put there, keeps the old bytes set aside rather than
+  /// deleting them, and answers 409 otherwise. Returns the stored SHA-256.
+  Future<String> replacePiece(String id, Uint8List data, {required String replacing}) async {
+    final req = http.Request('PUT', _u('/v1/pieces/$id'))
+      ..headers.addAll(await _auth())
+      ..headers['Content-Digest'] = 'sha-256=:${base64Encode(await sha256(data))}:'
+      ..headers['Replace-Digest'] = 'sha-256=:${base64Encode(unhex(replacing))}:'
+      ..headers['Content-Type'] = 'application/octet-stream'
+      ..bodyBytes = data;
+    final r = await _send(req);
+    if (r.statusCode != 200 && r.statusCode != 201) throw ApiException(r.statusCode, r.body);
+    return (jsonDecode(r.body) as Map<String, dynamic>)['sha256'] as String;
+  }
+
+  /// SHA-256s of bytes the server set aside under [id] when a piece was
+  /// replaced (see [replacePiece]); empty if none, or the server doesn't
+  /// keep any.
+  Future<List<String>> asides(String id) async {
+    final req = http.Request('GET', _u('/v1/pieces/$id/asides'))..headers.addAll(await _auth());
+    final r = await _send(req);
+    if (r.statusCode == 404) return const [];
+    if (r.statusCode != 200) throw ApiException(r.statusCode, r.body);
+    return ((jsonDecode(r.body) as Map<String, dynamic>)['asides'] as List).cast<String>();
+  }
+
   Future<List<String>> missing(List<String> ids) async {
     final out = <String>[];
     for (var i = 0; i < ids.length; i += 500) {
@@ -278,8 +324,10 @@ class SyncApi {
     return (offset: j['offset'] as int, done: j['done'] as bool);
   }
 
-  Future<Uint8List> getPiece(String id, {int from = 0}) async {
-    final req = http.Request('GET', _u('/v1/pieces/$id'))..headers.addAll(await _auth());
+  /// [aside]: the bytes set aside under [id] with that SHA-256 (see [asides]).
+  Future<Uint8List> getPiece(String id, {int from = 0, String? aside}) async {
+    final req = http.Request('GET', _u('/v1/pieces/$id', aside == null ? null : {'aside': aside}))
+      ..headers.addAll(await _auth());
     if (from > 0) req.headers['Range'] = 'bytes=$from-';
     final r = await _send(req);
     if (r.statusCode != 200 && r.statusCode != 206) throw ApiException(r.statusCode, r.body);
@@ -294,6 +342,10 @@ class SyncApi {
     return r['seq'] as int;
   }
 
+  /// When the server says it took each log record (by `seq`), from the
+  /// last [readLog]. The server's clock, not a phone's: pruning goes by it.
+  final Map<int, DateTime> logTimes = {};
+
   Future<List<({int seq, String device, int counter, Uint8List record})>> readLog({int after = 0}) async {
     final out = <({int seq, String device, int counter, Uint8List record})>[];
     var cursor = after;
@@ -303,6 +355,8 @@ class SyncApi {
       if (r.statusCode != 200) throw ApiException(r.statusCode, r.body);
       final recs = (jsonDecode(r.body) as Map<String, dynamic>)['records'] as List;
       for (final x in recs.cast<Map<String, dynamic>>()) {
+        final at = x['created_at'];
+        if (at is String) logTimes[x['seq'] as int] = parseServerTime(at);
         out.add((
           seq: x['seq'] as int,
           device: x['device_id'] as String,

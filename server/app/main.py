@@ -26,7 +26,7 @@ from starlette.requests import ClientDisconnect
 
 from .blobstore import BlobStore, LocalBlobStore, S3BlobStore
 from .config import Settings
-from .db import Account, Challenge, Device, LogRecord, Piece, Token, make_sessionmaker, utcnow
+from .db import Account, Challenge, Device, LogRecord, Piece, PieceAside, Token, make_sessionmaker, utcnow
 from .security import (
     b64d,
     b64e,
@@ -254,13 +254,14 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
 
     def require_uploader(
         db: DB, authorization: Annotated[str | None, Header()] = None
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
         tok = _device_token(db, authorization)
-        return tok.account_id, tok.device_id
+        return tok.account_id, tok.device_id, tok.scope
 
-    # Everything, or (Uploader) only adding pieces and log records.
+    # Everything, or (Uploader) only adding pieces and log records. An
+    # Uploader is (account, device, scope): "full" or "upload".
     Caller = Annotated[tuple[str, str], Depends(require_device)]
-    Uploader = Annotated[tuple[str, str], Depends(require_uploader)]
+    Uploader = Annotated[tuple[str, str, str], Depends(require_uploader)]
 
     def check_piece_id(piece_id: str) -> None:
         if not PIECE_ID.match(piece_id):
@@ -480,6 +481,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         def _delete() -> None:
             for pid in db.scalars(select(Piece.id).where(Piece.account_id == account_id)).all():
                 blobs.delete(account_id, pid)
+            delete_asides(db, account_id)
             db.execute(delete(Piece).where(Piece.account_id == account_id))
             db.execute(delete(LogRecord).where(LogRecord.account_id == account_id))
             db.execute(delete(Token).where(Token.account_id == account_id))
@@ -556,14 +558,14 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             db.rollback()
             raise HTTPException(413, "account quota exceeded")
 
-    def store_piece(db: Session, acct: Account, piece_id: str, data: bytes, digest: bytes) -> dict:
+    def store_piece(db: Session, acct: Account, piece_id: str, data: bytes, digest: bytes, provisional: bool = False) -> dict:
         reserve_quota(db, acct.id, len(data))
         try:
             blobs.put(acct.id, piece_id, data)
         except Exception:
             db.rollback()
             raise
-        db.add(Piece(account_id=acct.id, id=piece_id, size=len(data), sha256=digest.hex()))
+        db.add(Piece(account_id=acct.id, id=piece_id, size=len(data), sha256=digest.hex(), provisional=provisional))
         try:
             db.commit()
         except IntegrityError:
@@ -571,6 +573,43 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             existing = db.get(Piece, (acct.id, piece_id))
             return {"done": True, "created": False, "sha256": existing.sha256 if existing else digest.hex()}
         return {"done": True, "created": True, "sha256": digest.hex()}
+
+    def aside_key(piece_id: str, sha: str) -> str:
+        return f"{piece_id}.aside.{sha}"
+
+    def replace_piece(db: Session, acct: Account, existing: Piece, data: bytes, digest: bytes) -> dict:
+        """Puts [data] under the piece id in place of what an upload-only
+        login stored there. The old bytes are set aside, never deleted: an
+        append-only account loses nothing, whoever asks."""
+        reserve_quota(db, acct.id, len(data))
+        old = blobs.get(acct.id, existing.id)
+        try:
+            if old is not None:
+                blobs.put(acct.id, aside_key(existing.id, existing.sha256), old)
+            blobs.put(acct.id, existing.id, data)
+        except Exception:
+            db.rollback()
+            raise
+        if old is not None and db.get(PieceAside, (acct.id, existing.id, existing.sha256)) is None:
+            db.add(PieceAside(account_id=acct.id, id=existing.id, sha256=existing.sha256, size=len(old)))
+        existing.sha256 = digest.hex()
+        existing.size = len(data)
+        existing.provisional = False
+        db.commit()
+        return {"sha256": digest.hex(), "created": False, "replaced": True}
+
+    def delete_asides(db: Session, account_id: str, piece_id: str | None = None) -> int:
+        """Deletes set-aside bytes (of one piece, or the whole account);
+        returns how many bytes they took."""
+        q = select(PieceAside).where(PieceAside.account_id == account_id)
+        if piece_id is not None:
+            q = q.where(PieceAside.id == piece_id)
+        freed = 0
+        for a in db.scalars(q).all():
+            blobs.delete(account_id, aside_key(a.id, a.sha256))
+            freed += a.size
+            db.delete(a)
+        return freed
 
     @app.get("/v1/uploads/{piece_id}")
     def upload_offset(piece_id: str, caller: Uploader, db: DB):
@@ -638,18 +677,25 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         if digest != expected_digest:
             raise HTTPException(422, "assembled piece does not match Piece-Digest; start again")
         acct = account_or_404(db, account_id)
-        result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest)
+        result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest, caller[2] == "upload")
         response.status_code = 201 if result["created"] else 200
         return {**result, "offset": len(data)}
 
     @app.post("/v1/pieces/missing")
     def missing(body: MissingRequest, caller: Uploader, db: DB):
+        """Which of the ids the server lacks. A full login also gets the
+        SHA-256 of what is stored under the others, to check against what
+        it sealed: an upload-only login can put anything under any id."""
         for pid in body.ids:
             check_piece_id(pid)
-        have = set(
-            db.scalars(select(Piece.id).where(Piece.account_id == caller[0], Piece.id.in_(body.ids))).all()
-        )
-        return {"missing": [pid for pid in body.ids if pid not in have]}
+        have = {
+            p.id: p.sha256
+            for p in db.scalars(select(Piece).where(Piece.account_id == caller[0], Piece.id.in_(body.ids))).all()
+        }
+        out: dict = {"missing": [pid for pid in body.ids if pid not in have]}
+        if caller[2] == "full":
+            out["digests"] = have
+        return out
 
     @app.put("/v1/pieces/{piece_id}")
     async def put_piece(
@@ -659,8 +705,11 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         caller: Uploader,
         db: DB,
         content_digest: Annotated[str | None, Header()] = None,
+        replace_digest: Annotated[str | None, Header()] = None,
     ):
         check_piece_id(piece_id)
+        if replace_digest is not None and caller[2] != "full":
+            raise HTTPException(403, "this token can only upload")
         data = await request.body()
         if len(data) > settings.max_piece_bytes:
             raise HTTPException(413, "piece too large")
@@ -671,17 +720,44 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
                 raise HTTPException(400, "Content-Digest mismatch (corrupted in transit)")
         account_id = caller[0]
         existing = db.get(Piece, (account_id, piece_id))
+        if existing is not None and replace_digest is not None:
+            # A phone found something else than it sealed under this id.
+            m = re.fullmatch(r"\s*sha-256=:([A-Za-z0-9+/=]+):\s*", replace_digest)
+            try:
+                named = base64.b64decode(m.group(1), validate=True).hex() if m else None
+            except ValueError:
+                named = None
+            if named != existing.sha256:
+                raise HTTPException(409, "the stored piece is not the one named in Replace-Digest")
+            if existing.sha256 == digest.hex():
+                return {"sha256": existing.sha256, "created": False}
+            if not existing.provisional:
+                raise HTTPException(409, "piece is final")
+            acct = account_or_404(db, account_id)
+            return await run_in_threadpool(replace_piece, db, acct, existing, data, digest)
         if existing is not None:
-            # Same content name → already stored. Idempotent: never overwritten.
+            # Same content name → already stored. Never overwritten this way;
+            # the digest tells the caller whether it is what they sent.
             response.status_code = 200
             return {"sha256": existing.sha256, "created": False}
         acct = account_or_404(db, account_id)
         # One worker thread does reserve → write → commit: the quota UPDATE
         # holds the account row's lock until the commit, and holding it across
         # an await let a second upload block the event loop on that lock.
-        result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest)
+        result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest, caller[2] == "upload")
         response.status_code = 201 if result["created"] else 200
         return {"sha256": result["sha256"], "created": result["created"]}
+
+    @app.get("/v1/pieces/{piece_id}/asides")
+    def piece_asides(piece_id: str, caller: Caller, db: DB):
+        """SHA-256s of bytes set aside under this id when it was replaced."""
+        check_piece_id(piece_id)
+        rows = db.scalars(
+            select(PieceAside)
+            .where(PieceAside.account_id == caller[0], PieceAside.id == piece_id)
+            .order_by(PieceAside.created_at)
+        ).all()
+        return {"asides": [a.sha256 for a in rows]}
 
     @app.get("/v1/pieces/{piece_id}")
     async def get_piece(
@@ -689,11 +765,18 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         caller: Caller,
         db: DB,
         range: Annotated[str | None, Header()] = None,
+        aside: str | None = None,
     ):
         check_piece_id(piece_id)
-        if db.get(Piece, (caller[0], piece_id)) is None:
-            raise HTTPException(404, "no such piece")
-        data = await run_in_threadpool(blobs.get, caller[0], piece_id)
+        if aside is not None:
+            if not re.fullmatch(r"[0-9a-f]{64}", aside) or db.get(PieceAside, (caller[0], piece_id, aside)) is None:
+                raise HTTPException(404, "no such piece")
+            key = aside_key(piece_id, aside)
+        else:
+            if db.get(Piece, (caller[0], piece_id)) is None:
+                raise HTTPException(404, "no such piece")
+            key = piece_id
+        data = await run_in_threadpool(blobs.get, caller[0], key)
         if data is None:
             raise HTTPException(404, "no such piece")
         headers = {"Accept-Ranges": "bytes", "Content-Type": "application/octet-stream"}
@@ -747,8 +830,9 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
                 if p is None:
                     continue
                 blobs.delete(acct.id, pid)
+                freed = p.size + delete_asides(db, acct.id, pid)
                 db.execute(
-                    update(Account).where(Account.id == acct.id).values(bytes_used=Account.bytes_used - p.size)
+                    update(Account).where(Account.id == acct.id).values(bytes_used=Account.bytes_used - freed)
                 )
                 db.delete(p)
                 deleted += 1
@@ -761,7 +845,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
 
     @app.post("/v1/log", status_code=201)
     def append_log(body: AppendLog, caller: Uploader, db: DB):
-        account_id, device_id = caller
+        account_id, device_id = caller[0], caller[1]
         try:
             record = b64d(body.record)
         except ValueError:
@@ -800,7 +884,15 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         ).all()
         return {
             "records": [
-                {"seq": r.seq, "device_id": r.device_id, "counter": r.counter, "record": b64e(r.record)}
+                {
+                    "seq": r.seq,
+                    "device_id": r.device_id,
+                    "counter": r.counter,
+                    "record": b64e(r.record),
+                    # The server's own clock: what pruning goes by, since a
+                    # phone's clock can be wrong or set back on purpose.
+                    "created_at": r.created_at.isoformat(),
+                }
                 for r in rows
             ]
         }

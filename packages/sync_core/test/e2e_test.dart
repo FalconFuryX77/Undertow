@@ -301,6 +301,34 @@ void main() {
     expect(engine.unreadableRecords, 1);
   });
 
+  test('junk put under a piece name with the upload login is caught, replaced and set aside (N10)', () async {
+    final (id, phrase) = await newAccount();
+    final engine = await engineFor(id, direct);
+    final data = noise(300 * 1024, 41);
+    // Whoever lifted the locked phone's upload login (and saw the piece
+    // names in its queue) is first, with junk.
+    final t = await engine.api.uploadToken();
+    final thief = SyncApi(direct)..useUploadToken(id.account, t.token);
+    final codec = PieceCodec(await id.keys());
+    final names = <String>[];
+    for (final r in engine.chunker.chunkBytes(data)) {
+      final name = await codec.idFor(Uint8List.sublistView(data, r.offset, r.end));
+      names.add(name);
+      await thief.putPiece(name, noise(r.length + 40, r.offset));
+    }
+    thief.close();
+    await engine.backupSource(MemorySyncSource(data), fileId: 'ev', meta: {'title': 'ev.bin'});
+    expect(engine.junkPieces.toSet(), names.toSet(), reason: 'every pre-filled piece was caught');
+    expect(await engine.api.asides(names.first), hasLength(1), reason: 'the junk is kept aside, not deleted');
+    final fresh = await engineFor(await recoverAccess(SyncApi(direct), id.account, phrase), direct);
+    final out = await fresh.restoreAll(Directory('${tmp.path}/n10'));
+    expect(await out.single.readAsBytes(), data);
+    // A second backup of the same content finds nothing wrong.
+    final again = await engineFor(id, direct);
+    await again.backupSource(MemorySyncSource(data), fileId: 'ev2', meta: {'title': 'ev2.bin'});
+    expect(again.junkPieces, isEmpty);
+  });
+
   test('a record sent after a junk one, chained to a record that never arrived, is still read', () async {
     final (id, _) = await newAccount();
     final engine = await engineFor(id, direct);

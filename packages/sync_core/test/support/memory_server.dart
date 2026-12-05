@@ -9,6 +9,19 @@ import 'package:sync_core/sync_core.dart';
 
 class MemoryServer {
   final Map<String, Uint8List> pieces = {};
+
+  /// Bytes set aside when a piece was replaced, by id, then SHA-256.
+  final Map<String, Map<String, Uint8List>> asides = {};
+
+  /// When the server took each record (by seq), as a real server reports.
+  final Map<int, DateTime> times = {};
+
+  /// Pieces that a full login may replace (the real server: ones an
+  /// upload-only login stored). Null: any.
+  Set<String>? replaceable;
+
+  /// Whether piece digests are reported (servers before Stage 4a don't).
+  bool reportsDigests = true;
   final List<({int seq, String device, int counter, Uint8List record})> log = [];
   int _seq = 0;
 
@@ -40,6 +53,7 @@ class MemoryServer {
     final last = log.where((r) => r.device == device).fold<int>(0, (a, r) => r.counter > a ? r.counter : a);
     if (counter != last + 1) throw ApiException(409, jsonEncode({'error': 'counter out of order', 'expected': last + 1}));
     log.add((seq: ++_seq, device: device, counter: counter, record: Uint8List.fromList(record)));
+    times[_seq] = DateTime.now().toUtc();
     return _seq;
   }
 }
@@ -73,7 +87,35 @@ class MemoryApi extends SyncApi {
       throw UnsupportedError('parts are not used against the memory server');
 
   @override
-  Future<Uint8List> getPiece(String id, {int from = 0}) async {
+  Future<Map<String, String>?> stored(List<String> ids) async {
+    if (!server.reportsDigests) return null;
+    return {
+      for (final id in ids)
+        if (server.pieces.containsKey(id)) id: hex(await sha256(server.pieces[id]!)),
+    };
+  }
+
+  @override
+  Future<String> replacePiece(String id, Uint8List data, {required String replacing}) async {
+    final had = server.pieces[id];
+    if (had == null || hex(await sha256(had)) != replacing) throw ApiException(409, 'not what you think');
+    if (server.replaceable != null && !server.replaceable!.contains(id)) throw ApiException(409, 'piece is final');
+    (server.asides[id] ??= {})[replacing] = had;
+    server.pieces[id] = Uint8List.fromList(data);
+    server.replaceable?.remove(id);
+    return hex(await sha256(data));
+  }
+
+  @override
+  Future<List<String>> asides(String id) async => [...?server.asides[id]?.keys];
+
+  @override
+  Future<Uint8List> getPiece(String id, {int from = 0, String? aside}) async {
+    if (aside != null) {
+      final a = server.asides[id]?[aside];
+      if (a == null) throw ApiException(404, 'no such piece');
+      return Uint8List.sublistView(a, from);
+    }
     final p = server.pieces[id];
     if (p == null) throw ApiException(404, 'no such piece');
     return Uint8List.sublistView(p, from);
@@ -86,6 +128,30 @@ class MemoryApi extends SyncApi {
   }
 
   @override
-  Future<List<({int seq, String device, int counter, Uint8List record})>> readLog({int after = 0}) async =>
-      [for (final r in server.log) if (r.seq > after) r];
+  Future<List<({int seq, String device, int counter, Uint8List record})>> readLog({int after = 0}) async {
+    logTimes.addAll(server.times);
+    return [for (final r in server.log) if (r.seq > after) r];
+  }
+
+  @override
+  Future<({List<({String id, int size, DateTime created})> pieces, String? next})> listPieces({
+    String after = '',
+    int limit = 1000,
+  }) async {
+    final ids = server.pieces.keys.where((id) => id.compareTo(after) > 0).toList()..sort();
+    return (
+      pieces: [for (final id in ids) (id: id, size: server.pieces[id]!.length, created: DateTime.utc(2000))],
+      next: null,
+    );
+  }
+
+  @override
+  Future<int> deletePieces(List<String> ids, {recovery, int keyIndex = 0}) async {
+    var n = 0;
+    for (final id in ids) {
+      if (server.pieces.remove(id) != null) n++;
+      server.asides.remove(id);
+    }
+    return n;
+  }
 }

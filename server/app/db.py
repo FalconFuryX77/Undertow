@@ -17,6 +17,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
 )
+from sqlalchemy.sql.expression import false
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -85,6 +86,26 @@ class Piece(Base):
     size: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: Stored by an upload-only login (the locked phone's queue, or whoever
+    #: holds that login). A phone's full login may replace such a piece if
+    #: it holds something else than the phone sealed; the old bytes are set
+    #: aside (PieceAside), never deleted. Pieces stored by a full login, and
+    #: pieces stored before this column existed, are final.
+    provisional: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class PieceAside(Base):
+    """Bytes that were stored under a piece id until a phone replaced them
+    (see Piece.provisional). Kept, counted in the quota, and deleted with
+    the piece or the account."""
+
+    __tablename__ = "piece_asides"
+
+    account_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    size: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class LogRecord(Base):
@@ -121,6 +142,9 @@ def _migrate(engine) -> None:
     if "scope" not in {c["name"] for c in inspect(engine).get_columns("tokens")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE tokens ADD COLUMN scope VARCHAR(8) NOT NULL DEFAULT 'full'"))
+    if "provisional" not in {c["name"] for c in inspect(engine).get_columns("pieces")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE pieces ADD COLUMN provisional BOOLEAN NOT NULL DEFAULT false"))
     if engine.dialect.name == "postgresql":
         from sqlalchemy import text
 
