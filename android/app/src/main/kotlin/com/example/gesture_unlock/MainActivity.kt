@@ -10,6 +10,7 @@ import android.security.keystore.KeyProperties
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.plugin.common.MethodChannel
 import android.os.Handler
 import android.os.Looper
@@ -102,7 +103,17 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    // By default Flutter reads engine switches from the launching intent,
+    // which any app on the phone can send. Some of them make the engine
+    // write what it draws to disk. Take none.
+    override fun getFlutterShellArgs(): FlutterShellArgs = FlutterShellArgs(arrayOf())
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        // No field in this app is offered to the phone's autofill or
+        // password service: they would be told which app and which field.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        }
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
 
@@ -116,6 +127,12 @@ class MainActivity : FlutterActivity() {
                         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                     } else {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                    // Wherever screenshots are blocked, other apps' floating
+                    // windows are hidden too, so none can sit over the PIN
+                    // field or the vault and pass for part of it.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        window.setHideOverlayWindows(enable)
                     }
                     result.success(true)
                 }

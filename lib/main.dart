@@ -49,6 +49,7 @@ class SecretVaultApp extends StatelessWidget {
         builder: (context) {
           return MaterialApp(
             navigatorKey: rootNavigatorKey,
+            scaffoldMessengerKey: rootMessengerKey,
             navigatorObservers: [vaultRoutes],
             title: coverName,
             debugShowCheckedModeBanner: false,
@@ -96,7 +97,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
     // frame can be drawn. Viewers dispose with their routes, which stops
     // playback and clears what they decrypted.
     _lockSub = context.read<VaultService>().onLocked.listen((_) {
-      vaultRoutes.removeAllAboveFirst();
+      clearVaultFromScreen();
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
       unawaited(VaultClipboard.clear());

@@ -46,7 +46,14 @@ class SyncApi {
 
   Uri _u(String path, [Map<String, String>? q]) => base.resolve(path).replace(queryParameters: q);
 
+  /// The client name sent with every request, the same from the app and
+  /// from the phone's background uploader (Outbox.kt). The defaults would
+  /// name the Dart runtime here and the phone's model there, which tells a
+  /// server which phone this is and whether its vault is open.
+  static const userAgent = 'okhttp/4.12.0';
+
   Future<http.Response> _send(http.BaseRequest req) async {
+    req.headers['User-Agent'] = userAgent;
     requests++;
     if (req is http.Request) bytesSent += req.bodyBytes.length;
     final streamed = await _http.send(req).timeout(timeout);
