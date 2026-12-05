@@ -69,7 +69,8 @@ press() {
   fi
 }
 
-ASSIST_ACTIVITY="$PKG/.AssistTriggerActivity"
+# The class keeps its own package; only the application id was renamed.
+ASSIST_ACTIVITY="$PKG/com.example.gesture_unlock.AssistTriggerActivity"
 assist_intent() {
   "$ADB" -s "$DEVICE" shell am start -W -a android.intent.action.ASSIST -n "$ASSIST_ACTIVITY" "$@" >/dev/null
 }

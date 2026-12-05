@@ -27,16 +27,21 @@ void main() {
     });
   });
 
-  testWidgets('copying from a viewer uses the sensitive clipboard and offers no Share', (t) async {
+  testWidgets('copying from a viewer stays in the vault; only Copy to phone leaves, as sensitive', (t) async {
+    await VaultClipboard.clear();
+    calls.clear();
     await t.pumpWidget(const MaterialApp(
       home: Scaffold(body: Center(child: VaultSelectionArea(child: Text('Alex')))),
     ));
-    // Long-press selects the word and opens the menu.
-    final g = await t.startGesture(t.getCenter(find.text('Alex')), kind: PointerDeviceKind.touch);
-    await t.pump(const Duration(milliseconds: 700));
-    await g.up();
-    await t.pumpAndSettle();
+    Future<void> longPress() async {
+      final g = await t.startGesture(t.getCenter(find.text('Alex')), kind: PointerDeviceKind.touch);
+      await t.pump(const Duration(milliseconds: 700));
+      await g.up();
+      await t.pumpAndSettle();
+    }
 
+    // Long-press selects the word and opens the menu.
+    await longPress();
     expect(find.text('Copy'), findsOneWidget);
     expect(find.text('Share'), findsNothing);
     expect(find.textContaining('Search'), findsNothing);
@@ -44,9 +49,16 @@ void main() {
 
     await t.tap(find.text('Copy'));
     await t.pump();
-    final copy = calls.singleWhere((m) => m.method == 'copySensitive');
-    expect((copy.arguments as Map)['text'], 'Alex');
-    expect(platformClips, isEmpty, reason: 'the text also went to the ordinary clipboard');
+    expect(VaultClipboard.held, 'Alex');
+    expect(calls.where((m) => m.method == 'copySensitive'), isEmpty, reason: 'Copy reached the phone clipboard');
+    expect(platformClips, isEmpty, reason: 'Copy reached the phone clipboard');
+
+    await longPress();
+    await t.tap(find.text(VaultClipboard.copyToPhoneLabel));
+    await t.pump();
+    final out = calls.singleWhere((m) => m.method == 'copySensitive');
+    expect((out.arguments as Map)['text'], 'Alex');
+    expect(platformClips, isEmpty, reason: 'went out as an ordinary clip, not a sensitive one');
     await VaultClipboard.clear();
   });
 }
