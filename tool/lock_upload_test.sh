@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# An upload running when a lock ends the app's main process is not lost:
+# the background job (WorkManager, on Android's JobScheduler) runs again in
+# a fresh process and finishes the queue, without the app being opened.
+#
+#   1. starts a slow relay (tool/slow_proxy.py) in front of a sync server
+#      on this PC's port 8080 (which must already be running), and gives
+#      the phone its port with adb reverse;
+#   2. builds integration_test/lock_upload_device_test.dart as the app
+#      (normal build: a lock ends the process), installs it and starts it;
+#   3. when the app says the background job is part-way through, presses
+#      Home (the vault locks, the process ends);
+#   4. waits, without opening the app, until the queue on disk is empty,
+#      noting whether a new process ran and how many uploads the server
+#      took meanwhile;
+#   5. opens the app again: it unlocks and backs up, and must find
+#      everything already on the server.
+#
+# Usage: tool/lock_upload_test.sh <device-id> [server-log]
+set -uo pipefail
+
+DEVICE="${1:?device id}"
+SERVER_LOG="${2:-}"
+ADB="${ADB:-adb}"
+PKG="${PKG:-com.videotrimmer.local}"
+ACT="$PKG/com.example.gesture_unlock.MainActivity"
+APK="build/app/outputs/flutter-apk/app-debug.apk"
+RELAY_PORT="${RELAY_PORT:-8081}"
+RATE="${RATE:-400000}"
+FAIL=0
+
+source "$(dirname "$0")/phone_guard.sh"
+phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
+
+say() { echo "[lock-upload] $*"; }
+bad() { say "FAIL: $*"; FAIL=1; }
+sh() { "$ADB" -s "$DEVICE" shell "$@" | tr -d '\r'; }
+main_pid() { sh pidof "$PKG" || true; }
+
+wait_line() {
+  local pat="$1" secs="${2:-120}" line=""
+  for _ in $(seq 1 $((secs * 2))); do
+    line="$("$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[lockup] $pat" | tail -n 1)"
+    if [ -n "$line" ]; then echo "${line#*\[lockup\] }"; return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+fails_in_log() { "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[lockup] FAIL" || true; }
+queue_files() { # files waiting in the queue; "gone" if the app itself isn't there
+  local out; out="$(sh run-as "$PKG" ls no_backup/rc/q 2>&1)"
+  if printf '%s' "$out" | grep -q "unknown package"; then echo gone; return; fi
+  printf '%s\n' "$out" | grep -v "No such file" | grep -c . || true
+}
+puts() { [ -n "$SERVER_LOG" ] && grep -c '"PUT /v1/pieces/[^"]*" 20[01]' "$SERVER_LOG" || echo "?"; }
+
+python tool/slow_proxy.py "$RELAY_PORT" 8080 "$RATE" > build/tmp/slow_proxy.log 2>&1 &
+RELAY=$!
+trap 'kill $RELAY 2>/dev/null || true' EXIT
+"$ADB" -s "$DEVICE" reverse "tcp:$RELAY_PORT" "tcp:$RELAY_PORT" >/dev/null
+
+say "building the device test as the app (normal build: process ends on lock)"
+flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
+  --dart-define=SYNC_SERVER="http://127.0.0.1:$RELAY_PORT" > build/tmp/lock_upload_build.log 2>&1 ||
+  { tail -n 20 build/tmp/lock_upload_build.log; bad "build failed"; exit 1; }
+"$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
+"$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
+sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
+"$ADB" -s "$DEVICE" logcat -c
+sh am start -n "$ACT" >/dev/null
+
+l="$(wait_line "phase0 queued" 300)" || { fails_in_log; bad "nothing was queued"; exit 1; }
+say "$l"
+l="$(wait_line "phase0 uploading" 240)" || { fails_in_log; bad "the background job never started"; exit 1; }
+MAIN0="$(main_pid)"
+sh input keyevent KEYCODE_HOME
+PUTS0="$(puts)"
+say "$l; pressed Home (pid $MAIN0); uploads on the server so far: $PUTS0; files queued: $(queue_files)"
+for _ in $(seq 1 40); do [ "$(main_pid)" != "$MAIN0" ] && break; sleep 0.25; done
+[ "$(main_pid)" != "$MAIN0" ] || bad "the main process $MAIN0 did not end on the lock"
+say "main process $MAIN0 ended"
+
+# The app is not opened again until the queue on disk is empty.
+SEEN=""
+START=$(date +%s)
+while :; do
+  P="$(main_pid)"
+  if [ -n "$P" ] && [ "$P" != "$MAIN0" ] && [ -z "$SEEN" ]; then SEEN="$P"; say "a new process $P started by itself after $(( $(date +%s) - START )) s"; fi
+  N="$(queue_files)"
+  if [ "$N" = "gone" ]; then bad "the app is no longer installed"; exit 1; fi
+  [ "$N" = "0" ] && break
+  if [ $(( $(date +%s) - START )) -gt 1200 ]; then bad "the queue still holds $N files after 20 minutes"; break; fi
+  sleep 2
+done
+ELAPSED=$(( $(date +%s) - START ))
+say "queue empty $ELAPSED s after the lock; uploads on the server now: $(puts) (were $PUTS0)"
+[ -n "$SEEN" ] || say "note: no new main process was seen (it may have come and gone between checks)"
+
+sh am start -n "$ACT" >/dev/null
+l="$(wait_line "phase1 backup" 240)" || { fails_in_log; bad "phase 1 never backed up"; }
+say "$l"
+wait_line "done" 60 >/dev/null || bad "clean-up did not finish"
+fails_in_log | sed 's/^/app: /'
+[ -z "$(fails_in_log)" ] || FAIL=1
+"$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
+"$ADB" -s "$DEVICE" reverse --remove "tcp:$RELAY_PORT" >/dev/null 2>&1 || true
+
+if [ $FAIL = 0 ]; then say "RESULT: PASS"; else say "RESULT: FAIL"; fi
+exit $FAIL

@@ -44,6 +44,86 @@ Every item marked **security** was a flaw in all earlier versions.
   `tool/lock_process_test.sh` checks, on a device, that a normal build ends
   it on every kind of lock while the recorder carries on.
 
+### PIN strength, the keypad, "This phone" and exports (Stage 3b)
+
+- **security** Every PIN guess now costs about a second of work in the
+  phone's secure hardware. Before, the slow step (Argon2id) could be run on
+  any computer and only one quick hardware operation had to run on the
+  phone, so someone with root could try PINs about as fast as the phone's
+  keystore answers: all 6-digit PINs in hours to days (an estimate). Now a
+  guess also runs a chain of HMAC operations under a second hardware key
+  (`db1`), each on the previous one's output, so they can't be run side by
+  side or off the phone. How many is measured when the vault is created
+  (or first opened by this version), to take about a second on that phone
+  (at least 8, at most 20,000), and stored in the vault file. Right and
+  wrong PINs cost the same. On the test emulator one operation took about
+  4 to 7 ms (its keystore is software), so 146 to 240 of them, 0.75 to 1.2
+  s; not yet measured on a real phone.
+- **security** On Android 15 and later that key works only while the
+  phone is unlocked, so nothing can try PINs on a locked phone. It is not
+  done on Android 14 and older: Android's documentation lists bugs there
+  that delete such keys when the screen lock is removed, which would lose
+  every vault on the phone. StrongBox is used where the phone has it and
+  one operation takes under 250 ms; otherwise the phone's TEE.
+- **security** Vaults made by earlier versions open as before and are
+  upgraded in place the first time their PIN is typed, in an order where a
+  crash at any point leaves a vault that opens. Each vault upgrades with
+  its own PIN (a decoy when it is opened or its PIN changed). A duress PIN
+  set earlier can't be upgraded without being typed, which would destroy
+  the vault, so it keeps the old, faster protection until it is set again;
+  the vault says so in one line. A PIN slot is now always written twice
+  (first to a spare place in its record, then over the old one), so a
+  write cut off half-way can no longer leave a vault that no PIN opens.
+  That was possible before, for any PIN change.
+- **security** PINs are typed on the app's own keypad, everywhere: the
+  lock screen, setup, moving a vault in, the PIN check and new-PIN dialogs
+  in Settings, and the stop code. Before, they went through the phone's
+  keyboard app, which sees everything typed with it. The keypad has digits,
+  and letters and symbols for passphrases (printable ASCII); it shows only
+  dots, gives no sign on screen when a key is pressed, and gives nothing to
+  accessibility services. The PIN is kept as bytes that are wiped once
+  used, never as text. Existing PINs give the same keys (the bytes are the
+  same as before); a passphrase set earlier with characters outside ASCII
+  can't be typed any more.
+- **security** New PINs, for the vault, a decoy and the duress PIN, need at
+  least 8 digits (6 before). A shorter PIN set earlier keeps working; after
+  such an unlock the vault suggests a longer one, in one line that can be
+  dismissed. Moving a vault to another phone sets new PINs, so the minimum
+  applies there too.
+- **security** Exports go where you choose, with Android's "save as", and
+  the vault keeps a list of them ("What I exported", in Settings, stored
+  inside the vault) where each copy, or all of them, can be deleted. When a
+  copy can't be reached any more (moved, renamed or deleted outside the
+  app), it says so. Before, exports went into a folder of the app's own that
+  the Files app doesn't show, and nothing ever removed them; that list also
+  shows what is still there and deletes it. A lock still stops an export
+  and deletes the half-written copy before the lock completes, now also
+  when the copy is a picked document, and the copy is listed before its
+  first byte is written, so none is left unlisted (checked on the emulator
+  through Android's own picker, `tool/saf_export_test.sh`).
+- "This phone", in Settings: whether a screen lock is set, where the
+  vault's hardware key lives (StrongBox, TEE or software), which
+  accessibility services are on, which keyboard is in use and whether it
+  came with the phone, and the Android version and security patch date,
+  each with a sentence on why it matters. Read when it opens; nothing is
+  stored or sent.
+- **security** The recovery code's bytes are wiped once the backup account
+  exists, or when the user backs out (the code shown on screen is text and
+  goes with the process at the next lock).
+- Uploading while locked: each request of the background job now has a
+  deadline (a minute, plus 8 ms per KiB sent), after which it is given up
+  and the job retried, and connections are not reused. Before, a
+  connection that went quiet mid-upload could hold the job, with nothing
+  sent, for as long as the process lived: on the emulator, after a lock
+  ended the process mid-upload, the restarted job sent part of the queue
+  and then nothing for over six minutes while Android still counted it as
+  running. Checked on the emulator since (`tool/lock_upload_test.sh`, about
+  24 MB through a relay slowed to 400 KB/s): Android starts the job again
+  in a new process about a minute after the lock, it gets through the
+  stalls the relay causes, and the queue is empty about nine and a half
+  minutes after the lock, with the app not opened; the vault then finds
+  everything on the server.
+
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
 Every item marked **security** was a flaw in all earlier versions.

@@ -357,30 +357,89 @@ class Outbox(context: Context) {
 
     private fun send(s: JSONObject, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> {
         val url = URL(s.getString("server") + path)
-        val conn = (if (viaTor(s.optBoolean("tor"), url.host)) url.openConnection(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 8118))) else url.openConnection()) as HttpURLConnection
-        try {
-            conn.requestMethod = method
-            conn.connectTimeout = 30_000
-            conn.readTimeout = 60_000
-            conn.doOutput = true
-            conn.setFixedLengthStreamingMode(data.size)
+        val proxy = if (viaTor(s.optBoolean("tor"), url.host)) Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 8118)) else null
+        val headers = mutableMapOf(
             // The default would name the phone's model and Android build.
-            conn.setRequestProperty("User-Agent", USER_AGENT)
-            conn.setRequestProperty("Authorization", "Bearer ${s.getString("token")}")
-            conn.setRequestProperty("Content-Type", type)
-            if (digest != null) conn.setRequestProperty("Content-Digest", digest)
-            conn.outputStream.use { it.write(data) }
-            val code = conn.responseCode
-            val body = (if (code >= 400) conn.errorStream else conn.inputStream)?.use { String(it.readBytes()) } ?: ""
-            return code to body
-        } finally {
-            conn.disconnect()
-        }
+            "User-Agent" to USER_AGENT,
+            "Authorization" to "Bearer ${s.getString("token")}",
+            "Content-Type" to type,
+        )
+        if (digest != null) headers["Content-Digest"] = digest
+        return OutboxHttp.send(url, proxy, method, data, headers)
     }
 
     private fun sha256Header(data: ByteArray) = "sha-256=:${b64(MessageDigest.getInstance("SHA-256").digest(data))}:"
 
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+}
+
+/**
+ * One request of the background job, with a deadline on the whole of it.
+ *
+ * A socket write has no timeout of its own, and the read timeout only starts
+ * once the request is sent. Before this, a connection that went quiet
+ * mid-upload (the other end gone without the phone being told, as happens
+ * on mobile networks) could hold the job indefinitely: on the emulator,
+ * after a lock ended the process mid-upload, the restarted job sent part of
+ * the queue and then sent nothing for over six minutes while WorkManager
+ * still counted it as running, with a half-closed connection open (most
+ * likely blocked in a write; not confirmed with a stack dump). Now the job
+ * gives the request up at its deadline and is retried. Connections are not
+ * kept for reuse, so a request never starts on one the other end has
+ * already dropped.
+ */
+object OutboxHttp {
+    /** Every request gets this long, plus [MS_PER_KIB] per KiB sent. */
+    const val BASE_DEADLINE_MS = 60_000L
+    /** 8 ms per KiB: the deadline allows for at least 128 KB/s. */
+    const val MS_PER_KIB = 8L
+
+    // The request runs on a thread of its own and the job waits for it with
+    // a deadline: a blocked socket write can't be interrupted, and whether
+    // closing the connection from another thread unblocks it depends on
+    // the HTTP stack (on a desktop JVM it does not).
+    private val requests = Executors.newCachedThreadPool { r -> Thread(r, "outbox-request").apply { isDaemon = true } }
+
+    fun deadlineFor(bytes: Int, base: Long = BASE_DEADLINE_MS) = base + (bytes / 1024L) * MS_PER_KIB
+
+    fun send(
+        url: URL,
+        proxy: Proxy?,
+        method: String,
+        data: ByteArray,
+        headers: Map<String, String>,
+        deadlineMs: Long = deadlineFor(data.size),
+    ): Pair<Int, String> {
+        val conn = (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
+        val call = requests.submit(
+            java.util.concurrent.Callable {
+                conn.requestMethod = method
+                conn.connectTimeout = 30_000
+                conn.readTimeout = 60_000
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(data.size)
+                conn.setRequestProperty("Connection", "close")
+                for ((k, v) in headers) conn.setRequestProperty(k, v)
+                conn.outputStream.use { it.write(data) }
+                val code = conn.responseCode
+                val body = (if (code >= 400) conn.errorStream else conn.inputStream)?.use { String(it.readBytes()) } ?: ""
+                code to body
+            },
+        )
+        try {
+            return call.get(deadlineMs, TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            throw java.io.IOException("no answer within $deadlineMs ms")
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw (e.cause as? Exception) ?: java.io.IOException(e.cause)
+        } finally {
+            call.cancel(true)
+            try {
+                conn.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
 }
 
 /** WorkManager's entry point for [Outbox.upload]. */

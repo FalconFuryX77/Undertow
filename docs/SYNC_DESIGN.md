@@ -303,7 +303,12 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   state file (server, token, order) sealed under a hardware-keystore key
   that needs no unlock. A WorkManager job sends the queue in order whenever
   a network is up, through Orbot if the vault uses Tor, and never reads
-  anything back.
+  anything back. Each request has a deadline (a minute plus 8 ms per KiB)
+  after which it is given up and the job retried, and connections are not
+  reused (since v3.4; before, a connection that went quiet mid-upload could
+  hold the job indefinitely). A lock that ends the app's process mid-upload
+  loses nothing: Android starts the job again in a new process (about a
+  minute later on the emulator, `tool/lock_upload_test.sh`).
 - **The login it keeps is upload-only.** At each backup the vault mints a
   token (14 days, renewed before it gets close) that the server accepts only
   for adding pieces and log records and asking which pieces it lacks. It
