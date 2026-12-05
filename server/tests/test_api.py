@@ -418,15 +418,21 @@ def test_concurrent_uploads_to_one_account_do_not_stall_the_server(settings):
 # ─── restore, revocation, starting over ──────────────────────────────────
 
 
-def _lookup(client, key, ts=None, pub=None):
+def _lookup(client, key, ts=None, pub=None, legacy=False):
+    """A recovery lookup as the app makes it: over a single-use challenge.
+    With [legacy] or [ts], as apps before Stage 4b did: over the time."""
     import time
 
     from conftest import pub_bytes
 
-    ts = int(time.time()) if ts is None else ts
     p = b64(pub if pub is not None else pub_bytes(key))
-    sig = key.sign(signed_message(f"lookup:{p}", "-", str(ts), b""))
-    return client.post("/v1/recovery/lookup", json={"public_key": p, "ts": ts, "signature": b64(sig)})
+    if legacy or ts is not None:
+        ts = int(time.time()) if ts is None else ts
+        sig = key.sign(signed_message(f"lookup:{p}", "-", str(ts), b""))
+        return client.post("/v1/recovery/lookup", json={"public_key": p, "ts": ts, "signature": b64(sig)})
+    nonce = client.post("/v1/recovery/challenge").json()["nonce"]
+    sig = key.sign(signed_message(f"lookup:{p}", "-", nonce, b""))
+    return client.post("/v1/recovery/lookup", json={"public_key": p, "nonce": nonce, "signature": b64(sig)})
 
 
 def test_recovery_key_finds_its_account_and_only_with_its_signature(client, account):

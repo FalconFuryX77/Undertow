@@ -26,7 +26,19 @@ from starlette.requests import ClientDisconnect
 
 from .blobstore import BlobStore, LocalBlobStore, S3BlobStore
 from .config import Settings
-from .db import Account, Challenge, Device, LogRecord, Piece, PieceAside, Token, make_sessionmaker, utcnow
+from .db import (
+    Account,
+    Challenge,
+    Device,
+    LogRecord,
+    Piece,
+    PieceAside,
+    Token,
+    coarse_expiry,
+    make_sessionmaker,
+    utcday,
+    utcnow,
+)
 from .security import (
     b64d,
     b64e,
@@ -358,17 +370,21 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         """A long-lived token that can only upload (see Token.scope), for a
         phone to keep while its vault is locked. Needs a full token."""
         token = new_token()
+        now = utcnow()
+        # Not to the second: kept for days, that would date the unlock that
+        # asked for it. Rounded down, so it never lasts longer than set.
+        expires = coarse_expiry(settings.upload_token_ttl_seconds, now)
         db.add(
             Token(
                 token_hash=hash_token(token),
                 account_id=caller[0],
                 device_id=caller[1],
-                expires_at=utcnow() + timedelta(seconds=settings.upload_token_ttl_seconds),
+                expires_at=expires,
                 scope="upload",
             )
         )
         db.commit()
-        return {"token": token, "expires_in": settings.upload_token_ttl_seconds}
+        return {"token": token, "expires_in": max(0, int((expires - now).total_seconds()))}
 
     @app.delete("/v1/auth/upload-token", status_code=204)
     def revoke_upload_tokens(caller: Caller, db: DB):
@@ -403,7 +419,9 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
     def list_devices(account_id: str, caller: Caller, db: DB):
         if caller[0] != account_id:
             raise HTTPException(404, "unknown account")
-        rows = db.scalars(select(Device).where(Device.account_id == account_id).order_by(Device.created_at)).all()
+        rows = db.scalars(
+            select(Device).where(Device.account_id == account_id).order_by(Device.created_at, Device.id)
+        ).all()
         return [
             {
                 "device_id": d.id,
@@ -428,7 +446,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         dev = db.get(Device, device_id)
         if dev is None or dev.account_id != account_id:
             raise HTTPException(404, "unknown device")
-        dev.revoked_at = utcnow()
+        dev.revoked_at = utcday()
         db.execute(delete(Token).where(Token.device_id == device_id))
         db.commit()
         return Response(status_code=204)
@@ -437,25 +455,70 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
 
     class Lookup(BaseModel):
         public_key: str = Field(max_length=64)
-        ts: int
+        #: A challenge from /v1/recovery/challenge (Stage 4b), or, from
+        #: older apps, the current time.
+        nonce: str | None = Field(default=None, max_length=64)
+        ts: int | None = None
         signature: str = Field(max_length=128)
+
+    LOOKUP_ACCOUNT = "-"
+    LOOKUP_SEEN = "~lookup"  # signatures over a time, already used once
+
+    @app.post("/v1/recovery/challenge")
+    def lookup_challenge(db: DB):
+        """A single-use challenge for /v1/recovery/lookup, which has no
+        account to ask one for."""
+        purge_expired(db)
+        nonce = new_nonce()
+        db.add(
+            Challenge(
+                nonce=nonce,
+                account_id=LOOKUP_ACCOUNT,
+                expires_at=utcnow() + timedelta(seconds=settings.challenge_ttl_seconds),
+            )
+        )
+        db.commit()
+        return {"nonce": nonce, "expires_in": settings.challenge_ttl_seconds}
 
     @app.post("/v1/recovery/lookup")
     def lookup_accounts(body: Lookup, db: DB):
         """Which accounts list this recovery key. The request is signed with
-        the key itself (over a recent timestamp), so only someone holding the
-        recovery secret can ask; a new phone then needs only the server
-        address and the recovery code."""
-        if abs(int(time.time()) - body.ts) > 300:
-            raise HTTPException(401, "stale lookup")
+        the key itself, over a single-use challenge, so only someone holding
+        the recovery secret can ask, and a request seen once (by whoever
+        could read it) can't be sent again. A new phone then needs only the
+        server address and the recovery code.
+
+        Apps before Stage 4b sign over the current time instead; that is
+        still taken, once: the same signature again is refused."""
         try:
             pub = b64d(body.public_key)
             sig = b64d(body.signature)
         except ValueError:
             raise HTTPException(400, "invalid encoding")
         pub_b64 = b64e(pub)
-        if not verify_signature(pub, sig, signed_message(f"lookup:{pub_b64}", "-", str(body.ts), b"")):
+        if body.nonce is not None:
+            consume_challenge(db, LOOKUP_ACCOUNT, body.nonce)
+            signed_over = body.nonce
+        elif body.ts is not None:
+            if abs(int(time.time()) - body.ts) > 300:
+                raise HTTPException(401, "stale lookup")
+            signed_over = str(body.ts)
+        else:
+            raise HTTPException(400, "nonce required")
+        if not verify_signature(pub, sig, signed_message(f"lookup:{pub_b64}", LOOKUP_ACCOUNT, signed_over, b"")):
             raise HTTPException(401, "bad signature")
+        if body.nonce is None:
+            # Remembered until the time it was signed over is stale anyway.
+            seen = hashlib.sha256(b"lookup|" + pub + b"|" + signed_over.encode() + b"|" + sig).hexdigest()
+            if db.get(Challenge, seen) is not None:
+                raise HTTPException(401, "this lookup was already used")
+            purge_expired(db)
+            db.add(Challenge(nonce=seen, account_id=LOOKUP_SEEN, expires_at=utcnow() + timedelta(seconds=660)))
+            try:
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raise HTTPException(401, "this lookup was already used")
         # Oldest first, always: the app takes the newest when there are two.
         rows = db.scalars(
             select(Account)
@@ -611,12 +674,21 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             db.delete(a)
         return freed
 
+    def told(caller: tuple[str, str, str], existing: Piece, **extra) -> dict:
+        """What a caller is told about a piece already stored: a full login
+        its size and digest; an upload-only login (which can only add) that
+        it is there, nothing more (Stage 4b: before, it could read every
+        stored piece's size)."""
+        if caller[2] == "full":
+            return {**extra, "sha256": existing.sha256, "offset": existing.size}
+        return {**extra, "offset": 0}
+
     @app.get("/v1/uploads/{piece_id}")
     def upload_offset(piece_id: str, caller: Uploader, db: DB):
         check_piece_id(piece_id)
         existing = db.get(Piece, (caller[0], piece_id))
         if existing is not None:
-            return {"offset": existing.size, "done": True, "sha256": existing.sha256}
+            return told(caller, existing, done=True)
         p = staging_path(caller[0], piece_id)
         return {"offset": p.stat().st_size if p.exists() else 0, "done": False}
 
@@ -635,7 +707,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         account_id = caller[0]
         existing = db.get(Piece, (account_id, piece_id))
         if existing is not None:
-            return {"done": True, "created": False, "sha256": existing.sha256, "offset": existing.size}
+            return told(caller, existing, done=True, created=False)
         if not 0 < upload_length <= settings.max_piece_bytes:
             raise HTTPException(413, "piece too large")
         m = re.fullmatch(r"\s*sha-256=:([A-Za-z0-9+/=]+):\s*", piece_digest)
@@ -679,6 +751,8 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         acct = account_or_404(db, account_id)
         result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest, caller[2] == "upload")
         response.status_code = 201 if result["created"] else 200
+        if not result["created"] and caller[2] != "full":
+            return {"done": True, "created": False, "offset": 0}
         return {**result, "offset": len(data)}
 
     @app.post("/v1/pieces/missing")
@@ -736,16 +810,20 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             acct = account_or_404(db, account_id)
             return await run_in_threadpool(replace_piece, db, acct, existing, data, digest)
         if existing is not None:
-            # Same content name → already stored. Never overwritten this way;
-            # the digest tells the caller whether it is what they sent.
+            # Same content name: already stored. Never overwritten this way;
+            # the digest tells a full login whether it is what it sent.
             response.status_code = 200
-            return {"sha256": existing.sha256, "created": False}
+            out = told(caller, existing, created=False)
+            out.pop("offset", None)
+            return out
         acct = account_or_404(db, account_id)
         # One worker thread does reserve → write → commit: the quota UPDATE
         # holds the account row's lock until the commit, and holding it across
         # an await let a second upload block the event loop on that lock.
         result = await run_in_threadpool(store_piece, db, acct, piece_id, data, digest, caller[2] == "upload")
         response.status_code = 201 if result["created"] else 200
+        if not result["created"] and caller[2] != "full":
+            return {"created": False}
         return {"sha256": result["sha256"], "created": result["created"]}
 
     @app.get("/v1/pieces/{piece_id}/asides")
@@ -755,7 +833,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         rows = db.scalars(
             select(PieceAside)
             .where(PieceAside.account_id == caller[0], PieceAside.id == piece_id)
-            .order_by(PieceAside.created_at)
+            .order_by(PieceAside.created_at, PieceAside.sha256)
         ).all()
         return {"asides": [a.sha256 for a in rows]}
 

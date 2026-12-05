@@ -308,19 +308,32 @@ class SyncEngine {
   /// again; see [_verifyStored]. The app raises an alarm when this grows.
   final List<String> junkPieces = [];
 
+  /// Pieces found stored as versions before Stage 4b sealed them (see
+  /// [_verifyStored]): genuine, kept as they are.
+  int legacyPieces = 0;
+
   /// Makes sure the server holds, under each of [ids] it says it has, what
   /// this phone sealed: the same SHA-256 ([reseal] gives the sealed bytes),
-  /// or, failing that, bytes that open with this backup's keys and match
-  /// the name (a piece sealed by an older version, or another phone, the
-  /// same content). Anything else is junk that someone with an upload login
+  /// or the SHA-256 of the same content sealed the way versions before
+  /// Stage 4b sealed it ([legacy]: compressed or not, Padme padding), or,
+  /// failing those, bytes that open with this backup's keys and match the
+  /// name (sealed by another phone, the same content). [digests]: what the
+  /// server said it holds, when it was just asked ([asked]). Anything else is junk that someone with an upload login
   /// (or the server) put there first, which would make the file
   /// unrestorable while the phone believed it was backed up: it is counted
   /// in [junkPieces] and replaced. A server that won't replace it (the
   /// piece came from a full login, or the server is older than Stage 4a)
   /// throws [UntrustedPieceException], so the file is not marked backed up.
-  Future<void> _verifyStored(List<String> ids, Future<Uint8List> Function(String id) reseal, {bool manifest = false}) async {
+  Future<void> _verifyStored(
+    List<String> ids,
+    Future<Uint8List> Function(String id) reseal, {
+    bool manifest = false,
+    Future<List<String>> Function(String id)? legacy,
+    Map<String, String>? digests,
+    bool asked = false,
+  }) async {
     if (ids.isEmpty || !api.canCheckPieces) return;
-    final digests = await api.stored(ids);
+    if (!asked) digests = await api.stored(ids);
     for (final id in ids) {
       final held = digests?[id];
       if (held != null) {
@@ -330,6 +343,12 @@ class SyncEngine {
           mine = sealedDigests[id];
         }
         if (held == mine) continue;
+        // Sealed with this backup's keys before Stage 4b: the same content,
+        // sealed the old way, byte for byte. Genuine, and no download.
+        if (legacy != null && (await legacy(id)).contains(held)) {
+          legacyPieces++;
+          continue;
+        }
       }
       try {
         await codec.open(id, await api.getPiece(id), manifest: manifest);
@@ -359,8 +378,9 @@ class SyncEngine {
   /// the file has to be backed up again, and that upload replaces it.
   Future<({List<String> missing, List<String> junk})> checkStored(Map<String, String> expected) async {
     final ids = expected.keys.toList();
-    final missing = (await _withRetry(() => api.missing(ids), () {})).toSet();
-    final digests = await _withRetry(() => api.stored([for (final id in ids) if (!missing.contains(id)) id]), () {});
+    final asked = await _withRetry(() => api.check(ids), () {});
+    final missing = asked.missing.toSet();
+    final digests = asked.digests;
     final junk = <String>[];
     for (final id in ids) {
       if (missing.contains(id) || digests?[id] == expected[id]) continue;
@@ -419,7 +439,8 @@ class SyncEngine {
     }
   }
 
-  static bool _compressible(String mime) =>
+  /// What versions before Stage 4b compressed (see [_verifyStored]).
+  static bool _compressedBefore4b(String mime) =>
       mime.startsWith('text/') || mime == 'application/json' || mime == 'application/pdf' || mime.contains('xml');
 
   /// Backs up a file on disk. See [backupSource].
@@ -530,10 +551,10 @@ class SyncEngine {
 
     final plan = (job['plan'] as List).cast<List<dynamic>>();
     final ids = [for (final p in plan) p[2] as String];
-    final compress = _compressible((meta['mime'] as String?) ?? '');
+    final compressedBefore = _compressedBefore4b((meta['mime'] as String?) ?? '');
     final byId = {for (final p in plan) p[2] as String: p};
 
-    Future<Uint8List> sealPiece(String id) async {
+    Future<Uint8List> readPiece(String id) async {
       final p = byId[id]!;
       final Uint8List plain;
       try {
@@ -542,33 +563,56 @@ class SyncEngine {
         throw _StalePlan();
       }
       if (await codec.idFor(plain) != id) throw _StalePlan();
-      final sealed = await codec.seal(id, plain, compress: compress);
+      return plain;
+    }
+
+    Future<Uint8List> sealPiece(String id) async {
+      final sealed = await codec.seal(id, await readPiece(id));
       sealedDigests[id] = hex(await sha256(sealed));
       return sealed;
     }
 
-    // Pieces: ask what's missing, send only that. Every drop → ask again.
-    // Then ask once more: nothing is committed until the server has them all,
-    // and holds under each name what this phone sealed (see [_verifyStored]).
+    Future<List<String>> legacy(String id) async {
+      final plain = await readPiece(id);
+      return [
+        hex(await sha256(await codec.sealV1(id, plain))),
+        if (compressedBefore) hex(await sha256(await codec.sealV1(id, plain, compress: true))),
+      ];
+    }
+
+    // Pieces: ask what's missing, send only that. Every drop: ask again.
+    // Nothing is committed until the server has them all, and holds under
+    // each name what this phone sealed (see [_verifyStored]): a piece sent
+    // whole comes back with the digest the server stored; a piece sent in
+    // parts (or into the queue) is asked about once more. One question per
+    // round tells both what is missing and what is held ([SyncApi.check]).
     final verified = <String>{};
     await _withRetry(() async {
       for (var round = 0;; round++) {
-        final todo = (await api.missing(ids)).toSet();
+        final asked = await api.check(ids);
+        final todo = asked.missing.toSet();
         final check = [for (final id in ids) if (!todo.contains(id) && !verified.contains(id)) id];
         if (check.isNotEmpty) {
-          await _verifyStored(check, sealPiece);
+          await _verifyStored(check, sealPiece, legacy: legacy, digests: asked.digests, asked: true);
           verified.addAll(check);
         }
         if (todo.isEmpty) break;
         if (round >= 3) throw IntegrityException('the server is still missing ${todo.length} pieces');
+        var allConfirmed = api.canCheckPieces;
         for (final p in plan) {
           final id = p[2] as String;
           if (!todo.remove(id)) continue;
           final held = await _sendPiece(id, await sealPiece(id));
-          // "Already stored", but not what was sent: someone was first.
-          if (held != null && held != sealedDigests[id]) await _verifyStored([id], sealPiece);
           uploaded++;
+          if (held == null) {
+            allConfirmed = false;
+            continue;
+          }
+          // "Already stored", but not what was sent: someone was first.
+          if (held != sealedDigests[id]) await _verifyStored([id], sealPiece, legacy: legacy);
+          verified.add(id);
         }
+        if (allConfirmed) break;
       }
     }, () => attempts++);
 
@@ -599,17 +643,24 @@ class SyncEngine {
     Future<String> put(Uint8List bytes) async {
       final id = await codec.idFor(bytes);
       Future<Uint8List> sealIt(String _) async {
-        final sealed = await codec.seal(id, bytes, compress: true, manifest: true);
+        final sealed = await codec.seal(id, bytes, manifest: true);
         sealedDigests[id] = hex(await sha256(sealed));
         return sealed;
       }
 
+      // Before Stage 4b manifests were always offered to deflate.
+      Future<List<String>> legacy(String _) async =>
+          [hex(await sha256(await codec.sealV1(id, bytes, compress: true, manifest: true)))];
+
       await _withRetry(() async {
-        if ((await api.missing([id])).isNotEmpty) {
+        final asked = await api.check([id]);
+        if (asked.missing.isNotEmpty) {
           final held = await _sendPiece(id, await sealIt(id));
-          if (held != null && held != sealedDigests[id]) await _verifyStored([id], sealIt, manifest: true);
+          if (held != null && held != sealedDigests[id]) {
+            await _verifyStored([id], sealIt, manifest: true, legacy: legacy);
+          }
         } else {
-          await _verifyStored([id], sealIt, manifest: true);
+          await _verifyStored([id], sealIt, manifest: true, legacy: legacy, digests: asked.digests, asked: true);
         }
       }, onAttempt);
       return id;

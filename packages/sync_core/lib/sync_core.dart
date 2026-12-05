@@ -7,6 +7,7 @@ export 'src/crypto.dart' show IntegrityException, hex, unhex, randomBytes;
 export 'src/engine.dart';
 export 'src/keys.dart';
 export 'src/log.dart';
+export 'src/net.dart';
 export 'src/piece.dart';
 export 'src/setup.dart';
 export 'src/source.dart';

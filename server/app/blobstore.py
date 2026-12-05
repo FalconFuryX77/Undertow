@@ -8,6 +8,22 @@ from pathlib import Path
 from typing import Protocol
 
 
+def _blur_times(path: Path) -> None:
+    """Sets the file and its folders' modification and access times to the
+    start of the UTC day, like the dates in the database (Stage 4b): the
+    disk should not say to the second when a phone uploaded. The change
+    time (ctime) can't be set; see docs/THREAT_MODEL.md, A5."""
+    import calendar
+    import time
+
+    day = calendar.timegm(time.gmtime()[:3] + (0, 0, 0, 0, 0, 0))
+    for p in (path, path.parent, path.parent.parent):
+        try:
+            os.utime(p, (day, day))
+        except OSError:
+            pass
+
+
 class BlobStore(Protocol):
     def put(self, account: str, piece_id: str, data: bytes) -> None: ...
     def get(self, account: str, piece_id: str) -> bytes | None: ...
@@ -34,6 +50,7 @@ class LocalBlobStore:
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, path)
+            _blur_times(path)
         except BaseException:
             try:
                 os.unlink(tmp)
