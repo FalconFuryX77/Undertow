@@ -411,9 +411,9 @@ backup now" is not affected.
 
 ### 8.2 Offload: "delete from this phone once it's safe"
 
-**Not built.** What follows is the first design; it has not been
-implemented, and the phone never deletes or releases anything because it
-was backed up.
+The first design follows; what is built (Stage 4c) differs and is
+described after it. The setting has no screen yet, so as shipped nothing
+is released.
 
 This is opt-in, per item or globally. The local copy is deleted (with the
 existing secure delete) only after:
@@ -452,6 +452,29 @@ is retired, and its manifest goes when the server is pruned);
 the newer version of the same content (it stopped before storing the new
 proof), and says none for anything else; `fetchReleased` brings a file
 back from its manifest id, MAC and size alone, without reading the log.
+
+**In the app (Stage 4c), with no screen for it yet:** a "Keep on this
+phone" setting inside the vault: everything (the default: nothing is
+released), recent (items added within 30 days stay full size; with an
+optional cap for originals, recent ones go too, oldest first, while over
+it), or previews only. Only photos, videos and recordings of 1 MB or more
+that the phone can make a preview of are ever released; never notes,
+documents, favourites, or an item fetched back within the last 7 days.
+Releasing runs only right after an online backup with the full login,
+inside its lock, one item at a time, every condition checked again before
+each: a backup connected, no alarm standing, no alarm hold (any alarm stops
+releasing until the setting is chosen again, which survives a lock), no
+"Start over" pending, not a session opened by the duress PIN, not a vault
+file found rolled back, `verifyForRelease` passed, and the container's own
+check of the content. A failed spot check raises its own alarm
+(`unserved`) and ends the run. At each online backup, released items are
+kept in step: a stale proof is moved on (`currentReleaseProof`); a rename,
+favourite or tags becomes a new version without its content (never through
+the locked queue); a released favourite is fetched back; and an item
+another phone changed or deleted raises an alarm (`changed`) and is
+fetched back and kept while the backup still has it. Disconnecting and
+"Start over" are refused while any original is only in the backup. The
+vault file keeps its size: freed chunks are reused for new items.
 
 ## 9. Decision D1: uploading while the vault is locked
 

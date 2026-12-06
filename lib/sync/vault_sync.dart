@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import '../models/vault_item.dart';
 import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
+import 'keep_less.dart';
 import 'outbox.dart';
 import 'previews.dart';
 
@@ -78,6 +79,17 @@ class BackupSummary {
   /// file entry whose key is missing): not sent, so the backup never gets
   /// an empty file in their place. They stay unsent until that is fixed.
   final int noData;
+
+  /// Originals released from the phone after this backup (the backup
+  /// holds them; a small copy stays), and how many bytes of the vault
+  /// they had taken (now free for new items; the vault file keeps its
+  /// size).
+  final int released;
+  final int releasedBytes;
+
+  /// Released items whose originals were brought back to the phone by
+  /// this backup (favourites, and items another phone changed).
+  final int fetchedBack;
   const BackupSummary({
     required this.total,
     required this.uploaded,
@@ -92,7 +104,29 @@ class BackupSummary {
     this.queued = 0,
     this.queueFull = false,
     this.noData = 0,
+    this.released = 0,
+    this.releasedBytes = 0,
+    this.fetchedBack = 0,
   });
+
+  BackupSummary _withKeep(({int released, int bytes, int fetched}) k) => BackupSummary(
+        total: total,
+        uploaded: uploaded,
+        unchanged: unchanged,
+        removed: removed,
+        payloadBytes: payloadBytes,
+        wireBytes: wireBytes,
+        retries: retries,
+        elapsed: elapsed,
+        previews: previews,
+        waitingForWifi: waitingForWifi,
+        queued: queued,
+        queueFull: queueFull,
+        noData: noData,
+        released: k.released,
+        releasedBytes: k.bytes,
+        fetchedBack: k.fetched,
+      );
 }
 
 /// What [VaultSync.startOver] did.
@@ -212,6 +246,21 @@ class BackupFileHistory {
   DateTime get lastChange => versions.first.retired ?? versions.first.time;
 }
 
+/// Some items' originals are only in the backup ([count] of them), so
+/// [what] can't be done until they are fetched back
+/// (VaultSync.fetchAllBack).
+class ReleasedItemsException extends SyncSetupException {
+  final int count;
+  ReleasedItemsException(this.count, String what)
+      : super('$count ${count == 1 ? 'item has its' : 'items have their'} full size only in the backup. '
+            'Fetch everything back to this phone before $what.');
+}
+
+/// A fetch was stopped by the user; nothing changed.
+class FetchCancelled implements Exception {
+  const FetchCancelled();
+}
+
 class SyncSetupException implements Exception {
   final String message;
 
@@ -233,6 +282,10 @@ class BackupAlarm {
   /// `cert`: the locked phone's sender refused the server's certificate.
   /// `orbot`: Tor was not used, because the Orbot app is not the one seen
   /// when Tor was turned on.
+  /// `unserved`: the server said it held a piece of a file as this phone
+  /// sealed it, and then did not hand it over as that.
+  /// `changed`: a file whose original was released from this phone was
+  /// changed or deleted in the backup by another phone.
   final String kind;
   final int count;
   final DateTime at;
@@ -251,6 +304,15 @@ class BackupAlarm {
             '(not valid, or not for this address), as a Wi-Fi login page does. Nothing was sent to it. The phone '
             'kept trying, and sends only to the real server.',
         'orbot' => orbotMessage,
+        'unserved' => 'The backup server said it held $count '
+            '${count == 1 ? 'piece' : 'pieces'} of your files as this phone sent '
+            '${count == 1 ? 'it' : 'them'}, and then did not hand ${count == 1 ? 'it' : 'them'} over as stored. '
+            'Nothing on this phone was given up because of it. Keeping only previews on this phone is off '
+            'until you choose it again.',
+        'changed' => '$count ${count == 1 ? 'file' : 'files'} whose full size was kept only in the backup '
+            '${count == 1 ? 'was' : 'were'} changed or deleted there by another phone. Where the backup still '
+            'had the full size, it was brought back to this phone and kept. A file still marked '
+            '"Full size is in the backup" could not be fetched: only its preview is left.',
         _ => 'The server holds something other than what this phone sent for $count '
             '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '
             'backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.',
@@ -454,6 +516,257 @@ class VaultSync {
   static String previewId(String itemId) => '$itemId~p';
   static String? _previewOf(String fileId) => fileId.endsWith('~p') ? fileId.substring(0, fileId.length - 2) : null;
 
+  // ── Keeping less on the phone ──
+
+  /// This vault's "Keep on this phone" setting.
+  static KeepSettings keepSettings(VaultSession s) => KeepSettings.fromJson(s.extras[KeepSettings.key]);
+
+  /// Chooses the setting. Choosing again is also how releasing is turned
+  /// back on after an alarm stopped it ([KeepSettings.hold]).
+  Future<void> setKeep(VaultSession s, KeepMode mode, {int? capBytes}) => s.putExtra(
+        KeepSettings.key,
+        mode == KeepMode.everything && capBytes == null ? null : KeepSettings(mode: mode, capBytes: capBytes).toJson(),
+      );
+
+  /// How many items' originals are only in the backup.
+  static int releasedCount(VaultSession s) => s.entries.where((e) => e.isReleased).length;
+
+  /// Tests: replaces the random draw of the pieces checked before a
+  /// release (see SyncEngine.verifyForRelease).
+  List<int> Function(int n)? releasePick;
+
+  /// Whether a release may go ahead now, checked before every item.
+  bool _mayRelease(VaultSession s) =>
+      s.isOpen &&
+      status(s).isConnected &&
+      keepSettings(s).mode != KeepMode.everything &&
+      !keepSettings(s).hold &&
+      alarms(s).isEmpty &&
+      !startOverPending(s) &&
+      !s.openedByDuress &&
+      !s.rolledBack;
+
+  /// After an online backup with the full login, in its lock: released
+  /// items are kept in step with the backup, then originals are released
+  /// as the setting says.
+  ///
+  /// 1. Each released item's proof is checked against the backup's
+  ///    history: moved on if this phone made a newer version of the same
+  ///    content; if another phone changed or deleted it, an alarm is
+  ///    raised and the original fetched back while the backup still has
+  ///    it (kept on the phone, never lost silently).
+  /// 2. Released items renamed, made favourites or tagged since: a new
+  ///    version with the same pieces (never through the locked queue).
+  /// 3. Released favourites are fetched back (favourites stay full size).
+  /// 4. Releasing, one item at a time, oldest first, every gate checked
+  ///    again before each ([_mayRelease]); the backup must hold exactly
+  ///    the item, checked now (SyncEngine.verifyForRelease), and the
+  ///    container checks the content again under its lock.
+  Future<({int released, int bytes, int fetched})> _keepLess(VaultSession s, SyncEngine engine, SyncKeys keys) async {
+    var fetched = 0;
+    final changed = <String>[];
+    // 1.
+    for (final e in s.entries.where((e) => e.isReleased).toList()) {
+      if (!s.isOpen) return (released: 0, bytes: 0, fetched: fetched);
+      final rl = e.released!;
+      final held = ReleaseProof(rl.manifestId, rl.version, rl.mac, rl.size);
+      final now = await engine.currentReleaseProof(e.item.id, held);
+      if (now == null) {
+        changed.add(e.item.id);
+      } else if (now.version != held.version || now.manifestId != held.manifestId) {
+        await s.replaceReleaseProof(e.item.id, manifestId: now.manifestId, version: now.version, mac: now.mac, size: now.size);
+      }
+    }
+    // 2.
+    final jobs = ((await VaultJournalStore(s).load())['jobs'] as Map?) ?? const {};
+    for (final e in s.entries.where((e) => e.isReleased).toList()) {
+      if (!s.isOpen || changed.contains(e.item.id)) continue;
+      final meta = _metaFor(e);
+      if (jsonEncode((jobs[e.item.id] as Map?)?['meta']) == jsonEncode(meta)) continue;
+      try {
+        final p = await engine.commitMetaOnly(e.item.id, meta);
+        await s.replaceReleaseProof(e.item.id, manifestId: p.manifestId, version: p.version, mac: p.mac, size: p.size);
+      } on StateError {
+        if (!s.isOpen) rethrow;
+        changed.add(e.item.id);
+      }
+    }
+    // 1, continued: tell the user, and bring back what can still be.
+    if (changed.isNotEmpty) {
+      final reported = ((s.extras[KeepSettings.reportedKey] as List?) ?? const []).cast<String>().toSet();
+      final fresh = [for (final id in changed) if (!reported.contains(id)) id];
+      for (final id in changed) {
+        try {
+          await _fetchBackWith(s, engine, keys, id);
+          fetched++;
+        } on IntegrityException {
+          // Gone from the backup: the preview is what is left.
+        } on ApiException catch (x) {
+          if (x.status != 404) rethrow;
+        }
+      }
+      if (fresh.isNotEmpty) {
+        final still = {for (final e in s.entries) if (e.isReleased) e.item.id};
+        await s.putExtra(KeepSettings.reportedKey, [for (final id in {...reported, ...fresh}) if (still.contains(id)) id]);
+        await _raise(s, 'changed', fresh.length);
+      }
+    }
+    // 3.
+    for (final e in s.entries.where((e) => e.isReleased && e.item.isFavorite).toList()) {
+      if (!s.isOpen) break;
+      await _fetchBackWith(s, engine, keys, e.item.id);
+      fetched++;
+    }
+    // 4.
+    var released = 0, bytes = 0;
+    if (!_mayRelease(s)) return (released: released, bytes: bytes, fetched: fetched);
+    final now = DateTime.now();
+    final settings = keepSettings(s);
+    final fetchedAt = Map<String, dynamic>.from((s.extras[KeepSettings.fetchedKey] as Map?) ?? const {});
+    final noPreview = Map<String, dynamic>.from((s.extras[KeepSettings.noPreviewKey] as Map?) ?? const {});
+    final chosen = settings.choose(
+      s.entries,
+      (e) => previews.wants(e) && KeepSettings.eligible(e, now: now, fetched: fetchedAt, noPreview: noPreview),
+      now: now,
+    );
+    for (final c in chosen) {
+      if (!_mayRelease(s)) break;
+      final e = s.entryById(c.item.id);
+      if (e == null || e.fileKey == null) continue;
+      final check = await engine.verifyForRelease(e.item.id, VaultEntrySource(s, e), meta: _metaFor(e), pick: releasePick);
+      if (!check.ok) {
+        if (check.refusal == ReleaseRefusal.spotCheckFailed) {
+          await _raise(s, 'unserved', 1);
+          break;
+        }
+        if (check.serverMisbehaved) break; // junk: raised with the backup's own count
+        continue;
+      }
+      Preview? p;
+      try {
+        p = await previews.make(s, e);
+      } catch (_) {
+        if (!s.isOpen) rethrow;
+        p = null;
+      }
+      if (p == null) {
+        noPreview[e.item.id] = e.item.updatedAt.toIso8601String();
+        await s.putExtra(KeepSettings.noPreviewKey, noPreview);
+        continue;
+      }
+      try {
+        final proof = check.proof!;
+        final source = p.source;
+        var at = 0;
+        final kept = KeptCopy(p.length, p.mime, (max) async {
+          final n = max < p!.length - at ? max : p.length - at;
+          if (n <= 0) return Uint8List(0);
+          final b = await source.readRange(at, n);
+          at += b.length;
+          return b;
+        });
+        await s.release(
+          e.item.id,
+          ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
+          macKey: keys.id,
+          preview: kept,
+        );
+        released++;
+        bytes += e.byteLength;
+      } on ReleaseRefusedException {
+        continue; // changed since it was checked, or the session may not
+      } finally {
+        await p.close();
+      }
+    }
+    return (released: released, bytes: bytes, fetched: fetched);
+  }
+
+  /// Brings released item [id]'s original back from the backup into the
+  /// vault, checked piece by piece and end to end, by its proof alone (no
+  /// history needed: allowed while an alarm stands). [cancelled] is asked
+  /// before each read; true stops it with nothing changed, as a lock does.
+  /// The item then stays full size for [KeepSettings.fetchedDays].
+  Future<void> fetchBack(
+    VaultSession session,
+    String id, {
+    void Function(double)? onProgress,
+    bool Function()? cancelled,
+  }) async {
+    final identity = _identity(session);
+    await _prepareTor(session);
+    final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
+    try {
+      await _exclusive(session, () async {
+        final engine = await _engine(api, identity, session);
+        await _fetchBackWith(session, engine, await identity.keys(), id, onProgress: onProgress, cancelled: cancelled);
+      });
+    } on IntegrityException catch (e) {
+      await _raise(session, 'unserved', 1);
+      throw SyncSetupException(BackupAlarm('unserved', 1, DateTime.now()).message, e);
+    } catch (e) {
+      if (e is PinMismatchException) await _raise(session, 'pin', 1);
+      final cert = _certificateProblem(e);
+      if (cert != null) throw cert;
+      if (_isNetworkError(e) || (e is ApiException && isTransient(e))) {
+        throw SyncSetupException('Only the preview is on this phone. The backup could not be reached; try again '
+            'with a connection.', e);
+      }
+      rethrow;
+    } finally {
+      api.close();
+    }
+  }
+
+  /// Fetches back every released item (before disconnecting or starting
+  /// over). Returns how many came back.
+  Future<int> fetchAllBack(VaultSession session, {void Function(int done, int total)? onProgress}) async {
+    final ids = [for (final e in session.entries) if (e.isReleased) e.item.id];
+    for (var i = 0; i < ids.length; i++) {
+      onProgress?.call(i, ids.length);
+      await fetchBack(session, ids[i]);
+    }
+    onProgress?.call(ids.length, ids.length);
+    return ids.length;
+  }
+
+  Future<void> _fetchBackWith(
+    VaultSession s,
+    SyncEngine engine,
+    SyncKeys keys,
+    String id, {
+    void Function(double)? onProgress,
+    bool Function()? cancelled,
+  }) async {
+    final e = s.entryById(id);
+    final rl = e?.released;
+    if (rl == null) return; // not released (any more)
+    final it = StreamIterator(engine.fetchReleased(ReleaseProof(rl.manifestId, rl.version, rl.mac, rl.size)));
+    var pending = Uint8List(0);
+    Future<Uint8List> read(int max) async {
+      if (cancelled?.call() == true) throw const FetchCancelled();
+      if (pending.isEmpty) {
+        if (!await it.moveNext()) return Uint8List(0);
+        pending = it.current;
+      }
+      final n = pending.length < max ? pending.length : max;
+      final out = Uint8List.sublistView(pending, 0, n);
+      pending = Uint8List.sublistView(pending, n);
+      return out;
+    }
+
+    try {
+      await s.rematerialize(id, length: rl.size, read: read, macKey: keys.id, onProgress: onProgress);
+    } finally {
+      await it.cancel();
+    }
+    final fetchedAt = Map<String, dynamic>.from((s.extras[KeepSettings.fetchedKey] as Map?) ?? const {});
+    final now = DateTime.now();
+    fetchedAt.removeWhere((_, v) => now.difference(DateTime.tryParse(v as String? ?? '') ?? now) > const Duration(days: KeepSettings.fetchedDays));
+    fetchedAt[id] = now.toIso8601String();
+    await s.putExtra(KeepSettings.fetchedKey, fetchedAt);
+  }
+
   // ── Alarms ──
 
   static const String _alarmKey = 'sync.alarm';
@@ -495,7 +808,13 @@ class VaultSync {
     all
       ..removeWhere((a) => a.kind == kind)
       ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
-    await s.putExtra(_alarmKey, [for (final a in all) a.toJson()]);
+    // Any alarm stops releasing originals until the user chooses again
+    // (not merely until the alarm is read).
+    final keep = keepSettings(s);
+    await s.putExtras({
+      _alarmKey: [for (final a in all) a.toJson()],
+      KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+    });
   }
 
   /// Turns what the engine found into an alarm, and the error into words.
@@ -1251,6 +1570,10 @@ class VaultSync {
     bool withoutOldHistory = false,
     void Function(int done, int total, String title)? onProgress,
   }) async {
+    // The new account needs every original, and some are only in the old
+    // one: they must be on the phone before it can be closed.
+    final released = releasedCount(session);
+    if (released > 0) throw ReleasedItemsException(released, 'starting over');
     final server = _server(session);
     await _prepareTor(session);
     final api = _api(server, tor: usesTor(session), timeout: const Duration(seconds: 20));
@@ -1466,6 +1789,10 @@ class VaultSync {
   /// if not, it stays valid there until it expires, but nothing on this
   /// phone holds it any more.
   Future<void> disconnect(VaultSession session) async {
+    // Forgetting the account would leave this phone no way to fetch the
+    // originals only the backup holds (only the recovery code could).
+    final released = releasedCount(session);
+    if (released > 0) throw ReleasedItemsException(released, 'disconnecting');
     final c = _locked(session);
     final hadQueue = c['arm'] != null || c['revoke'] == true;
     if (await _queueIsMine(session)) await outbox.stop();
@@ -1571,8 +1898,21 @@ class VaultSync {
       await _settleQueue(session, api, engine, journal);
       await _keepArmed(session, api, cfg['server'] as String);
       final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
+      ({int released, int bytes, int fetched}) kept = (released: 0, bytes: 0, fetched: 0);
+      try {
+        kept = await _keepLess(session, engine, keys);
+      } on IntegrityException {
+        rethrow;
+      } catch (e) {
+        // The backup itself went through. A connection lost during the
+        // pass only ends the pass; anything else is reported as usual.
+        if (!isTransient(e) || !session.isOpen) {
+          if (engine.junkPieces.isNotEmpty) await _raise(session, 'junk', engine.junkPieces.length);
+          rethrow;
+        }
+      }
       if (engine.junkPieces.isNotEmpty) await _raise(session, 'junk', engine.junkPieces.length);
-      return summary;
+      return summary._withKeep(kept);
     } catch (e) {
       // A certificate refused is not "no connection": nothing goes into the
       // queue (it would be sent to the same server), and the user is told.
@@ -1721,6 +2061,11 @@ class VaultSync {
         }
         if (holdOriginals && previews.wants(entry) && firstUpload(job)) {
           waiting++;
+          continue;
+        }
+        if (entry.isReleased) {
+          // Changed while its original is only in the backup: a new
+          // version with the same pieces, online, after this run.
           continue;
         }
         if (entry.missingFileData) {

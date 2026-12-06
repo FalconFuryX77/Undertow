@@ -1160,12 +1160,14 @@ void main() {
       final (proof, macKey) = await releaseProof(s, 'vid');
       final r = await s.release('vid', proof, macKey: macKey, preview: KeptCopy.bytes(noise(5000, 92), 'video/mp4'));
 
-      // As this version reads it: unchanged, nothing sent; renamed, not sent.
+      // As this version reads it: unchanged, nothing sent; renamed, a new
+      // version without its content (no pieces), the proof moved with it.
       var b = await sync.backupAll(s);
       expect((b.unchanged, b.uploaded, b.noData), (1, 0, 0));
       await s.upsertItem(r.item.copyWith(title: 'renamed.mp4'));
       b = await sync.backupAll(s);
-      expect((b.uploaded, b.noData), (0, 1));
+      expect((b.uploaded, b.noData), (0, 0));
+      expect(s.entryById('vid')!.released!.version, isNot(proof.version));
 
       // As code without the record (bd67138) reads the same entry: a file
       // whose key is missing. Same outcome.
@@ -1173,6 +1175,11 @@ void main() {
         ..remove('rl'));
       await s.debugPutEntry(older);
       expect(s.entryById('vid')!.isReleased, isFalse);
+      b = await sync.backupAll(s);
+      expect((b.uploaded, b.noData, b.unchanged), (0, 0, 1), reason: 'unchanged: nothing to send');
+
+      // Renamed again, as code without the record sees it: not sent.
+      await s.upsertItem(s.entryById('vid')!.item.copyWith(title: 'again.mp4'));
       b = await sync.backupAll(s);
       expect((b.uploaded, b.noData), (0, 1));
 
@@ -1183,7 +1190,7 @@ void main() {
       final engine = await SyncEngine.create(api: api, keys: await identity.keys(), journal: MemoryJournalStore());
       final live = await engine.liveFiles();
       final m = await engine.manifestOf(live.single.manifestId);
-      expect((m.size, m.meta['title']), (video.length, 'clip.mp4'));
+      expect((m.size, m.meta['title']), (video.length, 'renamed.mp4'));
       api.close();
       await s.close();
     });
