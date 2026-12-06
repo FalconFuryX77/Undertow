@@ -305,7 +305,7 @@ void main() {
       final door = await Switchboard.start(right.port);
       try {
         final address = 'https://127.0.0.1:${door.port}#pin=${pins['right']}';
-        expect(VaultSync.normalizeServer(address).toString(), '$address'.replaceFirst(':${door.port}#', ':${door.port}/#'));
+        expect(VaultSync.normalizeServer(address).toString(), address.replaceFirst(':${door.port}#', ':${door.port}/#'));
         final outbox = MemoryOutbox();
         final sync = VaultSync(outbox: outbox);
         final s = await VaultContainer.create(File('${tmp.path}/pin.bin'), crypto, pin: pb('555666'), initialChunks: 64);
@@ -1460,14 +1460,20 @@ class TlsFront {
       f.seen.add('${req.method} ${req.uri}');
       final out = await f.client.openUrl(req.method, upstream.resolve(req.uri.toString()));
       req.headers.forEach((k, v) {
-        if (!hop.contains(k)) v.forEach((x) => out.headers.add(k, x));
+        if (hop.contains(k)) return;
+        for (final x in v) {
+          out.headers.add(k, x);
+        }
       });
       out.contentLength = req.contentLength;
       await out.addStream(req);
       final resp = await out.close();
       req.response.statusCode = resp.statusCode;
       resp.headers.forEach((k, v) {
-        if (!hop.contains(k)) v.forEach((x) => req.response.headers.add(k, x));
+        if (hop.contains(k)) return;
+        for (final x in v) {
+          req.response.headers.add(k, x);
+        }
       });
       req.response.contentLength = resp.contentLength;
       await req.response.addStream(resp);
