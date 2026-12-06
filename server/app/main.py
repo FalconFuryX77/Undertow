@@ -8,6 +8,7 @@ per-device log ordering and (optionally) append-only retention.
 
 import base64
 import hashlib
+import json
 import os
 import time
 import re
@@ -31,6 +32,8 @@ from .db import (
     Challenge,
     Device,
     LogRecord,
+    Order,
+    OrderTombstone,
     Piece,
     PieceAside,
     Token,
@@ -39,6 +42,7 @@ from .db import (
     utcday,
     utcnow,
 )
+from .orders import ORDER_LEN, order_signed_by, parse_order, receipt_names
 from .security import (
     b64d,
     b64e,
@@ -251,8 +255,34 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         nothing runs on a timer."""
         if dev.revoked_at is None and dev.revoke_by is not None and dev.revoke_by <= utcnow():
             dev.revoked_at = utcday(dev.revoke_by)
-            db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope != "upload"))
+            revoked_now(db, dev)
             db.commit()
+
+    def pending_order(db: Session, dev: Device) -> Order | None:
+        """The erase order waiting for [dev] (Stage 4d): not cancelled, not
+        past its day. One at a time: a newer one cancels the older."""
+        return db.scalars(
+            select(Order)
+            .where(
+                Order.device_id == dev.id,
+                Order.cancelled_at.is_(None),
+                Order.valid_until >= utcday(),
+            )
+            .order_by(Order.created_at.desc())
+            .limit(1)
+        ).first()
+
+    def revoked_now(db: Session, dev: Device) -> None:
+        """What goes when a device is revoked: its full logins. Its other
+        logins stay until they expire, refused (410), so that its locked
+        phone hears it is revoked. With an erase order waiting (Stage 4d),
+        its upload-only logins become order-only ones: the phone can still
+        ask for the order with them, and do nothing else."""
+        db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope == "full"))
+        if pending_order(db, dev) is not None:
+            db.execute(
+                update(Token).where(Token.device_id == dev.id, Token.scope == "upload").values(scope="order")
+            )
 
     def state_of(dev: Device) -> str:
         if dev.revoked_at is not None:
@@ -302,6 +332,30 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         if tok.scope == "upload":
             return tok.account_id, tok.device_id, "upload"
         raise HTTPException(403, "this token can not upload")
+
+    def listener(db: Session, authorization: str | None) -> tuple[Token | None, Device | None, OrderTombstone | None]:
+        """For the check-in and the receipt (Stage 4d): any of the device's
+        logins (full, upload-only, order-only), also from a revoked device,
+        which may have an order waiting; or, for an account closed since, a
+        login an order was kept for."""
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(401, "bearer token required")
+        h = hash_token(authorization[7:])
+        tok = db.get(Token, h)
+        if tok is None:
+            tomb = db.get(OrderTombstone, h)
+            if tomb is not None and tomb.expires_at >= utcnow():
+                return None, None, tomb
+            raise HTTPException(401, "invalid or expired token")
+        dev = db.get(Device, tok.device_id)
+        if dev is None or tok.expires_at < utcnow():
+            raise HTTPException(401, "invalid or expired token")
+        if tok.scope not in ("full", "upload", "order"):
+            raise HTTPException(403, "this token can not check in")
+        settle(db, dev)
+        if tok.scope == "full" and dev.restricted_at is not None and dev.revoked_at is None:
+            raise HTTPException(403, "device restricted")
+        return tok, dev, None
 
     # Everything, or (Uploader) only adding pieces and log records. An
     # Uploader is (account, device, scope): "full" or "upload".
@@ -356,6 +410,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         now = utcnow()
         db.execute(sa_delete(Token).where(Token.expires_at < now))
         db.execute(sa_delete(Challenge).where(Challenge.expires_at < now))
+        db.execute(sa_delete(OrderTombstone).where(OrderTombstone.expires_at < now))
 
     @app.post("/v1/challenges")
     def challenge(body: ChallengeRequest, db: DB):
@@ -426,6 +481,31 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         db.commit()
         return {"token": token, "expires_in": max(0, int((expires - now).total_seconds()))}
 
+    class OrderTokenRequest(BaseModel):
+        #: How long the locked phone keeps listening for an order without
+        #: its vault being opened online (the phone's own setting).
+        days: int = Field(default=90, ge=1, le=3650)
+
+    @app.post("/v1/auth/order-token")
+    def order_token(body: OrderTokenRequest, caller: Caller, db: DB):
+        """Stage 4d: a login that can only check in and send a receipt, for
+        the locked phone to listen for an erase order with. Needs a full
+        login. Lasts the days asked, at most the server's limit, rounded
+        down to the day."""
+        days = min(body.days, settings.order_token_max_days)
+        token = new_token()
+        now = utcnow()
+        expires = coarse_expiry(days * 86400, now)
+        db.add(Token(token_hash=hash_token(token), account_id=caller[0], device_id=caller[1], expires_at=expires, scope="order"))
+        db.commit()
+        return {"token": token, "expires_in": max(0, int((expires - now).total_seconds()))}
+
+    @app.delete("/v1/auth/order-token", status_code=204)
+    def revoke_order_tokens(caller: Caller, db: DB):
+        """Every order-only login of the calling device stops working."""
+        db.execute(delete(Token).where(Token.device_id == caller[1], Token.scope == "order"))
+        db.commit()
+
     @app.delete("/v1/auth/upload-token", status_code=204)
     def revoke_upload_tokens(caller: Caller, db: DB):
         """Every upload-only token of the calling device stops working."""
@@ -473,10 +553,32 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         )
         for d in rows:
             settle(db, d)
-        return [device_row(d, last.get(d.id)) for d in rows]
+        return [device_row(d, last.get(d.id), latest_order(db, d.id)) for d in rows]
 
-    def device_row(d: Device, last_record: "datetime | None" = None) -> dict:
+    def latest_order(db: Session, device_id: str) -> Order | None:
+        return db.scalars(
+            select(Order).where(Order.device_id == device_id).order_by(Order.created_at.desc(), Order.id).limit(1)
+        ).first()
+
+    def order_row(o: Order | None) -> dict | None:
+        if o is None:
+            return None
+        day = lambda t: t.date().isoformat() if t else None  # noqa: E731
         return {
+            "id": o.id,
+            "mode": o.mode,
+            "ordered": day(o.created_at),
+            "valid_until": day(o.valid_until),
+            "delivered": day(o.delivered_at),
+            "cancelled": day(o.cancelled_at),
+            "receipt": b64e(o.receipt) if o.receipt else None,
+            "receipt_day": day(o.receipt_at),
+        }
+
+    def device_row(d: Device, last_record: "datetime | None" = None, order: Order | None = None) -> dict:
+        return {
+            # Stage 4d: the latest erase order for it, if any.
+            "order": order_row(order),
             "device_id": d.id,
             "created_at": d.created_at.isoformat(),
             "revoked": d.revoked_at is not None,
@@ -507,11 +609,30 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         # every repeat moved it to today).
         if dev.revoked_at is None:
             dev.revoked_at = utcday()
-        # Its upload-only logins stay until they expire, refused with "device
+        # Its other logins stay until they expire, refused with "device
         # revoked", so its locked phone hears that and stops (Stage 4d).
-        db.execute(delete(Token).where(Token.device_id == device_id, Token.scope != "upload"))
+        revoked_now(db, dev)
         db.commit()
         return Response(status_code=204)
+
+    def restrict(db: Session, dev: Device) -> None:
+        """See restrict_device. Not committed."""
+        if dev.revoked_at is not None or dev.restricted_at is not None:
+            return
+        now = utcnow()
+        latest = db.scalar(
+            select(func.max(Token.expires_at)).where(
+                Token.device_id == dev.id, Token.scope == "upload", Token.expires_at > now
+            )
+        )
+        cap = coarse_expiry(settings.upload_token_ttl_seconds, now)
+        dev.restricted_at = utcday(now)
+        db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope == "full"))
+        if latest is None:
+            dev.revoked_at = utcday(now)  # nothing left that could send
+            revoked_now(db, dev)
+        else:
+            dev.revoke_by = min(latest, cap)
 
     @app.post("/v1/accounts/{account_id}/devices/{device_id}/restrict")
     async def restrict_device(
@@ -535,42 +656,183 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         if dev is None or dev.account_id != account_id:
             raise HTTPException(404, "unknown device")
         settle(db, dev)
-        if dev.revoked_at is None and dev.restricted_at is None:
-            now = utcnow()
-            latest = db.scalar(
-                select(func.max(Token.expires_at)).where(
-                    Token.device_id == device_id, Token.scope == "upload", Token.expires_at > now
-                )
-            )
-            cap = coarse_expiry(settings.upload_token_ttl_seconds, now)
-            dev.restricted_at = utcday(now)
-            db.execute(delete(Token).where(Token.device_id == device_id, Token.scope != "upload"))
-            if latest is None:
-                dev.revoked_at = utcday(now)  # nothing left that could send
-            else:
-                dev.revoke_by = min(latest, cap)
-            db.commit()
-        return device_row(dev)
+        restrict(db, dev)
+        db.commit()
+        return device_row(dev, order=latest_order(db, dev.id))
 
     class Checkin(BaseModel):
         #: "empty": the locked phone's queue has nothing left to send.
-        #: Anything else (or nothing) reports nothing. Unknown fields are
-        #: ignored, so later versions can add to this request.
+        #: Anything else (the phone sends "waits", the same length) reports
+        #: nothing. Unknown fields are ignored, so later versions can add.
         queue: str | None = Field(default=None, max_length=16)
 
+    #: Every answer to a check-in is this long, with an order or without.
+    CHECKIN_ANSWER = 256
+
+    def checkin_answer(order: bytes | None) -> Response:
+        body = {"order": b64e(order) if order else "", "p": ""}
+        body["p"] = "0" * (CHECKIN_ANSWER - len(json.dumps(body, separators=(",", ":"))))
+        return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/json")
+
     @app.post("/v1/checkin")
-    def checkin(body: Checkin, caller: Uploader, db: DB):
-        """What the locked phone's queue reports (Stage 4d), with either
-        login. A restricted device that reports its queue empty has sent
-        what it held: it is revoked now, and told so (410), so that it
-        stops. Nothing is recorded for any other device or report."""
-        dev = db.get(Device, caller[1])
+    def checkin(
+        body: Checkin,
+        db: DB,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        """The locked phone's check-in, with any of its logins (Stage 4d).
+
+        - A restricted device that reports its queue empty has sent what it
+          held: it is revoked now.
+        - A revoked device with an erase order waiting gets the order (and
+          the day it was first handed out is noted); without one it is told
+          it is revoked (410), so that it stops.
+        - Any other gets no order. The answer, with an order or without, is
+          always CHECKIN_ANSWER bytes of JSON.
+        - A login an order was kept for when its account was closed gets
+          that order."""
+        tok, dev, tomb = listener(db, authorization)
+        if tomb is not None:
+            return checkin_answer(tomb.blob)
         if body.queue == "empty" and dev.restricted_at is not None and dev.revoked_at is None:
             dev.revoked_at = utcday()
-            db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope != "upload"))
+            revoked_now(db, dev)
             db.commit()
-            raise HTTPException(410, "device revoked")
-        return {"ok": True}
+        if dev.revoked_at is not None:
+            order = pending_order(db, dev)
+            if order is None:
+                raise HTTPException(410, "device revoked")
+            if order.delivered_at is None:
+                order.delivered_at = utcday()
+                db.commit()
+            return checkin_answer(order.blob)
+        return checkin_answer(None)
+
+    class ReceiptBody(BaseModel):
+        receipt: str = Field(max_length=256)
+
+    @app.post("/v1/orders/{order_id}/receipt", status_code=204)
+    def order_receipt(
+        order_id: str,
+        body: ReceiptBody,
+        db: DB,
+        authorization: Annotated[str | None, Header()] = None,
+    ):
+        """The erased phone's receipt for an order it was handed (Stage 4d),
+        with any of its logins. Kept as sent (the first one), with its day:
+        only the new phone can check its signature. For an account closed
+        since, it is taken and kept nowhere (nobody could read it)."""
+        tok, dev, tomb = listener(db, authorization)
+        try:
+            raw = b64d(body.receipt)
+        except ValueError:
+            raise HTTPException(400, "invalid base64")
+        if tomb is not None:
+            if tomb.order_id != order_id:
+                raise HTTPException(404, "no such order")
+            return Response(status_code=204)
+        order = db.get(Order, order_id)
+        if order is None or order.device_id != dev.id or order.delivered_at is None:
+            raise HTTPException(404, "no such order")
+        if not receipt_names(raw, order.account_id, dev.id, order_id):
+            raise HTTPException(400, "not a receipt for this order")
+        if order.receipt is None:
+            order.receipt = raw
+            order.receipt_at = utcday()
+            db.commit()
+        return Response(status_code=204)
+
+    class OrderBody(BaseModel):
+        order: str = Field(max_length=256)
+
+    @app.post("/v1/accounts/{account_id}/devices/{device_id}/order")
+    async def order_device(
+        account_id: str,
+        device_id: str,
+        request: Request,
+        db: DB,
+        x_recovery_auth: Annotated[str | None, Header()] = None,
+    ):
+        """Stage 4d: revoke a device now or after it has sent what it holds,
+        as the order says, and (if it says so) erase it: the order waits for
+        the device until it is revoked, and is handed to it at its next
+        check-in. Recovery key only, twice over: the request is signed with
+        it, and so is the order, which the server checks against the
+        account's recovery keys before storing it. A newer order for the
+        device cancels an older one not yet handed out."""
+        raw = await request.body()
+        acct = account_or_404(db, account_id)
+        require_recovery(db, acct, x_recovery_auth, f"order-device:{device_id}", raw)
+        try:
+            blob = b64d(OrderBody.model_validate_json(raw).order)
+            o = parse_order(blob)
+        except ValueError:
+            raise HTTPException(400, "not an order")
+        if o.account != account_id or o.device != device_id:
+            raise HTTPException(400, "the order names another account or device")
+        if not any(order_signed_by(blob, b64d(k)) for k in acct.recovery_keys):
+            raise HTTPException(400, "the order is not signed with this account's recovery key")
+        if o.valid_until < utcday():
+            raise HTTPException(400, "the order has expired")
+        dev = db.get(Device, device_id)
+        if dev is None or dev.account_id != account_id:
+            raise HTTPException(404, "unknown device")
+        if db.get(Order, o.order_id) is not None:
+            raise HTTPException(409, "that order exists")
+        settle(db, dev)
+        if o.erase:
+            for old in db.scalars(
+                select(Order).where(Order.device_id == device_id, Order.cancelled_at.is_(None), Order.delivered_at.is_(None))
+            ).all():
+                old.cancelled_at = utcday()
+            db.add(
+                Order(
+                    id=o.order_id,
+                    account_id=account_id,
+                    device_id=device_id,
+                    blob=blob,
+                    mode=o.mode,
+                    valid_until=o.valid_until,
+                )
+            )
+            db.flush()
+        if o.mode == "now":
+            if dev.revoked_at is None:
+                dev.revoked_at = utcday()
+            revoked_now(db, dev)
+        else:
+            restrict(db, dev)
+            if dev.revoked_at is not None:
+                revoked_now(db, dev)
+        db.commit()
+        return device_row(dev, order=latest_order(db, dev.id))
+
+    @app.delete("/v1/accounts/{account_id}/devices/{device_id}/order")
+    async def cancel_order(
+        account_id: str,
+        device_id: str,
+        request: Request,
+        db: DB,
+        x_recovery_auth: Annotated[str | None, Header()] = None,
+    ):
+        """Cancels the erase order waiting for a device, if it has not been
+        handed out yet (Stage 4d; recovery key only). The revocation stays.
+        A server that kept a copy could still hand it out until its day:
+        cancelling needs the server's cooperation."""
+        raw = await request.body()
+        acct = account_or_404(db, account_id)
+        require_recovery(db, acct, x_recovery_auth, f"cancel-order:{device_id}", raw)
+        dev = db.get(Device, device_id)
+        if dev is None or dev.account_id != account_id:
+            raise HTTPException(404, "unknown device")
+        order = pending_order(db, dev)
+        if order is None:
+            raise HTTPException(404, "no order waiting")
+        if order.delivered_at is not None:
+            raise HTTPException(409, "already handed out")
+        order.cancelled_at = utcday()
+        db.commit()
+        return device_row(dev, order=latest_order(db, dev.id))
 
     # ── finding and closing accounts (recovery-key operations) ──
 
@@ -663,6 +925,25 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         require_recovery(db, acct, x_recovery_auth, "delete-account", raw)
 
         def _delete() -> None:
+            # Stage 4d: an erase order not yet handed out outlives the account
+            # ("Start over"), kept under the device's remaining logins only.
+            now = utcnow()
+            for o in db.scalars(
+                select(Order).where(
+                    Order.account_id == account_id,
+                    Order.cancelled_at.is_(None),
+                    Order.delivered_at.is_(None),
+                    Order.valid_until >= utcday(),
+                )
+            ).all():
+                for t in db.scalars(
+                    select(Token).where(
+                        Token.device_id == o.device_id, Token.scope.in_(["upload", "order"]), Token.expires_at > now
+                    )
+                ).all():
+                    if db.get(OrderTombstone, t.token_hash) is None:
+                        db.add(OrderTombstone(token_hash=t.token_hash, order_id=o.id, blob=o.blob, expires_at=t.expires_at))
+            db.execute(delete(Order).where(Order.account_id == account_id))
             for pid in db.scalars(select(Piece.id).where(Piece.account_id == account_id)).all():
                 blobs.delete(account_id, pid)
             delete_asides(db, account_id)

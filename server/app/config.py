@@ -46,3 +46,8 @@ class Settings:
         default_factory=lambda: int(os.environ.get("SYNC_UPLOAD_TOKEN_TTL", str(14 * 24 * 3600)))
     )
     challenge_ttl_seconds: int = 120
+    #: Stage 4d: the longest an order-only login (a locked phone listening
+    #: for an erase order) may last, whatever the phone asks.
+    order_token_max_days: int = field(
+        default_factory=lambda: int(os.environ.get("SYNC_ORDER_TOKEN_MAX_DAYS", "365"))
+    )

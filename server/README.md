@@ -169,7 +169,33 @@ send `X-Recovery-Auth: <key index>.<nonce>.<base64 signature>`.
   trying. An expired login is still `401`.
 - `GET /v1/accounts/{id}/devices` adds `state` (`active`, `restricted`,
   `revoked`), `revoke_by` and `last_sent` (the day it last added to the
-  log).
+  log), and `order`: the latest erase order for the device (its id, mode,
+  the days it was made, handed out, cancelled, and its receipt as sent).
+
+## Erase orders (Stage 4d)
+
+- `POST /v1/accounts/{id}/devices/{device}/order` (recovery signature,
+  operation `order-device:<device id>`; body `{"order": <base64>}`). The
+  order is checked against the account's recovery keys before anything is
+  stored (format: `app/orders.py`). It revokes the device now or once it
+  has sent what it holds, as it says; with its erase flag, it is handed to
+  the device at its next check-in once the device is revoked.
+- `DELETE` the same path (operation `cancel-order:<device id>`) cancels an
+  order not yet handed out. The revocation stays.
+- `POST /v1/auth/order-token` (full login; body `{"days": n}`): an
+  order-only login, at most `SYNC_ORDER_TOKEN_MAX_DAYS` days (365). It can
+  check in and send a receipt, nothing else.
+- `POST /v1/checkin` answers `{"order": <base64 or "">, "p": <padding>}`,
+  always 256 bytes, or `410` for a revoked device with no order.
+- `POST /v1/orders/{order id}/receipt` (body `{"receipt": <base64>}`): kept
+  once, as sent.
+- Closing an account keeps each order not yet handed out under the hashes
+  of the device's remaining upload-only and order-only logins, until they
+  expire (table `order_tombstones`); nothing else of the account.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SYNC_ORDER_TOKEN_MAX_DAYS` | 365 | Longest order-only login |
 
 ## Not built yet
 

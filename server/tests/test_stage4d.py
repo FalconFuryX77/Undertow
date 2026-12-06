@@ -233,7 +233,8 @@ def test_a_login_of_any_other_scope_can_not_upload(phone, settings):
         db.commit()
     other = {"Authorization": f"Bearer {token}"}
     assert put(account, other, b"from another scope") == 403
-    assert account.client.post("/v1/checkin", json={}, headers=other).status_code == 403
+    # Stage 4d part 2: an order-only login may check in (and nothing else).
+    assert account.client.post("/v1/checkin", json={}, headers=other).status_code == 200
     assert account.client.get("/v1/log", headers=other).status_code == 403
 
 
