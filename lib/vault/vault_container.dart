@@ -1041,7 +1041,15 @@ class VaultSession {
   /// Refused ([ReleaseRefusedException]) in a session opened by a duress
   /// PIN, or one whose vault file was found rolled back ([rolledBack]): in
   /// either, nothing on the phone should be given up.
-  Future<IndexEntry> release(String id, ReleasedRecord rl, {KeptCopy? preview}) {
+  ///
+  /// It doesn't take the caller's word that [rl] describes this content:
+  /// first, inside the same lock as the release, the original is read and
+  /// its length and HMAC under [macKey] (the backup's identity key) must
+  /// be [rl]'s. Otherwise ([ReleaseRefusedException]) nothing is written.
+  /// (The item may have been edited between the backup's check and this
+  /// call, even to the same length; releasing it then would lose the edit
+  /// for good.) This reads and decrypts the whole original once more.
+  Future<IndexEntry> release(String id, ReleasedRecord rl, {required Uint8List macKey, KeptCopy? preview}) {
     return _locked(() async {
       if (openedByDuress) throw ReleaseRefusedException('the vault was opened by a duress PIN');
       if (rolledBack) throw ReleaseRefusedException('the vault file was found rolled back');
@@ -1053,6 +1061,11 @@ class VaultSession {
       if (oldKey == null) throw NoFileDataException(id); // a note, released already, or damaged
       if (rl.size != old.byteLength) throw ArgumentError('the record is for ${rl.size} bytes, the item has ${old.byteLength}');
       if (rl.previewKey != null) throw ArgumentError('the kept copy is described here, not by the caller');
+      final mac = await _macOfOriginal(old, oldKey, macKey);
+      if (!_sameBytes(mac, _unhex(rl.mac))) {
+        throw ReleaseRefusedException('the item is not the content the backup holds (it changed since it was checked)');
+      }
+      _maybeCrash('release-checked');
       var chunks = const <int>[];
       Uint8List? key;
       if (preview != null) {
@@ -1144,6 +1157,78 @@ class VaultSession {
       await _shredAfterCommit(old.extents);
       CryptoPrimitives.wipe(rl.previewKey);
       _maybeCrash('remat-shred');
+      return fresh;
+    });
+  }
+
+  /// HMAC-SHA256 under [macKey] of [e]'s original, read here. Must run
+  /// inside [_locked] (it reads the file directly, so the content can't
+  /// change while it is read).
+  Future<Uint8List> _macOfOriginal(IndexEntry e, Uint8List key, Uint8List macKey) async {
+    final sink = await Hmac.sha256().newMacSink(secretKey: SecretKeyData(macKey));
+    final chunks = e.extents.expand((x) => x.chunks).toList();
+    final n = chunks.length;
+    for (var start = 0; start < n; start += _batch) {
+      final end = min(n, start + _batch);
+      final sealed = <Uint8List>[];
+      final aads = <List<int>>[];
+      for (var seq = start; seq < end; seq++) {
+        final last = seq == n - 1;
+        final plainLen = last ? e.byteLength - seq * ContainerLayout.chunkPayload : ContainerLayout.chunkPayload;
+        if (plainLen < 0 || plainLen > ContainerLayout.chunkPayload) throw TamperedDataException('index length mismatch');
+        sealed.add(_readAt(_raf, ContainerLayout.chunkOffset(chunks[seq]), plainLen + ContainerLayout.sealOverhead));
+        aads.add(_aadFile(e.item.id, seq, last));
+      }
+      for (final part in await _crypto.bulk.openChunks(key, sealed, aads)) {
+        sink.add(part);
+        CryptoPrimitives.wipe(part);
+      }
+    }
+    sink.close();
+    return Uint8List.fromList((await sink.mac()).bytes);
+  }
+
+  /// Points released item [id] at another version of the same original in
+  /// the backup ([manifestId], [version]): after a rename, favourite or
+  /// tags made a new version with the same pieces, the one it held is
+  /// retired, and its manifest goes when the server is pruned. The MAC and
+  /// size must be the ones it holds; the kept copy is untouched. One commit.
+  Future<IndexEntry> replaceReleaseProof(
+    String id, {
+    required String manifestId,
+    required String version,
+    required String mac,
+    required int size,
+  }) {
+    return _locked(() async {
+      final root = _r;
+      final idx = root.index.entries.indexWhere((e) => e.item.id == id);
+      if (idx < 0) throw StateError('no item $id');
+      final old = root.index.entries[idx];
+      final rl = old.released;
+      if (rl == null) throw StateError('item $id is not released');
+      if (rl.mac != mac || rl.size != size) throw ArgumentError('another original: not the same MAC and size');
+      final fresh = IndexEntry(
+        item: old.item,
+        extents: old.extents,
+        byteLength: old.byteLength,
+        released: ReleasedRecord(
+          manifestId: manifestId,
+          version: version,
+          mac: mac,
+          size: size,
+          previewKey: rl.previewKey,
+          previewLength: rl.previewLength,
+          previewMime: rl.previewMime,
+        ),
+      );
+      root.index.entries[idx] = fresh;
+      try {
+        await _commit(root);
+      } catch (_) {
+        root.index.entries[idx] = old;
+        rethrow;
+      }
       return fresh;
     });
   }

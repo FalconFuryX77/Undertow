@@ -92,7 +92,7 @@ void main() {
     final before = e.extents.expand((x) => x.chunks).toSet();
     final raw0 = file.readAsBytesSync();
     final rl = await recordFor(original);
-    final r = await s.release('v', rl, preview: KeptCopy.bytes(kept, 'video/mp4'));
+    final r = await s.release('v', rl, macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     expect(r.isReleased, isTrue);
     expect(r.missingFileData, isTrue, reason: 'every groundwork guard still applies');
     expect(r.isFile, isTrue);
@@ -106,7 +106,7 @@ void main() {
     await expectLater(s.readRange(r, 0, 10), throwsA(isA<NoFileDataException>()));
     expect(await all(s.readPreview(r)), kept);
     expect(await s.readPreviewRange(r, 100, 50), kept.sublist(100, 150));
-    await expectLater(s.release('v', rl), throwsA(isA<NoFileDataException>()), reason: 'released already');
+    await expectLater(s.release('v', rl, macKey: macKey), throwsA(isA<NoFileDataException>()), reason: 'released already');
     await s.close();
 
     // Survives a lock; the old chunks hold nothing of the original.
@@ -134,7 +134,7 @@ void main() {
   test('a fetched copy that is not the original is refused and leaves the item released', () async {
     final s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
-    await s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+    await s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     final used = s.usedBytes;
     final wrong = Uint8List.fromList(original)..[5000] ^= 1;
     await expectLater(s.rematerialize('v', length: wrong.length, read: reader(wrong), macKey: macKey),
@@ -152,17 +152,57 @@ void main() {
     await s.close();
   });
 
+  test('release checks the content itself: edited after the backup was checked (same length), it is refused', () async {
+    var s = await newVault();
+    final e = await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
+    final rl = await recordFor(original); // the backup's proof, for this content
+    final edited = Uint8List.fromList(original)..[70000] ^= 0x40;
+    await s.replaceContent('v', edited, e.item);
+    expect(s.entryById('v')!.byteLength, rl.size, reason: 'same length: only the content tells');
+    await expectLater(s.release('v', rl, macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4')),
+        throwsA(isA<ReleaseRefusedException>()));
+    // And with the wrong key for the MAC, even for the right content.
+    await expectLater(s.release('v', await recordFor(edited), macKey: Uint8List(32)), throwsA(isA<ReleaseRefusedException>()));
+    final used = s.usedBytes;
+    expect(s.entryById('v')!.isReleased, isFalse);
+    expect(await s.readAll(s.entryById('v')!), edited, reason: 'the item is intact');
+    await s.close();
+    s = await open();
+    expect(await s.readAll(s.entryById('v')!), edited);
+    expect(s.usedBytes, used, reason: 'nothing was written for the refused release');
+    await s.close();
+  });
+
+  test('a released item can be pointed at a newer version of the same original, nothing else', () async {
+    var s = await newVault();
+    await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
+    final rl = await recordFor(original);
+    final r = await s.release('v', rl, macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
+    await expectLater(s.replaceReleaseProof('v', manifestId: 'm2', version: 'v2', mac: '00' * 32, size: rl.size),
+        throwsA(isA<ArgumentError>()));
+    await expectLater(s.replaceReleaseProof('v', manifestId: 'm2', version: 'v2', mac: rl.mac, size: rl.size + 1),
+        throwsA(isA<ArgumentError>()));
+    await s.replaceReleaseProof('v', manifestId: 'm2', version: 'v2', mac: rl.mac, size: rl.size);
+    await s.close();
+    s = await open();
+    final e = s.entryById('v')!;
+    expect((e.released!.manifestId, e.released!.version, e.released!.mac), ('m2', 'v2', rl.mac));
+    expect(e.extents, r.extents, reason: 'the kept copy is untouched');
+    expect(await all(s.readPreview(e)), kept);
+    await s.close();
+  });
+
   test('released without a kept copy; deleting a released item overwrites its kept copy', () async {
     final s = await newVault();
     await s.importBytes(original, item('a', 'a.mp4', 'video/mp4', VaultCategory.video));
     await s.importBytes(original, item('b', 'b.mp4', 'video/mp4', VaultCategory.video));
-    final a = await s.release('a', await recordFor(original));
+    final a = await s.release('a', await recordFor(original), macKey: macKey);
     expect(a.extents, isEmpty);
     expect(a.isNote, isFalse);
     expect(a.missingFileData, isTrue);
     await expectLater(s.readPreview(a).toList(), throwsA(isA<NoFileDataException>()));
 
-    final b = await s.release('b', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+    final b = await s.release('b', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     final keptChunks = b.extents.expand((x) => x.chunks).toList();
     final raw0 = file.readAsBytesSync();
     await s.delete('b');
@@ -179,7 +219,7 @@ void main() {
     var s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
     s.rolledBack = true;
-    await expectLater(s.release('v', await recordFor(original)), throwsA(isA<ReleaseRefusedException>()));
+    await expectLater(s.release('v', await recordFor(original), macKey: macKey), throwsA(isA<ReleaseRefusedException>()));
     expect(s.entryById('v')!.isReleased, isFalse);
     await s.createDecoy(pin: pb('111222'));
     await s.setDuressPin(pb('999000'));
@@ -189,12 +229,12 @@ void main() {
     s = await open('999000');
     expect(s.openedByDuress, isTrue);
     await s.importBytes(kept, item('d', 'd.jpg', 'image/jpeg', VaultCategory.image));
-    await expectLater(s.release('d', await recordFor(kept)), throwsA(isA<ReleaseRefusedException>()));
+    await expectLater(s.release('d', await recordFor(kept), macKey: macKey), throwsA(isA<ReleaseRefusedException>()));
     expect(s.entryById('d')!.isReleased, isFalse);
     await s.close();
     // Opened normally, the same vault may.
     s = await open('111222');
-    expect((await s.release('d', await recordFor(kept))).isReleased, isTrue);
+    expect((await s.release('d', await recordFor(kept), macKey: macKey)).isReleased, isTrue);
     await s.close();
   });
 
@@ -208,12 +248,12 @@ void main() {
     var decoy = await open('111222');
     await decoy.importBytes(d, item('d', 'd.mp4', 'video/mp4', VaultCategory.video));
     await decoy.importBytes(noise(80000, 7), item('d2', 'd2.jpg', 'image/jpeg', VaultCategory.image));
-    await decoy.release('d', await recordFor(d), preview: KeptCopy.bytes(dk, 'video/mp4'));
+    await decoy.release('d', await recordFor(d), macKey: macKey, preview: KeptCopy.bytes(dk, 'video/mp4'));
     await decoy.close();
 
     host = await open();
     expect(await host.readAll(host.entryById('h')!), h, reason: 'the decoy wrote only in its own space');
-    await host.release('h', await recordFor(h), preview: KeptCopy.bytes(hk, 'video/mp4'));
+    await host.release('h', await recordFor(h), macKey: macKey, preview: KeptCopy.bytes(hk, 'video/mp4'));
     // New files in the host after that must not land on the decoy's kept copy.
     await host.importBytes(noise(300000, 8), item('h2', 'h2.bin', 'application/octet-stream', VaultCategory.document));
     final hostChunks = host.debugChunks;
@@ -242,7 +282,7 @@ void main() {
   test('setting up a decoy moves a released item\'s kept copy with it, record and all', () async {
     final s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
-    final r = await s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+    final r = await s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     final before = r.extents.expand((x) => x.chunks).toSet();
     await s.createDecoy(pin: pb('111222'));
     final moved = s.entryById('v')!;
@@ -256,7 +296,7 @@ void main() {
   test('a chunk of the kept copy can not pass as the original, nor the reverse', () async {
     final s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
-    final r = await s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+    final r = await s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     // Pretend the kept copy is the original: same key, same chunks.
     await s.debugPutEntry(IndexEntry(item: r.item, fileKey: r.released!.previewKey, extents: r.extents, byteLength: kept.length));
     await expectLater(s.readAll(s.entryById('v')!), throwsA(isA<TamperedDataException>()));
@@ -265,6 +305,7 @@ void main() {
 
   group('a crash at each step leaves the item whole, or released with its kept copy', () {
     for (final (step, released) in [
+      ('release-checked', false),
       ('release-preview', false),
       ('release-commit', true),
       ('release-shred', true),
@@ -273,7 +314,7 @@ void main() {
         var s = await newVault();
         await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
         VaultSession.debugCrashAfter = step;
-        await expectLater(s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4')),
+        await expectLater(s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4')),
             throwsA(isA<StateError>()));
         VaultSession.debugCrashAfter = null;
         await s.close();
@@ -298,7 +339,7 @@ void main() {
       test('fetching back, crash after $step', () async {
         var s = await newVault();
         await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
-        await s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+        await s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
         VaultSession.debugCrashAfter = step;
         await expectLater(s.rematerialize('v', length: original.length, read: reader(original), macKey: macKey),
             throwsA(isA<StateError>()));
@@ -320,7 +361,7 @@ void main() {
   test('the stored entry: what this version and earlier ones read from it', () async {
     final s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
-    final r = await s.release('v', await recordFor(original), preview: KeptCopy.bytes(kept, 'video/mp4'));
+    final r = await s.release('v', await recordFor(original), macKey: macKey, preview: KeptCopy.bytes(kept, 'video/mp4'));
     final j = jsonDecode(jsonEncode(r.toJson())) as Map<String, dynamic>;
     expect(j.containsKey('k'), isFalse);
     expect(j['b'], original.length);

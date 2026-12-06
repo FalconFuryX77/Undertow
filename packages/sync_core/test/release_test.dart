@@ -125,14 +125,19 @@ void main() {
   const meta = {'title': 'clip.mp4', 'mime': 'video/mp4'};
 
   /// A file backed up from a phone: its content, engine and journal.
+  /// Piece boundaries depend on the account's own chunking key, new for
+  /// every account, so how many pieces a file has varies from run to run.
+  /// No piece is over 1 MiB (Chunker.maxSize): 3.5 MiB is always at least
+  /// four pieces, and the tests use no index past 3.
   Future<(SyncIdentity, Uint8List, SyncEngine, MemoryJournalStore, List<String>)> backedUp(int seed,
-      {int size = 700 * 1024}) async {
+      {int size = 3584 * 1024}) async {
     final (id, _) = await newAccount();
     final journal = MemoryJournalStore();
     final engine = await engineFor(id, journal: journal);
     final data = noise(size, seed);
     await engine.backupSource(MemorySyncSource(data), fileId: 'f', meta: meta);
     final m = await engine.manifestOf((await engine.liveFiles()).single.manifestId);
+    expect(m.pieces.length, greaterThanOrEqualTo(4), reason: 'no piece is larger than 1 MiB');
     return (id, data, engine, journal, [for (final p in m.pieces) p.$1]);
   }
 
@@ -146,7 +151,6 @@ void main() {
 
   test('all well: a proof that fetches the identical bytes, also by a fresh engine', () async {
     final (id, data, engine, _, pieces) = await backedUp(1);
-    expect(pieces.length, greaterThan(2));
     final r = await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta);
     expect(r.ok, isTrue, reason: '$r');
     final proof = r.proof!;
@@ -255,14 +259,14 @@ void main() {
     final victim = pieces[1];
     await blob(id, victim).writeAsBytes(noise(await blob(id, victim).length(), 98));
     // Drawn: caught.
-    final r = await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, draw: (_) => 1);
+    final r = await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, pick: (_) => [1]);
     expect((r.refusal, r.pieceId, r.serverMisbehaved), (ReleaseRefusal.spotCheckFailed, victim, true));
     expect(engine.unservedPieces, [victim]);
     // Not drawn: the limit of a spot check, said plainly.
-    expect((await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, draw: (_) => 0)).ok, isTrue);
+    expect((await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, pick: (_) => [0, 2, 3])).ok, isTrue);
     // Gone altogether: caught too.
     await blob(id, victim).delete();
-    expect((await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, draw: (_) => 1)).refusal,
+    expect((await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta, pick: (_) => [0, 1])).refusal,
         ReleaseRefusal.spotCheckFailed);
   });
 
@@ -271,12 +275,19 @@ void main() {
     final firstVersion = ((journal.data['jobs'] as Map)['f'] as Map)['version'] as String;
     final renamed = {...meta, 'title': 'renamed.mp4'};
     final sentBefore = engine.api.bytesSent;
-    await engine.commitMetaOnly('f', renamed);
+    final proof = await engine.commitMetaOnly('f', renamed);
     expect(engine.api.bytesSent - sentBefore, lessThan(16 * 1024), reason: 'a manifest and a record, no pieces');
     final job = (journal.data['jobs'] as Map)['f'] as Map;
     expect((job['state'], job['parent'], job.containsKey('metaOnly')), ('committed', firstVersion, false));
     final live = (await engine.liveFiles()).single;
     expect(live.version, job['version']);
+    expect((proof.manifestId, proof.version, proof.size), (live.manifestId, live.version, data.length),
+        reason: 'the proof of the version now current');
+    final b = BytesBuilder(copy: false);
+    await for (final part in engine.fetchReleased(proof)) {
+      b.add(part);
+    }
+    expect(b.takeBytes(), data);
     final m = await engine.manifestOf(live.manifestId);
     expect([for (final p in m.pieces) p.$1], pieces);
     expect(m.meta['title'], 'renamed.mp4');
@@ -287,8 +298,9 @@ void main() {
     expect(await out.single.readAsBytes(), data);
     // Still fine to release, under the new metadata.
     expect((await engine.verifyForRelease('f', MemorySyncSource(data), meta: renamed)).ok, isTrue);
-    // Nothing to do when nothing changed; refused when the version moved on.
-    await engine.commitMetaOnly('f', renamed);
+    // Nothing to do when nothing changed: the same proof back.
+    final same = await engine.commitMetaOnly('f', renamed);
+    expect((same.manifestId, same.version), (proof.manifestId, proof.version));
     expect(((journal.data['jobs'] as Map)['f'] as Map)['version'], job['version']);
   });
 
@@ -306,6 +318,52 @@ void main() {
     await engine.deleteVersions('f', [version]);
     await expectLater(engine.commitMetaOnly('f', {...meta, 'title': 'z'}),
         throwsA(isA<StateError>().having((e) => e.message, 'message', contains('changed in the backup'))));
+  });
+
+  test('the proof to hold now: the same; the new one after a rename this phone made; none after another phone', () async {
+    final (id, phrase) = await newAccount();
+    final engine = await engineFor(id);
+    final data = noise(1024 * 1024, 14);
+    await engine.backupSource(MemorySyncSource(data), fileId: 'f', meta: meta);
+    final held = (await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta)).proof!;
+    expect(identical(await engine.currentReleaseProof('f', held), held), isTrue);
+    // A rename whose result never reached the vault (the phone stopped).
+    final renamed = await engine.commitMetaOnly('f', {...meta, 'title': 'r.mp4'});
+    final now = (await engine.currentReleaseProof('f', held))!;
+    expect((now.manifestId, now.version, now.mac, now.size), (renamed.manifestId, renamed.version, held.mac, held.size));
+    // Another phone edits it: this phone no longer has its version.
+    final other = await engineFor(await recoverAccess(SyncApi(direct), id.account, phrase));
+    final live = (await other.liveFiles()).single;
+    await other.deleteVersions('f', [live.version]);
+    expect(await engine.currentReleaseProof('f', now), isNull);
+  });
+
+  test('the proof is not moved to a version of other content, even one this phone made', () async {
+    final (id, _) = await newAccount();
+    final journal = MemoryJournalStore();
+    final engine = await engineFor(id, journal: journal);
+    final data = noise(1024 * 1024, 15);
+    await engine.backupSource(MemorySyncSource(data), fileId: 'f', meta: meta);
+    final held = (await engine.verifyForRelease('f', MemorySyncSource(data), meta: meta)).proof!;
+    await engine.backupSource(MemorySyncSource(noise(1024 * 1024, 16)), fileId: 'f', meta: meta);
+    expect(await engine.currentReleaseProof('f', held), isNull);
+    // Also once the old manifest has been pruned, when only the MAC and
+    // size can tell.
+    await sql('delete from pieces where account_id=? and id=?', [id.account, held.manifestId]);
+    expect(await engine.currentReleaseProof('f', held), isNull);
+  });
+
+  test('the spot check draws at least three distinct pieces, more up to about 1 MiB, at most eight', () {
+    for (var seed = 0; seed < 50; seed++) {
+      final r = Random(seed);
+      expect(SyncEngine.spotCheck([100, 200], random: r)..sort(), [0, 1]);
+      final small = SyncEngine.spotCheck(List.filled(40, 64 * 1024), random: r);
+      expect(small.length, 8, reason: '8 x 64 KiB is under 1 MiB: capped at eight');
+      expect(small.toSet().length, 8);
+      final big = SyncEngine.spotCheck(List.filled(40, 1024 * 1024), random: r);
+      expect(big.length, 3, reason: 'three pieces cover 1 MiB already');
+      expect(big.every((i) => i >= 0 && i < 40), isTrue);
+    }
   });
 
   test('fetching by the proof alone works with the history rolled back (an alarm standing)', () async {

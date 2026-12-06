@@ -439,13 +439,19 @@ read then, passes the rollback check (§6) and has exactly one current
 version of the file, the one committed; its manifest opens and matches a
 fresh plan of the content on the phone (size, MAC, every piece); the
 server has the manifest and every piece and reports for each the digest
-this phone would seal (§8; a server that reports none is refused); and one
-piece drawn at random is downloaded and must be exactly that. A wrong
-digest is handled as backup handles it (§8) and refused. None of this
-proves the server will keep the file, only that it held it when asked.
+this phone would seal (§8; a server that reports none is refused); and
+pieces drawn at random (at least three, more up to about 1 MiB, at most
+eight) are downloaded and must be exactly that. A wrong digest is handled
+as backup handles it (§8) and refused. None of this proves the server will
+keep the file, only that it held it when asked: a server that lost one
+piece of n is caught with probability (pieces drawn) / n at each check.
 `commitMetaOnly` records a new version with new metadata and the same
-pieces, online only; `fetchReleased` brings a file back from its manifest
-id, MAC and size alone, without reading the log.
+pieces, online only, and returns the new version's proof (the old version
+is retired, and its manifest goes when the server is pruned);
+`currentReleaseProof` brings a stale proof up to date when this phone made
+the newer version of the same content (it stopped before storing the new
+proof), and says none for anything else; `fetchReleased` brings a file
+back from its manifest id, MAC and size alone, without reading the log.
 
 ## 9. Decision D1: uploading while the vault is locked
 

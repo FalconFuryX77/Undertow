@@ -249,12 +249,18 @@ aad = 0x06 ‖ item id (UTF-8) ‖ 0x00 ‖ sequence (u32 BE) ‖ is_last (u8)
 ```
 
 so a chunk of the kept copy can never be read as part of the original or of
-any file, and the reverse. Releasing writes the kept copy, then commits the
-index without the original's key, then overwrites the original's chunks;
+any file, and the reverse. Releasing first reads the original and refuses
+unless its length and its HMAC under the backup's identity key are the ones
+given (the item may have changed since the backup was checked); then it
+writes the kept copy, commits the index without the original's key, and
+overwrites the original's chunks;
 bringing it back writes the original under a new key and checks its length
 and `mac` before the commit that makes the item whole, and overwrites the
 kept copy only after it. A crash at any point leaves the item whole, or
-released with its kept copy (§9).
+released with its kept copy (§9). A released entry's `m` and `v` can be
+pointed at another version of the backup with the same `mac` and `s` (one
+commit; the kept copy is untouched): a rename makes a new version with the
+same pieces, and the old one's manifest goes when the server is pruned.
 
 The kept copy's chunks are in `x` so that every version's allocator, which
 counts `x`, keeps them safe. What earlier versions do with a released entry

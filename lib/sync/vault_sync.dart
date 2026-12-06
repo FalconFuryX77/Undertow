@@ -1497,6 +1497,10 @@ class VaultSync {
     await session.putExtra(_configKey, null);
   }
 
+  /// The metadata backup sends for [entry] (and keeps in its journal):
+  /// what a check of the backup must compare against.
+  static Map<String, dynamic> metaFor(IndexEntry entry) => _metaFor(entry);
+
   /// What a restore needs to rebuild the item, minus its content.
   static Map<String, dynamic> _metaFor(IndexEntry entry) {
     final VaultItem item = entry.item;

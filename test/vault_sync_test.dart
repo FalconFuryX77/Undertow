@@ -12,7 +12,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -1049,6 +1048,104 @@ void main() {
       await s.close();
     });
 
+    /// An engine on [s]'s backup with this phone's full login and the
+    /// vault's own journal, and its identity key.
+    Future<(SyncEngine, Uint8List, SyncApi)> engineOn(VaultSession s) async {
+      final identity = SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map));
+      final api = SyncApi(serverUrl);
+      await useIdentity(api, identity);
+      final keys = await identity.keys();
+      return (await SyncEngine.create(api: api, keys: keys, journal: VaultJournalStore(s)), keys.id, api);
+    }
+
+    /// The backup's proof for item [id], checked now, as the record to keep.
+    Future<(ReleasedRecord, Uint8List)> releaseProof(VaultSession s, String id) async {
+      final (engine, macKey, api) = await engineOn(s);
+      try {
+        final e = s.entryById(id)!;
+        final check = await engine.verifyForRelease(id, VaultEntrySource(s, e), meta: VaultSync.metaFor(e));
+        expect(check.ok, isTrue, reason: '$check');
+        final p = check.proof!;
+        return (ReleasedRecord(manifestId: p.manifestId, version: p.version, mac: p.mac, size: p.size), macKey);
+      } finally {
+        api.close();
+      }
+    }
+
+    Future<Uint8List> fetch(VaultSession s, String id) async {
+      final (engine, _, api) = await engineOn(s);
+      try {
+        final rl = s.entryById(id)!.released!;
+        final b = BytesBuilder(copy: false);
+        await for (final part in engine.fetchReleased(ReleaseProof(rl.manifestId, rl.version, rl.mac, rl.size))) {
+          b.add(part);
+        }
+        return b.takeBytes();
+      } finally {
+        api.close();
+      }
+    }
+
+    test('4c: a released item renamed keeps a proof that survives pruning, also after a stop between the two steps', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final rs = VaultSync.newRecoverySecret();
+      var s = await newVault();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
+      final a = noise(400000, 93), b = noise(300000, 94);
+      await s.importBytes(a, fileItem('a', 'a.mp4', 'video/mp4', VaultCategory.video));
+      await s.importBytes(b, fileItem('b', 'b.mp4', 'video/mp4', VaultCategory.video));
+      await sync.backupAll(s);
+      for (final id in ['a', 'b']) {
+        final (proof, macKey) = await releaseProof(s, id);
+        await s.release(id, proof, macKey: macKey, preview: KeptCopy.bytes(noise(3000, 95), 'video/mp4'));
+      }
+      final heldB = s.entryById('b')!.released!;
+
+      // a: renamed, and the new proof stored, as the app is to do it.
+      await s.upsertItem(s.entryById('a')!.item.copyWith(title: 'a-renamed.mp4'));
+      var (engine, _, api) = await engineOn(s);
+      final pa = await engine.commitMetaOnly('a', VaultSync.metaFor(s.entryById('a')!));
+      expect(pa.manifestId, isNot(s.entryById('a')!.released!.manifestId), reason: 'a new manifest');
+      await s.replaceReleaseProof('a', manifestId: pa.manifestId, version: pa.version, mac: pa.mac, size: pa.size);
+      // b: renamed, committed on the server, and the phone stops before
+      // storing the new proof.
+      await s.upsertItem(s.entryById('b')!.item.copyWith(title: 'b-renamed.mp4'));
+      await engine.commitMetaOnly('b', VaultSync.metaFor(s.entryById('b')!));
+      api.close();
+      await s.close();
+      s = (await VaultContainer(File('${tmp.path}/c.bin'), crypto).unlockWithPin(pb('482913')))!;
+      expect(s.entryById('b')!.released!.version, heldB.version, reason: 'the stale proof, as left');
+      // Next time online: the proof is brought up to date.
+      (engine, _, api) = await engineOn(s);
+      final held = ReleaseProof(heldB.manifestId, heldB.version, heldB.mac, heldB.size);
+      final now = await engine.currentReleaseProof('b', held);
+      expect(now, isNotNull);
+      expect(now!.version, isNot(heldB.version));
+      await s.replaceReleaseProof('b', manifestId: now.manifestId, version: now.version, mac: now.mac, size: now.size);
+      expect((await engine.currentReleaseProof('b', now))!.version, now.version, reason: 'nothing more to do');
+      // The backup sends nothing for either: both are as committed.
+      final run = await sync.backupAll(s);
+      expect((run.uploaded, run.noData, run.unchanged), (0, 0, 2));
+
+      // A month later the server is pruned: the replaced versions' manifests go.
+      final rk = await RecoveryKeys.fromSecret(rs);
+      final slot = await recoverySlot(api, sync.status(s).account!, rk);
+      final pruned = await engine.prune(
+          retention: const Duration(days: 30), recovery: rk.signing, keyIndex: slot, now: DateTime.now().add(const Duration(days: 32)));
+      expect(pruned.versionsDropped, 2);
+      await expectLater(engine.manifestOf(held.manifestId), throwsA(isA<ApiException>()),
+          reason: 'the proof b held before is gone with its manifest');
+      api.close();
+      // Both still come back whole, from the proofs they hold now.
+      expect(await fetch(s, 'a'), a);
+      expect(await fetch(s, 'b'), b);
+      await s.close();
+    });
+
     test('4c: a released item is left alone by backup, as this version and bd67138 read it', () async {
       if (server == null) {
         markTestSkipped('python sync server not available');
@@ -1060,8 +1157,8 @@ void main() {
       final video = noise(300000, 91);
       await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video));
       expect((await sync.backupAll(s)).uploaded, 1);
-      final rl = ReleasedRecord(manifestId: 'm', version: 'v', mac: '00', size: video.length);
-      final r = await s.release('vid', rl, preview: KeptCopy.bytes(noise(5000, 92), 'video/mp4'));
+      final (proof, macKey) = await releaseProof(s, 'vid');
+      final r = await s.release('vid', proof, macKey: macKey, preview: KeptCopy.bytes(noise(5000, 92), 'video/mp4'));
 
       // As this version reads it: unchanged, nothing sent; renamed, not sent.
       var b = await sync.backupAll(s);
