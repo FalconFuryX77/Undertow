@@ -561,9 +561,12 @@ class Outbox(context: Context) {
         val t = Eraser.OnPhone(ctx)
         // Debug builds only (tool/remote_erase_test.py): the phone switched
         // off right after the keys went.
-        val testStop = l.optBoolean("testStopAfterKeys") &&
-            ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-        Eraser.startOrder(t, p) { step ->
+        val debug = ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val testStop = debug && l.optBoolean("testStopAfterKeys")
+        val testStopBeforeFlag = debug && l.optBoolean("testStopBeforeFlag")
+        Eraser.startOrder(t, p, beforeFlag = {
+            if (testStopBeforeFlag) android.os.Process.killProcess(android.os.Process.myPid())
+        }) { step ->
             if (testStop && step == Eraser.Step.KEYS) android.os.Process.killProcess(android.os.Process.myPid())
         }
         if (MainActivity.alive) {

@@ -180,6 +180,9 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         /** Makes the upload job try the receipt again later (WorkManager). */
         fun scheduleRetry()
         fun now(): Long = System.currentTimeMillis()
+
+        /** Whether any of [VAULT_KEYS] is still there: the key step has not run (or they came back). */
+        fun vaultKeysPresent(): Boolean
     }
 
     companion object {
@@ -211,7 +214,13 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         /** One erase at a time in this process. */
         private val running = Any()
 
-        fun pending(t: Target) = File(t.noBackup, FLAG).exists()
+        /**
+         * An erase is unfinished: the flag is there, or an order's file is
+         * there while the vault's keys still are (the process ended after
+         * the order was checked and its file written, before the flag: the
+         * order is carried out from the start).
+         */
+        fun pending(t: Target) = File(t.noBackup, FLAG).exists() || (receiptPending(t) && t.vaultKeysPresent())
 
         /** A receipt is waiting to be sent (after an erase by an order). */
         fun receiptPending(t: Target) = File(t.noBackup, PENDING).exists()
@@ -221,11 +230,12 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
          * the receipt will need ([PENDING], sealed under [PENDING_KEY]), then
          * the steps through the keys. The rest: [Eraser.run].
          */
-        fun startOrder(t: Target, p: Pending, after: (Step) -> Unit = {}) = synchronized(running) {
+        fun startOrder(t: Target, p: Pending, beforeFlag: () -> Unit = {}, after: (Step) -> Unit = {}) = synchronized(running) {
             if (!pending(t)) {
                 t.noBackup.mkdirs()
                 writeAtomically(File(t.noBackup, PENDING), t.sealPending(p.encode()))
             }
+            beforeFlag() // tests: the process ends here
             Eraser(t, after).runThroughKeys()
         }
 
@@ -234,7 +244,13 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
          * (file and key) once sent, refused for good, or past its window.
          */
         fun retryReceipt(t: Target): Boolean = synchronized(running) {
-            if (pending(t) || !receiptPending(t)) return@synchronized true
+            if (!receiptPending(t)) return@synchronized true
+            // Never a receipt for an erase that has not happened: an
+            // unfinished one is carried out first (its receipt step sends).
+            if (pending(t)) {
+                Eraser(t).run()
+                return@synchronized !receiptPending(t)
+            }
             Eraser(t).sendReceipt()
         }
 
@@ -335,6 +351,9 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
      * are gone); false to try again later.
      */
     private fun sendReceipt(): Boolean {
+        // A second guard: nothing is signed while the vault's keys exist.
+        // Kept for later; the job then finds the erase unfinished and runs it.
+        if (t.vaultKeysPresent()) return false
         val file = File(t.noBackup, PENDING)
         val p = try {
             t.openPending(file.readBytes())?.let { Pending.decode(it) }
@@ -464,6 +483,11 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
                     android.os.Process.killProcess(p.pid)
                 }
             }
+        }
+
+        override fun vaultKeysPresent(): Boolean {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            return VAULT_KEYS.any { ks.containsAlias(it) }
         }
 
         override fun deleteAllKeys() {

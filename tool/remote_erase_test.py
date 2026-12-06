@@ -21,6 +21,8 @@ Cases:
   cut       the phone dies right after the keys and comes back with no
             network: the erase finishes, the receipt waits, the network
             returns, the receipt arrives, nothing is left waiting
+  preflag   the phone dies after the order's file is written, before the
+            flag: no receipt until the next start has done the erase
   expired   the same, with a retry window already over: nothing is sent,
             the waiting receipt and its key are removed
   forged    an order signed with another key (put in the server's database
@@ -150,7 +152,7 @@ class NewPhone:
         self.seed = os.urandom(32)
         self.receipt_pub = pub_bytes(Ed25519PrivateKey.from_private_bytes(self.seed))
 
-    def arm_state(self, *, listen=True, retry_hours=720, stop_after_keys=False) -> str:
+    def arm_state(self, *, listen=True, retry_hours=720, stop_after_keys=False, stop_before_flag=False) -> str:
         now_ms = int(time.time() * 1000)
         s = {"server": URL, "pins": [PIN], "token": "", "expires": now_ms + 86400_000}
         if listen:
@@ -164,6 +166,7 @@ class NewPhone:
                 "checkinMinutes": 60,
                 "retryHours": retry_hours,
                 "testStopAfterKeys": stop_after_keys,
+                "testStopBeforeFlag": stop_before_flag,
             }
         return base64.b64encode(json.dumps(s).encode()).decode()
 
@@ -326,6 +329,26 @@ def case_cut(client):
     return {"receipt came after (s)": round(waited), "order": p.row()["order"], "left in no_backup": sorted(no_backup())}
 
 
+def case_preflag(client):
+    """Killed after the order's file, before the flag: nothing erased yet, and
+    no receipt may go until the erase is done."""
+    p = NewPhone(client)
+    h0 = fresh(p.arm_state(stop_before_flag=True))
+    p.send_order(p.order())
+    start("job")
+    wait("the process ended before the flag", lambda: not running(), 150)
+    nb = no_backup()
+    assert "tr" in nb and "tc" not in nb, f"before the flag: {nb}"
+    assert container_hash() == h0, "nothing erased yet"
+    time.sleep(5)
+    assert not p.row()["order"]["receipt"], "a receipt for an erase that has not happened"
+    start()  # the next start carries the erase out, then the receipt goes
+    wait("erased", lambda: erased(h0), 120)
+    wait("the receipt, after the erase", p.receipt_checks_out, 120)
+    wait("nothing waiting", lambda: "tr" not in no_backup(), 30)
+    return {"order": p.row()["order"]}
+
+
 def case_expired(client):
     p = NewPhone(client)
     h0 = fresh(p.arm_state(retry_hours=0, stop_after_keys=True))
@@ -443,6 +466,7 @@ CASES = {
     "measure": case_measure,
     "locked": case_locked,
     "cut": case_cut,
+    "preflag": case_preflag,
     "expired": case_expired,
     "forged": lambda c: case_ignored(c, "forged"),
     "other": lambda c: case_ignored(c, "other"),

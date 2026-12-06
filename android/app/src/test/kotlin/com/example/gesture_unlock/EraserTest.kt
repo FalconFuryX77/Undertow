@@ -135,9 +135,12 @@ class EraserTest {
 
         override fun scheduleRetry() {
             retries++
+            log += "retry"
         }
 
         override fun now(): Long = clock
+
+        override fun vaultKeysPresent() = keys
 
         fun checkErased() {
             val c = File(files, Eraser.CONTAINER)
@@ -337,6 +340,93 @@ class EraserTest {
         p.root.deleteRecursively()
     }
 
+    /** What the upload job does (OutboxWorker): an unfinished erase first, else the receipt. */
+    private fun job(p: Phone) {
+        if (Eraser.pending(p)) Eraser(p).run() else if (Eraser.receiptPending(p)) Eraser.retryReceipt(p)
+    }
+
+    /** Killed after the order's file was written, before the flag: nothing erased yet. */
+    private fun killedBeforeTheFlag(p: Phone) {
+        try {
+            Eraser.startOrder(p, pending(), beforeFlag = { throw Interrupted() })
+        } catch (_: Interrupted) {
+        }
+        assertTrue(Eraser.receiptPending(p))
+        assertFalse("no flag yet", File(p.noBackup, Eraser.FLAG).exists())
+        assertTrue(p.keys)
+    }
+
+    @Test
+    fun killedBeforeTheFlagTheJobErasesFirstAndOnlyThenSendsOneReceipt() {
+        val p = Phone()
+        killedBeforeTheFlag(p)
+        assertTrue("the checked order still has to be carried out", Eraser.pending(p))
+        job(p)
+        assertEquals("one receipt, signed only once all is erased", listOf("keys=false container=false files=false"), p.atSigning)
+        checkReceipt(p.receipts.single())
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun killedBeforeTheFlagTheReceiptRetryErasesFirstToo() {
+        val p = Phone()
+        killedBeforeTheFlag(p)
+        Eraser.retryReceipt(p)
+        assertEquals(listOf("keys=false container=false files=false"), p.atSigning)
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun killedBeforeTheFlagTheNextStartErasesBeforeAnythingCanOpenTheVault() {
+        val p = Phone()
+        killedBeforeTheFlag(p)
+        val behind = mutableListOf<Runnable>()
+        Eraser.resumeAtStart(p) { behind += it }
+        assertFalse("the keys go at the start, before Flutter", p.keys)
+        assertTrue("nothing signed yet", p.atSigning.isEmpty())
+        behind.forEach { it.run() }
+        assertEquals(listOf("keys=false container=false files=false"), p.atSigning)
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun theReceiptStepItselfRefusesWhileTheVaultKeysAreThere() {
+        val p = Phone()
+        Eraser.startOrder(p, pending())
+        try {
+            Eraser(p) { if (it == Eraser.Step.FILES) throw Interrupted() }.run()
+        } catch (_: Interrupted) {
+        }
+        p.keys = true // came back somehow before the receipt step
+        Eraser(p).run()
+        assertTrue("nothing signed: ${p.atSigning}", p.atSigning.isEmpty())
+        assertTrue("still waiting", Eraser.receiptPending(p))
+        job(p)
+        assertEquals(listOf("keys=false container=false files=false"), p.atSigning)
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun noReceiptIsSignedWhileTheVaultKeysAreThere() {
+        // The flag and the waiting receipt are there, but the keys are back
+        // (or never went): the receipt step refuses; the job erases again,
+        // then sends.
+        val p = Phone()
+        p.network = false
+        Eraser.startOrder(p, pending())
+        Eraser(p).run()
+        p.network = true
+        p.keys = true
+        job(p)
+        assertTrue("never signed with the keys there: ${p.atSigning}", p.atSigning.none { it.startsWith("keys=true") })
+        assertEquals("sent once, after the second erase", 1, p.receipts.size)
+        assertFalse(p.keys)
+        p.root.deleteRecursively()
+    }
+
     @Test
     fun withNoNetworkTheReceiptWaitsAndIsSentLaterThenGone() {
         val p = Phone()
@@ -346,6 +436,7 @@ class EraserTest {
         assertTrue("waiting", Eraser.receiptPending(p))
         assertTrue(p.pendingKey)
         assertEquals("the job will try again", 1, p.retries)
+        assertEquals("scheduled after the work is cancelled, so it stays", listOf("work", "retry"), p.log.takeLast(2))
         assertFalse("the erase itself is done", Eraser.pending(p))
         assertFalse(Eraser.retryReceipt(p))
         assertTrue(Eraser.receiptPending(p))
