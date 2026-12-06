@@ -957,7 +957,8 @@ class SyncEngine {
   }
 
   /// Stage 4d: each device's latest erase-receipt public key, as its own
-  /// (checked) log records say.
+  /// (checked) log records say. A device whose latest such record is empty
+  /// withdrew its key ("cannot be erased remotely" turned on): left out.
   Future<Map<String, Uint8List>> receiptKeys() async {
     final out = <String, (int, Uint8List)>{};
     for (final b in await _verifiedLog()) {
@@ -967,7 +968,10 @@ class SyncEngine {
         if (had == null || b.counter > had.$1) out[b.device] = (b.counter, unhex(op.version));
       }
     }
-    return {for (final e in out.entries) e.key: e.value.$2};
+    return {
+      for (final e in out.entries)
+        if (e.value.$2.isNotEmpty) e.key: e.value.$2,
+    };
   }
 
   // ── Reading the log ──

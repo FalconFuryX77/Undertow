@@ -19,6 +19,7 @@ import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/auto_backup.dart';
+import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/vault/pin_policy.dart';
@@ -357,6 +358,42 @@ void main() {
       await attempt(realPin);
       expect(erases, 1);
       expect(u.isErased, isTrue);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+      u.dispose();
+    });
+
+    testWidgets('settings: remote erase, in plain words, with its switch and how often it asks', (t) async {
+      tall(t);
+      late UnlockProvider u;
+      late VaultSession s;
+      await t.runAsync(() async {
+        s = await vault.create(pin: pb(realPin), initialChunks: 24);
+        await s.putExtra('sync.config', {'server': 'https://backup.invalid', 'identity': {'account': 'a'}, 'rpk': '00' * 32});
+        await vault.lock();
+        u = provider();
+        await settled(u);
+        await u.verifyPin(pb(realPin));
+        s = vault.session!;
+      });
+      await t.pumpWidget(app(u, const SettingsScreen()));
+      await t.pump();
+      expect(find.text(SettingsScreenTexts.on), findsOneWidget);
+      expect(find.textContaining('It does so even if it never sends anything else while locked'), findsOneWidget);
+      expect(find.text('1 hour'), findsOneWidget);
+      final sw = find.descendant(of: find.byKey(const Key('erase-off')), matching: find.byType(Switch));
+      expect(t.widget<Switch>(sw).value, isFalse, reason: 'off by default');
+      expect(t.widget<Switch>(sw).onChanged, isNotNull);
+      expect(find.byKey(const Key('erase-checkin')), findsOneWidget);
+      // Switched on (as the switch saves it): no interval to choose, and it says so.
+      await t.runAsync(() => VaultSync().setEraseSettings(s, const EraseSettings(notErasable: true)));
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(app(u, const SettingsScreen()));
+      await t.pump();
+      expect(find.text(SettingsScreenTexts.off), findsOneWidget);
+      expect(t.widget<Switch>(sw).value, isTrue);
+      expect(find.byKey(const Key('erase-checkin')), findsNothing);
+      await t.runAsync(() => vault.lock());
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(minutes: 1));
       u.dispose();

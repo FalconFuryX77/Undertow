@@ -249,7 +249,7 @@ class _SetupScreenState extends State<SetupScreen> {
       final choices = await unlock.holdingInactivityLock(() => askOtherPhones(ctx, others, afterRestore: true));
       if (choices == null || !mounted) return;
       try {
-        await sync.applyChoices(session, secret, choices);
+        await sync.applyChoices(session, secret, choices.choices, erase: choices.erase);
         return;
       } on SyncSetupException catch (e) {
         problem = e.message;

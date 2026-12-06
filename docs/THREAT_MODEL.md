@@ -231,6 +231,9 @@ after forcing an unlock of the phone itself, with time and tools.
 
 ### A4. Thief / lost phone
 A weaker A3 with no particular interest in you. Covered by the A3 defences.
+If the phone still runs the app and reaches a network, revoking it with an
+erase order (A7) erases what this app keeps on it. An examiner who keeps
+the phone offline (or shielded) from the start is not reached by it.
 
 ### A5. Sync server operator, or someone who seizes the server
 Runs or seizes the server that stores synced material.
@@ -287,7 +290,13 @@ ISP, state-level monitoring, or a hostile Wi-Fi network.
 | Routing over Tor (through Orbot), per vault | Built. The upload-while-locked queue follows the switch as soon as it is changed (v3.3). An onion address always goes through Tor, with the vault open (v3.2.2) and from the queue (v3.3). Since Stage 4b only through the Orbot app seen when Tor was turned on (its signing certificate). The port is Orbot's fixed 8118 (Orbot 17.9.6 and later no longer tell other apps theirs); an older Orbot that answers names its own |
 
 **What the observer learns:** the phone talks to the sync server's address, when,
-and roughly how much. The server's name is visible to the network even over
+and roughly how much. Since Stage 4d a phone that can be erased remotely
+also checks in about once per its interval (1 hour by default) while
+locked, with "Upload while locked" off too: one small request whose
+answer always has the same size, with an order or without, so an
+observer learns that the app is installed and set up to back up, and its
+interval, not whether an order came; a revoked phone with no order gets
+a shorter answer (and then stops connecting). The server's name is visible to the network even over
 HTTPS: in the TLS handshake (SNI) and in the phone's DNS lookup; over Tor
 only Tor's exit, or nobody for an onion address, sees it. Sizes: how many
 pieces go up and in which of about 21 sizes each falls, so a large file's
@@ -307,12 +316,26 @@ and the device's credentials.
 | Revoking the seized device from another device stops all further server access | Server |
 | After a restore, the new phone asks what happens to each other phone: keep, revoke now, or revoke after it has sent what it holds (no full login from then on; its locked queue may finish within at most 14 days, then it is revoked). Nothing is chosen beforehand | Built (Stage 4d) |
 | A revoked phone is told it is revoked (410) and its locked sender stops for good, instead of knocking every 15 minutes for up to 14 days | Built (Stage 4d) |
+| A revoked phone can also be ordered erased, with the recovery code: it erases this app's data (every vault, decoys, waiting recordings, the queue) the next time it reaches the server, locked or open, without its PIN, and sends back a receipt signed with its own key that the new phone checks | Built (Stage 4d). Only a phone that runs the app and reaches the server gets it: off, offline, shielded, force-stopped, stopped with the stop code, opened as a decoy, or not opened online for the "keep listening" days (90 by default), it does not. A copy of the phone made before is out of reach. A receipt means the app did the erase, not that no copy exists. An order can act for 365 days |
 | Rotating the keys protects everything uploaded afterwards: "Start over" moves the vault to a new account with a new sync key, device key and recovery code, checks the new backup is complete, then closes the old account | Built (v3.4). Before, "Start over" kept the old recovery code, so a code that had been seen stayed good |
 | Append-only mode stops the seized device from deleting server copies | Built |
 
 **Residual risk:** anything the seized device could already read stays exposed.
 Revocation stops *future* access; it can't take back what was already
-downloaded or what was on the phone.
+downloaded or what was on the phone. A remote erase (above) reaches only
+what is still on the phone, and only if the app gets to run with a network.
+
+**What the recovery code can do (since Stage 4d).** Restore the backup on
+any phone, revoke phones, free up space and delete from the backup, start
+over on a new account, and now **erase this app's data on every phone of
+the account that listens for an order**. Someone who learns the code can
+therefore erase your phones (and your backup, as before). Accepted: the
+code is shown once and never kept on a phone; every other phone is told,
+inside its vault, when an erase was ordered for one of them, with the
+advice to start over (which makes a new code); and "This phone cannot be
+erased remotely", per phone, keeps a phone out of reach of any order. A
+seized phone with the vault's PIN can't make an order: phones never hold
+the recovery code.
 
 ### A8. Booby-trapped file
 Someone sends you a document or recording crafted to exploit the software

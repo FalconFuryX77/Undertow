@@ -8,6 +8,7 @@ import '../providers/unlock_provider.dart';
 import '../services/auth_service.dart';
 import '../services/vault_mover.dart';
 import '../services/vault_service.dart';
+import '../sync/vault_sync.dart';
 import '../vault/vault_container.dart';
 import 'backup_screen.dart';
 import 'hidden_recorder_screen.dart';
@@ -250,6 +251,102 @@ class _SettingsScreenState extends State<SettingsScreen> {
       CryptoPrimitives.wipe(pin);
     }
   }
+
+  /// "Remote erase": whether this phone can be erased by an order from
+  /// another phone with the recovery code, and how it listens for one.
+  Widget _remoteEraseGroup(VaultSession session) {
+    final e = VaultSync.eraseSettings(session);
+    final hasKey = VaultSync.recoveryPublicKeyOf(session) != null;
+    Future<void> save(EraseSettings next) async {
+      await VaultSync().setEraseSettings(session, next);
+      if (mounted) setState(() {});
+      _toast('Saved. It takes effect at the next backup.');
+    }
+
+    Future<void> pick<T>(String title, List<(T, String)> options, T current, void Function(T) chosen) async {
+      final got = await showDialog<T>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text(title),
+          children: [
+            for (final (v, label) in options)
+              SimpleDialogOption(
+                key: Key('erase-option-$v'),
+                onPressed: () => Navigator.pop(ctx, v),
+                child: Text(v == current ? '$label  (now)' : label),
+              ),
+          ],
+        ),
+      );
+      if (got != null) chosen(got);
+    }
+
+    String hours(int h) => h % 24 == 0 ? (h == 24 ? '1 day' : '${h ~/ 24} days') : (h == 1 ? '1 hour' : '$h hours');
+    final status = !hasKey
+        ? remoteEraseNoKey
+        : e.notErasable
+            ? remoteEraseOff
+            : remoteEraseOn;
+    return UiGroup(label: 'Remote erase', children: [
+      UiRow(key: const Key('erase-status'), icon: Icons.phonelink_erase_outlined, title: status, chevron: false),
+      UiRow(
+        key: const Key('erase-off'),
+        icon: Icons.block_outlined,
+        title: 'This phone cannot be erased remotely',
+        detail: remoteEraseOffDetail,
+        chevron: false,
+        trailing: Switch(
+          value: e.notErasable,
+          onChanged: (v) => save(e.copyWith(notErasable: v)),
+        ),
+      ),
+      if (!e.notErasable) ...[
+        UiRow(
+          key: const Key('erase-checkin'),
+          icon: Icons.schedule_outlined,
+          title: 'Ask for an erase order every',
+          value: hours(e.checkinHours),
+          detail: remoteEraseCheckinDetail,
+          onTap: () => pick<int>('Ask for an erase order every', [for (final h in EraseSettings.checkinChoices) (h, hours(h))],
+              e.checkinHours, (h) => save(e.copyWith(checkinHours: h))),
+        ),
+        UiRow(
+          key: const Key('erase-retry'),
+          icon: Icons.replay_outlined,
+          title: 'Keep trying to confirm an erase for',
+          value: hours(e.retryHours),
+          detail: remoteEraseRetryDetail,
+          onTap: () => pick<int>('Keep trying to confirm an erase for', [for (final h in const [12, 24, 72, 168, 720, 2160]) (h, hours(h))],
+              e.retryHours, (h) => save(e.copyWith(retryHours: h))),
+        ),
+        UiRow(
+          key: const Key('erase-listen'),
+          icon: Icons.hearing_outlined,
+          title: 'Keep listening without the vault opened for',
+          value: hours(e.listenDays * 24),
+          detail: remoteEraseListenDetail,
+          onTap: () => pick<int>('Keep listening without the vault opened for',
+              [for (final d in const [30, 90, 180, 365]) (d, hours(d * 24))], e.listenDays, (d) => save(e.copyWith(listenDays: d))),
+        ),
+      ],
+    ]);
+  }
+
+  static const String remoteEraseOn = 'This phone can be erased remotely, by an order made with your recovery code on '
+      'another phone.';
+  static const String remoteEraseOff = 'This phone cannot be erased remotely: switched off below.';
+  static const String remoteEraseNoKey = 'This phone cannot be erased remotely yet: type your recovery code once (the '
+      'line on the vault\'s main screen).';
+  static const String remoteEraseOffDetail = 'With this on, an erase order from another phone is never carried out '
+      'here, and this phone stops asking for one.';
+  static const String remoteEraseCheckinDetail = 'While the vault is locked, this phone asks your backup server whether '
+      'an erase was ordered, about this often, whenever it has a network. It does so even if it never sends anything '
+      'else while locked (also with "Upload while locked" off): one small request each time, which anyone who can see '
+      'this phone\'s network traffic can see too. Android may stretch the time when the phone is idle.';
+  static const String remoteEraseRetryDetail = 'After an erase, how long this phone keeps trying to tell your other '
+      'phone that it is done, if there is no network then. Meanwhile one small sealed file waits on it.';
+  static const String remoteEraseListenDetail = 'After this long without the vault being opened online, the phone stops '
+      'asking until the vault is next opened online.';
 
   /// What a duress PIN does, shown before one is set.
   static const String duressExplanation =
@@ -519,6 +616,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: _eraseEverything,
             ),
           ]),
+          // Stage 4d: being erased remotely (this phone's own settings).
+          if (session != null && session.extras['sync.config'] is Map) _remoteEraseGroup(session),
           UiGroup(label: 'Recording', children: [
             UiRow(
               icon: Icons.mic_none_rounded,
@@ -612,4 +711,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+}
+
+/// Tests: the remote-erase status lines.
+class SettingsScreenTexts {
+  static const String on = _SettingsScreenState.remoteEraseOn;
+  static const String off = _SettingsScreenState.remoteEraseOff;
 }

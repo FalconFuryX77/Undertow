@@ -217,6 +217,20 @@ class BackupDevice {
   /// Whether the server can revoke it "after it has sent what it holds"
   /// (servers before Stage 4d can only revoke at once).
   final bool canRestrict;
+
+  /// Stage 4d: the latest erase order for it, as the server lists it.
+  final ServerOrder? order;
+
+  /// Its erase-receipt public key, from its own records in the backup log
+  /// (null: it never published one: it can't be erased remotely).
+  final Uint8List? receiptKey;
+
+  /// Whether the server takes erase orders.
+  final bool serverErases;
+
+  /// What [order]'s receipt says, checked against [receiptKey].
+  final EraseStatus eraseStatus;
+
   const BackupDevice(
     this.id,
     this.added,
@@ -226,10 +240,39 @@ class BackupDevice {
     this.revokeBy,
     this.lastSent,
     this.canRestrict = false,
+    this.order,
+    this.receiptKey,
+    this.serverErases = false,
+    this.eraseStatus = EraseStatus.none,
   });
 
   /// Neither revoked nor being revoked.
   bool get isActive => revoked == null && !restricted;
+
+  /// Whether it can be ordered erased: it published a receipt key (so it
+  /// holds the recovery public key and listens), and the server takes orders.
+  bool get erasable => receiptKey != null && serverErases;
+}
+
+/// Where an erase order for another phone stands, as this phone can tell.
+enum EraseStatus {
+  none,
+
+  /// Ordered; not yet handed to that phone.
+  ordered,
+
+  /// Handed to that phone at its check-in; no receipt yet.
+  delivered,
+
+  /// That phone confirmed the erase: a receipt signed with its key, for
+  /// this order.
+  confirmed,
+
+  /// A receipt that does not check out with that phone's key.
+  badReceipt,
+
+  /// Cancelled before it was handed out.
+  cancelled,
 }
 
 /// What to do about another phone of the backup account (Stage 4d).
@@ -362,6 +405,12 @@ class BackupAlarm {
             'until you choose it again.',
         'revoked' => revokedMessage,
         'restricted' => restrictedMessage,
+        'order-refused' => 'The backup server handed this phone an erase order that was not made with your recovery '
+            'code, or not for this phone. It was ignored, and nothing was erased. Someone may be tampering with the '
+            'server.',
+        'erase-ordered' => 'An erase was ordered for another phone of this backup, with the recovery code. If that '
+            'was not you, someone has your recovery code: use "Start over on a new account" now, from a phone you '
+            'trust.',
         'changed' => '$count ${count == 1 ? 'file' : 'files'} whose full size was kept only in the backup '
             '${count == 1 ? 'was' : 'were'} changed or deleted there by another phone. Where the backup still '
             'had the full size, it was brought back to this phone and kept. A file still marked '
@@ -1607,25 +1656,58 @@ class VaultSync {
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       await useIdentity(api, identity);
-      return [
-        for (final d in await api.devices())
-          BackupDevice(
-            d.id,
-            d.created,
-            d.revoked,
-            d.id == identity.device,
-            restricted: d.state == 'restricted',
-            revokeBy: d.revokeBy,
-            lastSent: d.lastSent,
-            canRestrict: d.state != null,
-          ),
-      ];
+      final rows = await api.devices();
+      // Each phone's receipt key, from its own checked records in the log.
+      var keys = <String, Uint8List>{};
+      try {
+        keys = await (await _engine(api, identity, session)).receiptKeys();
+      } on IntegrityException {
+        // A history that fails its checks: no key is trusted from it.
+      }
+      final out = <BackupDevice>[];
+      for (final d in rows) {
+        final key = keys[d.id];
+        out.add(BackupDevice(
+          d.id,
+          d.created,
+          d.revoked,
+          d.id == identity.device,
+          restricted: d.state == 'restricted',
+          revokeBy: d.revokeBy,
+          lastSent: d.lastSent,
+          canRestrict: d.state != null,
+          order: d.order,
+          receiptKey: key,
+          serverErases: d.state != null,
+          eraseStatus: await _eraseStatus(identity.account, d.id, d.order, key),
+        ));
+      }
+      return out;
     } finally {
       api.close();
     }
   }
 
   // ── Remote erase (Stage 4d) ──
+
+  static Future<EraseStatus> _eraseStatus(String account, String device, ServerOrder? o, Uint8List? key) async {
+    if (o == null) return EraseStatus.none;
+    if (o.cancelled != null) return EraseStatus.cancelled;
+    final r = o.receipt;
+    if (r != null) {
+      if (key == null) return EraseStatus.badReceipt;
+      try {
+        final ok = await EraseReceipt.parse(r).verify(receiptPublicKey: key, account: account, device: device, orderId: o.id);
+        return ok ? EraseStatus.confirmed : EraseStatus.badReceipt;
+      } on FormatException {
+        return EraseStatus.badReceipt;
+      }
+    }
+    return o.delivered != null ? EraseStatus.delivered : EraseStatus.ordered;
+  }
+
+  /// How long an order stays valid (the last day it can act is shown).
+  static const int orderValidDays = 365;
 
   static const String _eraseKey = 'sync.erase';
   static const String _receiptKey = 'sync.receipt';
@@ -1695,8 +1777,45 @@ class VaultSync {
     return (newSeed, pub);
   }
 
+  /// An erase order for another phone of the account, newer than any seen
+  /// here: said inside the vault ([BackupAlarm] `erase-ordered`). Asked once
+  /// per unlock.
+  Future<void> _noticeOrders(VaultSession s, SyncApi api) async {
+    if (_ordersChecked[s] == true) return;
+    _ordersChecked[s] = true;
+    final List<ServerDevice> rows;
+    try {
+      rows = await api.devices();
+    } on ApiException catch (e) {
+      // This phone revoked (or being revoked): the backup's own handling
+      // (an order may wait for it). Anything else: next time.
+      if (e.status == 410 || _restrictedAnswer(e)) rethrow;
+      _ordersChecked[s] = false;
+      return;
+    }
+    final me = _identity(s).device;
+    final seen = Set<String>.from((s.extras['$_eraseKey.seen'] as List?) ?? const []);
+    final fresh = [for (final d in rows) if (d.id != me && d.order != null && !seen.contains(d.order!.id)) d.order!.id];
+    if (fresh.isEmpty) return;
+    await _raise(s, 'erase-ordered', fresh.length);
+    await s.putExtra('$_eraseKey.seen', [...seen, ...fresh]);
+  }
+
+  final Expando<bool> _ordersChecked = Expando();
+
+  /// Writes this phone's receipt public key into its log records, once; or,
+  /// with "cannot be erased remotely" turned on after it was written, an
+  /// empty one, so that the other phones see it can't be erased (and offer
+  /// no order). Turned off again, the key is written again.
   Future<void> _publishReceiptKey(VaultSession s, SyncEngine engine) async {
-    if (!erasable(s)) return;
+    final had = Map<String, dynamic>.from((s.extras[_receiptKey] as Map?) ?? const {});
+    if (!erasable(s)) {
+      final was = had['published'] as String?;
+      if (was == null || was.isEmpty) return;
+      await engine.publishReceiptKey(Uint8List(0));
+      await s.putExtra(_receiptKey, {...had, 'published': ''});
+      return;
+    }
     final (_, pub) = await _receiptKeyOf(s);
     final r = Map<String, dynamic>.from((s.extras[_receiptKey] as Map?) ?? const {});
     if (r['published'] == hex(pub)) return;
@@ -1709,17 +1828,39 @@ class VaultSync {
   /// once they have sent what they hold. Keep changes nothing. A server
   /// older than Stage 4d can only revoke at once: then nothing is done and
   /// [RestrictUnsupported] is thrown, for the caller to offer that.
-  Future<void> applyChoices(VaultSession session, Uint8List recoverySecret, Map<String, PhoneChoice> choices) async {
+  ///
+  /// [erase] (Stage 4d): the phones, among those revoked, also ordered
+  /// erased: an order signed with the recovery code, valid
+  /// [orderValidDays] days, that each receives at its next check-in once
+  /// revoked.
+  Future<void> applyChoices(VaultSession session, Uint8List recoverySecret, Map<String, PhoneChoice> choices,
+      {Set<String> erase = const {}}) async {
     final identity = _identity(session);
-    final now = [for (final e in choices.entries) if (e.value == PhoneChoice.revokeNow && e.key != identity.device) e.key];
+    final ordered = {
+      for (final e in choices.entries)
+        if (erase.contains(e.key) && e.key != identity.device && e.value != PhoneChoice.keep) e.key: e.value,
+    };
+    final now = [
+      for (final e in choices.entries)
+        if (e.value == PhoneChoice.revokeNow && e.key != identity.device && !ordered.containsKey(e.key)) e.key,
+    ];
     final later = [
       for (final e in choices.entries)
-        if (e.value == PhoneChoice.revokeAfterSending && e.key != identity.device) e.key,
+        if (e.value == PhoneChoice.revokeAfterSending && e.key != identity.device && !ordered.containsKey(e.key)) e.key,
     ];
-    if (now.isEmpty && later.isEmpty) return;
+    if (now.isEmpty && later.isEmpty && ordered.isEmpty) return;
     await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
+      for (final e in ordered.entries) {
+        try {
+          await orderDevice(api, identity.account, recoverySecret, e.key,
+              mode: e.value == PhoneChoice.revokeNow ? OrderMode.now : OrderMode.afterDrain, validDays: orderValidDays);
+        } on ApiException catch (x) {
+          if (x.status == 404 || x.status == 405) throw EraseUnsupported(x);
+          rethrow;
+        }
+      }
       if (later.isNotEmpty) {
         try {
           await restrictDevices(api, identity.account, recoverySecret, later);
@@ -2141,6 +2282,7 @@ class VaultSync {
       await _keepArmed(session, api, cfg['server'] as String);
       try {
         await _publishReceiptKey(session, engine);
+        await _noticeOrders(session, api);
       } catch (e) {
         if (!isTransient(e)) rethrow; // tried again at the next backup
       }
@@ -2166,6 +2308,10 @@ class VaultSync {
       // recovery code on another phone. Nothing goes into the queue.
       if (e is ApiException && (e.status == 410 || _restrictedAnswer(e))) {
         final restricted = e.status == 403;
+        // Revoked: an erase order may be waiting. The locked queue checks in
+        // now; an order that passes its check is carried out at once, open
+        // vault or not (this process ends then).
+        if (!restricted) await outbox.checkin();
         await _raiseOnce(session, restricted ? 'restricted' : 'revoked');
         throw PhoneRefusedException(restricted, e);
       }
@@ -2482,6 +2628,13 @@ class VaultSync {
       // Mine, as I left it. Its sender heard that this phone is revoked
       // (Stage 4d) and stopped for good: said once, inside the vault.
       if (st.refused == 'revoked') await _raiseOnce(s, 'revoked');
+      // An order the locked phone ignored (Stage 4d): said each time a new one is.
+      final ignored = st.ignoredOrder;
+      final c = _locked(s);
+      if (ignored != null && c['ignoredSeen'] != ignored) {
+        await _raise(s, 'order-refused', 1);
+        await s.putExtra(_lockedKey, c..['ignoredSeen'] = ignored);
+      }
       return false;
     }
     // Not mine, or unreadable leftovers: gone either way.
@@ -2586,6 +2739,13 @@ class VaultSync {
       await outbox.setStopTag(tag);
     }
   }
+}
+
+/// Stage 4d: the server takes no erase orders (it is older than Stage 4d).
+class EraseUnsupported extends SyncSetupException {
+  EraseUnsupported([Object? cause])
+      : super('This backup server can not pass on an erase order: it is older than the version that can. Nothing was '
+            'changed.', cause);
 }
 
 /// Stage 4d: the server can only revoke at once (it is older than Stage
