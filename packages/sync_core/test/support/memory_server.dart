@@ -25,6 +25,15 @@ class MemoryServer {
   final List<({int seq, String device, int counter, Uint8List record})> log = [];
   int _seq = 0;
 
+  /// Stage 4d: each device's state (`active` when not listed), as the real
+  /// server keeps it: a `restricted` one that reports its queue empty is
+  /// revoked; a `revoked` one is answered 410.
+  final Map<String, String> deviceStates = {};
+
+  void _refuseRevoked(String? device) {
+    if (deviceStates[device] == 'revoked') throw ApiException(410, '{"detail":"device revoked"}');
+  }
+
   Map<String, dynamic> toJson() => {
         'pieces': {for (final e in pieces.entries) e.key: base64Encode(e.value)},
         'log': [
@@ -82,6 +91,7 @@ class MemoryApi extends SyncApi {
 
   @override
   Future<({String sha256, bool created})> putPiece(String id, Uint8List data) async {
+    server._refuseRevoked(device);
     final had = server.pieces[id];
     if (had != null) return (sha256: hex(await sha256(had)), created: false);
     server.pieces[id] = Uint8List.fromList(data);
@@ -134,6 +144,7 @@ class MemoryApi extends SyncApi {
 
   @override
   Future<int> appendLog(int counter, Uint8List record) async {
+    server._refuseRevoked(device);
     bytesSent += record.length;
     return server.append(device!, counter, record);
   }
@@ -164,5 +175,30 @@ class MemoryApi extends SyncApi {
       server.asides.remove(id);
     }
     return n;
+  }
+
+  @override
+  Future<void> checkin({required bool queueEmpty}) async {
+    server._refuseRevoked(device);
+    if (queueEmpty && server.deviceStates[device] == 'restricted') {
+      server.deviceStates[device!] = 'revoked';
+      server._refuseRevoked(device);
+    }
+  }
+
+  @override
+  Future<List<ServerDevice>> devices() async {
+    final ids = {device!, ...server.deviceStates.keys, for (final r in server.log) r.device};
+    return [
+      for (final id in ids)
+        (
+          id: id,
+          created: DateTime.utc(2026),
+          revoked: server.deviceStates[id] == 'revoked' ? DateTime.utc(2026) : null,
+          state: server.deviceStates[id] ?? 'active',
+          revokeBy: null,
+          lastSent: null,
+        ),
+    ];
   }
 }

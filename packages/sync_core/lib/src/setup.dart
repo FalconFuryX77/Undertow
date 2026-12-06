@@ -125,6 +125,18 @@ Future<void> revokeDevices(SyncApi api, String account, Uint8List recoverySecret
   }
 }
 
+/// Stage 4d: revokes [devices] once each has sent what it holds (see
+/// [SyncApi.restrictDevice]), with the recovery secret. Returns each
+/// device's state and deadline.
+Future<Map<String, ({String state, DateTime? revokeBy})>> restrictDevices(
+    SyncApi api, String account, Uint8List recoverySecret, Iterable<String> devices) async {
+  final rk = await RecoveryKeys.fromSecret(recoverySecret);
+  final idx = await recoverySlot(api, account, rk);
+  return {
+    for (final d in devices) d: await api.restrictDevice(account, rk.signing, d, keyIndex: idx),
+  };
+}
+
 /// Deletes [account] and everything in it, with the recovery secret.
 Future<void> closeAccount(SyncApi api, String account, Uint8List recoverySecret) async {
   final rk = await RecoveryKeys.fromSecret(recoverySecret);
