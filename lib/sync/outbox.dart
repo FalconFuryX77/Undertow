@@ -332,7 +332,9 @@ class MemoryOutbox implements Outbox {
   /// the queue in order with the upload token; once a pass has emptied it,
   /// says so (Stage 4d). Told the phone is revoked (410), it stops for good:
   /// queue and login gone, "revoked" kept for the vault. Returns how many
-  /// entries went.
+  /// entries went. (On the phone, a queue that listens has its listener
+  /// check in first, with the order-only login, which alone is handed an
+  /// erase order; tests run [listen] for that step.)
   Future<int> deliver(SyncApi api) async {
     final s = state;
     if (s == null || s['token'] == null) return 0;

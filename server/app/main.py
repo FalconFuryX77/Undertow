@@ -275,14 +275,9 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
     def revoked_now(db: Session, dev: Device) -> None:
         """What goes when a device is revoked: its full logins. Its other
         logins stay until they expire, refused (410), so that its locked
-        phone hears it is revoked. With an erase order waiting (Stage 4d),
-        its upload-only logins become order-only ones: the phone can still
-        ask for the order with them, and do nothing else."""
+        phone hears it is revoked. An erase order (Stage 4d) is handed only
+        to its order-only login, the one its listener holds."""
         db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope == "full"))
-        if pending_order(db, dev) is not None:
-            db.execute(
-                update(Token).where(Token.device_id == dev.id, Token.scope == "upload").values(scope="order")
-            )
 
     def state_of(dev: Device) -> str:
         if dev.revoked_at is not None:
@@ -684,9 +679,11 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
 
         - A restricted device that reports its queue empty has sent what it
           held: it is revoked now.
-        - A revoked device with an erase order waiting gets the order (and
-          the day it was first handed out is noted); without one it is told
-          it is revoked (410), so that it stops.
+        - A revoked device's order-only login (its listener's) gets an
+          erase order waiting for it (and the day it was first handed out is
+          noted). Any other of its logins, or one without an order, is told
+          it is revoked (410), so that it stops (its upload pass then has the
+          listener check in).
         - Any other gets no order. The answer, with an order or without, is
           always CHECKIN_ANSWER bytes of JSON.
         - A login an order was kept for when its account was closed gets
@@ -699,7 +696,9 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             revoked_now(db, dev)
             db.commit()
         if dev.revoked_at is not None:
-            order = pending_order(db, dev)
+            # Only the listener's login is handed the order (and only then is
+            # it "received"); any other login is told it is revoked, as before.
+            order = pending_order(db, dev) if tok.scope == "order" else None
             if order is None:
                 raise HTTPException(410, "device revoked")
             if order.delivered_at is None:
@@ -938,7 +937,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
             ).all():
                 for t in db.scalars(
                     select(Token).where(
-                        Token.device_id == o.device_id, Token.scope.in_(["upload", "order"]), Token.expires_at > now
+                        Token.device_id == o.device_id, Token.scope == "order", Token.expires_at > now
                     )
                 ).all():
                     if db.get(OrderTombstone, t.token_hash) is None:

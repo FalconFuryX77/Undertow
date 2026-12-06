@@ -130,13 +130,28 @@ def test_revoke_now_and_erase_hands_the_order_out_at_the_next_check_in(two):
     r = send_order(account, old, blob)
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "revoked" and r.json()["order"]["delivered"] is None
-    # Its upload-only login can no longer upload (revoked), but it checks in.
+    # Its upload-only login can no longer upload (revoked), and its check-in
+    # is told so (410), as before erase orders: it is never handed the order.
     assert account.client.put(f"/v1/pieces/{piece_id(b'x')}", content=b"x", headers=up).status_code == 410
-    got = order_of(checkin(account, up))
-    assert got == blob
-    assert order_of(checkin(account, listen)) == blob, "and with its order-only login"
+    assert checkin(account, up).status_code == 410
+    assert rows(account)[old]["order"]["delivered"] is None, "not received: the listener has not asked"
+    assert order_of(checkin(account, listen)) == blob, "handed to its order-only login"
     row = rows(account)[old]
     assert row["order"]["delivered"] == dbmod.utcnow().date().isoformat()
+
+
+def test_only_the_order_only_login_is_handed_the_order_and_marks_it_received(two):
+    account, old, up, listen, _ = two
+    send_order(account, old, make_order(account.recovery[0], account.id, old))
+    for _ in range(3):
+        assert checkin(account, up).status_code == 410
+    assert rows(account)[old]["order"]["delivered"] is None
+    oid = rows(account)[old]["order"]["id"]
+    rec = make_receipt(Ed25519PrivateKey.generate(), account.id, old, oid)
+    assert account.client.post(f"/v1/orders/{oid}/receipt", json={"receipt": b64(rec)}, headers=up).status_code == 404,         "no receipt for an order never handed out"
+    with_order = checkin(account, listen)
+    assert order_of(with_order) is not None and len(with_order.content) == 256
+    assert rows(account)[old]["order"]["delivered"] is not None
 
 
 def test_an_order_only_login_can_do_nothing_else(two):
@@ -189,8 +204,9 @@ def test_after_drain_the_order_waits_until_the_queue_is_empty(two):
     assert send_order(account, old, blob).json()["state"] == "restricted"
     assert order_of(checkin(account, up, "waits")) is None
     assert account.client.put(f"/v1/pieces/{piece_id(b'q')}", content=b"q", headers=up).status_code == 201
-    assert order_of(checkin(account, up, "empty")) == blob, "revoked now, and handed the order"
+    assert checkin(account, up, "empty").status_code == 410, "revoked now; the upload login is told so"
     assert rows(account)[old]["state"] == "revoked"
+    assert rows(account)[old]["order"]["delivered"] is None
     assert order_of(checkin(account, listen)) == blob
 
 
@@ -277,7 +293,7 @@ def test_an_order_outlives_its_closed_account_for_the_logins_that_can_ask(two, c
     r = account.client.delete(f"/v1/accounts/{account.id}", headers=account.recovery_header("delete-account"))
     assert r.status_code == 204
     assert order_of(checkin(account, listen)) == blob
-    assert order_of(checkin(account, up)) == blob
+    assert checkin(account, up).status_code == 401, "an upload login is gone with the account, as before"
     oid = blob[32:48].hex()
     rec = make_receipt(Ed25519PrivateKey.generate(), account.id, old, oid)
     assert account.client.post(f"/v1/orders/{oid}/receipt", json={"receipt": b64(rec)}, headers=listen).status_code == 204

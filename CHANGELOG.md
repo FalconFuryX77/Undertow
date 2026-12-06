@@ -47,6 +47,11 @@ Security-relevant changes are marked **security**.
 - "Start over" says when an erase order has not reached its phone yet:
   that phone can still receive it, but no confirmation will be seen.
 - A revoked phone with an order waiting checks in for it before it stops.
+  Only its listener's order-only login is handed the order, so
+  "received" on the new phone means the listener got it; its upload login
+  is told it is revoked, as before.
+- An erase can only be ordered together with the revoke: a phone revoked
+  earlier without an order has stopped listening for good.
 - A phone whose backup was set up earlier shows "cannot be erased
   remotely" on the other phones until its recovery code is typed on it
   once.
