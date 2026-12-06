@@ -18,6 +18,12 @@ Security-relevant changes are marked **security**.
   goes when the decoy is removed.
 - **Erase everything on this phone**, in Settings, Erase: the same erase,
   after the vault's PIN is typed again.
+- The erase empties every folder the app can write to by rule, keeping
+  only the container (overwritten) and what Android or WorkManager keep
+  (WorkManager's database, emptied). So a file no version names goes too,
+  including decrypted exports made before v3.4 into the app's own folders
+  and a vault copy being moved in, which the first build of this stage,
+  erasing a list of names, left behind.
 - How the erase works: the hardware keys go first (after that nothing left
   can be opened, on any phone); then the vault file is overwritten with
   random bytes and kept at its size; then the rest is overwritten and

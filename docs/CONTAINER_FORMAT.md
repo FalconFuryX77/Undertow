@@ -438,9 +438,10 @@ slot and the hardware-cost slot need `db1` or `db0` (§4), so from that
 moment no PIN opens anything, on any phone. Then it overwrites the
 container in place with random bytes (an AES-CTR keystream under a
 throwaway key) and **keeps it at the same size**, so the app still finds a
-container; then the rollback guard's state, waiting recordings, previews,
-the upload queue, the cache and the lock screen's stored counters are
-overwritten and deleted, and background work is cancelled. A flag written
+container; then every folder the app can write to is emptied **by rule**
+(each file overwritten, then deleted), keeping only what is listed below,
+so a file no version names is erased too; then background work is
+cancelled and pruned. A flag written
 before anything is destroyed says which step was last done; an interrupted
 erase is finished at the next start (before Flutter runs) or by the upload
 job, and every step is safe to repeat.
@@ -457,4 +458,48 @@ reinstalling removes the file: the app starts at setup.
 
 Overwriting in place is a second layer only: flash storage and its file
 system may write the new bytes to other blocks and keep the old ones for a
-while. What protects is that the keys are gone.
+while. What protects is that the keys are gone, for everything that was
+sealed; for the two kinds of file that were never sealed (exports made
+before v3.4 into the app's own folders, and file-picker copies left by a
+killed import), only the overwrite and the deletion reach them.
+
+What the app can have on the phone, by version, and what an erase does
+with it (checked on the emulator with `tool/erase_kill_test.sh` and
+`integration_test/erase_device_test.dart`, which drop a file nobody names
+into every folder and find it gone):
+
+| Where | What | Versions | After an erase |
+|---|---|---|---|
+| `files/thumbnails.cache` | the container | all | overwritten, kept at its size |
+| `files/thumbnails.cache.tmp` | a container being made | all | erased |
+| `files/thumbnails.cache.move` | a vault being moved in: its transfer code opens it without this phone's keys | since moving vaults in | erased (missed by the first Stage 4d build, which erased a list of names) |
+| `files/thumbnails.idx`, `.tmp` | rollback state, sealed under `db0` | since rollback detection | erased |
+| `files/profileInstalled` | Android's profile installer marker | all | erased; Android writes it again at the next start, as on any install |
+| `no_backup/media_cache` | waiting recordings, photos, videos | since the hidden recorder | erased |
+| `no_backup/pv` | preview staging | since v3.0 | erased |
+| `no_backup/rc` | the upload queue and its login | since v3.1 | erased |
+| `no_backup/androidx.work.workdb*` | WorkManager's database (open while the app runs) | since v3.1 | kept, emptied: every job cancelled and pruned (on the emulator: no job and no name left) |
+| `no_backup/tc` | the eraser's own flag | Stage 4d | removed last |
+| `cache/` | file-picker copies; engine caches | all | erased |
+| `code_cache/` | the Android runtime's | all | not touched: the app writes nothing there (empty on the emulator) |
+| `app_flutter/` | Flutter's documents folder: decrypted exports fell back to it before v3.4; engine assets in debug builds | exports v3.0 to v3.3 | erased, but the engine's assets |
+| `shared_prefs/` | flutter_secure_storage: the lock screen's counters and settings, and their key | since v3.0 | erased; the plugin writes its key file again at the next start, as on any install |
+| `databases/` | nothing the app writes | — | erased |
+| `Android/data/<app>/files/Download` (shared storage) | decrypted exports | v3.0 to v3.3 | erased (missed by the first Stage 4d build) |
+| `Android/data/<app>/cache` | nothing the app writes | — | erased |
+| Exports since v3.4 | decrypted copies in folders the user chose | since v3.4 | out of reach; the vault's list of them goes with the vault |
+| `Movies/Video Trimmer` | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
+| The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
+| The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |
+
+**A container with no keys that the app did not erase** reads as erased.
+That happens if the phone's keystore loses the app's keys (Android's own
+documentation lists bugs on Android 12 to 14 where removing the screen
+lock deleted some keys; a factory reset; a tool that copies app data to a
+new phone without its keystore). Moving a vault in cannot cause it: the
+copy becomes the container only after this phone's keys are made. The
+owner then sees the cover with a hidden entrance that does nothing. The
+vault on the phone could not be opened anyway (the keys are gone); the
+backup can still be restored: clear the app's data (or reinstall), and
+restore at setup with the recovery code. Nothing in the app says this, on
+purpose: an erased phone must not differ from it.

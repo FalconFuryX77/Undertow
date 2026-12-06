@@ -52,15 +52,38 @@ VaultItem item(String id, String title, {String? content}) => VaultItem(
       content: content,
     );
 
-/// Everything under the app's data folder, as relative paths (for the log).
+/// Everything under the app's data folder and its folders on shared
+/// storage, as paths (for the log).
 Future<List<String>> listing() async {
   final data = (await getApplicationSupportDirectory()).parent;
   final out = <String>[];
   await for (final e in data.list(recursive: true, followLinks: false)) {
     if (e is File) out.add(e.path.substring(data.path.length + 1));
   }
+  for (final d in [await getExternalStorageDirectory(), ...?await getExternalCacheDirectories()]) {
+    if (d == null || !await d.exists()) continue;
+    await for (final e in d.list(recursive: true, followLinks: false)) {
+      if (e is File) out.add('external:${e.path.substring(d.parent.path.length + 1)}');
+    }
+  }
   out.sort();
   return out;
+}
+
+/// Every folder the app can write to (Eraser.OnPhone.roots).
+Future<List<Directory>> roots() async {
+  final support = await getApplicationSupportDirectory();
+  final data = support.parent;
+  return [
+    support,
+    Directory('${data.path}/no_backup'),
+    await getTemporaryDirectory(),
+    await getApplicationDocumentsDirectory(),
+    Directory('${data.path}/shared_prefs'),
+    Directory('${data.path}/databases'),
+    (await getExternalStorageDirectory())!,
+    ...?await getExternalCacheDirectories(),
+  ];
 }
 
 Future<String> head(File f) async {
@@ -141,6 +164,16 @@ void main() {
     );
     expect((await const PlatformOutbox().status()).armed, isTrue);
     expect(await AndroidDeviceBinding().keysPresent(), isTrue);
+    // A file no version names, in every folder the app can write to; and a
+    // decrypted export as versions before 3.4 left one.
+    for (final d in await roots()) {
+      await d.create(recursive: true);
+      await File('${d.path}/unknown-future-file').writeAsString('erased by rule');
+    }
+    final downloads = await getDownloadsDirectory();
+    await downloads!.create(recursive: true);
+    await File('${downloads.path}/Interview notes.pdf').writeAsBytes(List.filled(4096, 7));
+    say('before: ${(await listing()).join(', ')}');
     return vault.containerFile();
   }
 
@@ -160,6 +193,8 @@ void main() {
     expect((await const PlatformOutbox().status()).armed, isFalse, reason: 'no queue state');
     final files = await listing();
     say('left in the app folder: ${files.join(', ')}');
+    expect(files.where((f) => f.contains('unknown-future-file')), isEmpty, reason: 'erased by rule, in every folder');
+    expect(files.where((f) => f.contains('Interview notes.pdf')), isEmpty, reason: 'an old decrypted export');
     expect(files.where((f) => f.contains('thumbnails.idx')), isEmpty, reason: 'no rollback state');
     expect(files.where((f) => f.contains('/rc/') || f.contains('/pv/') || f.contains('media_cache/')), isEmpty);
     expect(files.where((f) => f.contains('FlutterSecure')), isEmpty, reason: 'no lock screen counters, nor their key');
@@ -252,6 +287,9 @@ void main() {
     final container = await fillPhone();
     final size = await container.length();
     final before = await head(container);
+    // The upload job also finishes a pending erase (scenario "job"): it
+    // would race the start-up here, so this scenario has no queue.
+    await const PlatformOutbox().stop();
     await ch.invokeMethod<bool>('eraseThroughKeys');
     expect(await PhoneEraser.pending(), isTrue);
     expect(await AndroidDeviceBinding().keysPresent(), isFalse, reason: 'the keys went first');
@@ -266,6 +304,27 @@ void main() {
     await waitFor(t, find.byKey(const Key('cover-title')));
     await checkErased(t, container, size, before);
     expect(await head(container), isNot(mid), reason: 'the next start overwrote it');
+    await useAgain(container);
+  });
+
+  testWidgets('an erase stopped right after the keys went is finished by the upload job alone', skip: scenario != 'job', (t) async {
+    const ch = MethodChannel('app.vault/erase');
+    final container = await fillPhone(); // the queue is armed: its job is scheduled
+    final size = await container.length();
+    final before = await head(container);
+    await ch.invokeMethod<bool>('eraseThroughKeys');
+    expect(await AndroidDeviceBinding().keysPresent(), isFalse);
+    // No start-up runs here: only the job can finish it.
+    await const PlatformOutbox().kick();
+    for (var i = 0; i < 600 && await PhoneEraser.pending(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(await PhoneEraser.pending(), isFalse, reason: 'the job finished it');
+    expect(await head(container), isNot(before));
+    say('the upload job finished the erase by itself');
+    app.main();
+    await waitFor(t, find.byKey(const Key('cover-title')));
+    await checkErased(t, container, size, before);
     await useAgain(container);
   });
 }
