@@ -17,7 +17,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, delete, select, update
+from sqlalchemy import String, cast, delete, func, select, update
 from sqlalchemy import delete as sa_delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -245,30 +245,63 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         if not verify_signature(pub, sig, signed_message(op, acct.id, nonce, body)):
             raise HTTPException(401, "bad recovery signature")
 
-    def _device_token(db: Session, authorization: str | None) -> Token:
+    def settle(db: Session, dev: Device) -> None:
+        """A restricted device whose time is up is revoked (Stage 4d), on
+        the day its time ran out. Done whenever the device is looked at;
+        nothing runs on a timer."""
+        if dev.revoked_at is None and dev.revoke_by is not None and dev.revoke_by <= utcnow():
+            dev.revoked_at = utcday(dev.revoke_by)
+            db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope != "upload"))
+            db.commit()
+
+    def state_of(dev: Device) -> str:
+        if dev.revoked_at is not None:
+            return "revoked"
+        return "restricted" if dev.restricted_at is not None else "active"
+
+    def _device_token(db: Session, authorization: str | None) -> tuple[Token, Device]:
         if not authorization or not authorization.startswith("Bearer "):
             raise HTTPException(401, "bearer token required")
         tok = db.get(Token, hash_token(authorization[7:]))
-        if tok is None or tok.expires_at < utcnow():
+        if tok is None:
             raise HTTPException(401, "invalid or expired token")
         dev = db.get(Device, tok.device_id)
-        if dev is None or dev.revoked_at is not None:
-            raise HTTPException(401, "device revoked")
-        return tok
+        if dev is None:
+            raise HTTPException(401, "invalid or expired token")
+        settle(db, dev)
+        # Stage 4d: a revoked device is told so, distinctly from an expired
+        # login, so that its locked phone stops for good instead of trying
+        # again every 15 minutes until the login expires. Only the holder
+        # of one of the device's logins ever hears it. Its upload-only
+        # logins are kept until they expire for that reason (refused).
+        if dev.revoked_at is not None:
+            raise HTTPException(410, "device revoked")
+        if tok.expires_at < utcnow():
+            raise HTTPException(401, "invalid or expired token")
+        return tok, dev
 
     def require_device(
         db: DB, authorization: Annotated[str | None, Header()] = None
     ) -> tuple[str, str]:
-        tok = _device_token(db, authorization)
+        tok, dev = _device_token(db, authorization)
         if tok.scope != "full":
             raise HTTPException(403, "this token can only upload")
+        if dev.restricted_at is not None:
+            raise HTTPException(403, "device restricted")
         return tok.account_id, tok.device_id
 
     def require_uploader(
         db: DB, authorization: Annotated[str | None, Header()] = None
     ) -> tuple[str, str, str]:
-        tok = _device_token(db, authorization)
-        return tok.account_id, tok.device_id, tok.scope
+        tok, dev = _device_token(db, authorization)
+        # Only the two scopes that may add anything: a login of any other
+        # scope (Stage 4d: none yet, but the next stage adds one that may
+        # only ask for orders) uploads nothing.
+        if tok.scope == "full" and dev.restricted_at is None:
+            return tok.account_id, tok.device_id, "full"
+        if tok.scope == "upload":
+            return tok.account_id, tok.device_id, "upload"
+        raise HTTPException(403, "this token can not upload")
 
     # Everything, or (Uploader) only adding pieces and log records. An
     # Uploader is (account, device, scope): "full" or "upload".
@@ -344,7 +377,7 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         account_or_404(db, body.account_id)
         consume_challenge(db, body.account_id, body.nonce)
         dev = db.get(Device, body.device_id)
-        if dev is None or dev.account_id != body.account_id or dev.revoked_at is not None:
+        if dev is None or dev.account_id != body.account_id:
             raise HTTPException(401, "unknown or revoked device")
         try:
             sig = b64d(body.signature)
@@ -353,6 +386,13 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         msg = signed_message(f"login:{dev.id}", body.account_id, body.nonce, b"")
         if not verify_signature(dev.public_key, sig, msg):
             raise HTTPException(401, "bad signature")
+        # Only after the device's own signature: whether a device is
+        # revoked or restricted is told to that device alone (Stage 4d).
+        settle(db, dev)
+        if dev.revoked_at is not None:
+            raise HTTPException(410, "device revoked")
+        if dev.restricted_at is not None:
+            raise HTTPException(403, "device restricted")
         token = new_token()
         db.add(
             Token(
@@ -422,15 +462,31 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         rows = db.scalars(
             select(Device).where(Device.account_id == account_id).order_by(Device.created_at, Device.id)
         ).all()
-        return [
-            {
-                "device_id": d.id,
-                "created_at": d.created_at.isoformat(),
-                "revoked": d.revoked_at is not None,
-                "revoked_at": d.revoked_at.isoformat() if d.revoked_at else None,
-            }
-            for d in rows
-        ]
+        # The day each device last added to the log: records are dated to
+        # the day boundary after they arrived, so the day before that.
+        last = dict(
+            db.execute(
+                select(LogRecord.device_id, func.max(LogRecord.created_at))
+                .where(LogRecord.account_id == account_id)
+                .group_by(LogRecord.device_id)
+            ).all()
+        )
+        for d in rows:
+            settle(db, d)
+        return [device_row(d, last.get(d.id)) for d in rows]
+
+    def device_row(d: Device, last_record: "datetime | None" = None) -> dict:
+        return {
+            "device_id": d.id,
+            "created_at": d.created_at.isoformat(),
+            "revoked": d.revoked_at is not None,
+            "revoked_at": d.revoked_at.isoformat() if d.revoked_at else None,
+            # Stage 4d: "active", "restricted" or "revoked"; for a restricted
+            # device, the day it is revoked at the latest.
+            "state": state_of(d),
+            "revoke_by": d.revoke_by.isoformat() if d.revoke_by and d.revoked_at is None else None,
+            "last_sent": utcday(last_record - timedelta(days=1)).date().isoformat() if last_record else None,
+        }
 
     @app.delete("/v1/accounts/{account_id}/devices/{device_id}", status_code=204)
     async def revoke_device(
@@ -446,10 +502,75 @@ def create_app(settings: Settings | None = None, blobs: BlobStore | None = None)
         dev = db.get(Device, device_id)
         if dev is None or dev.account_id != account_id:
             raise HTTPException(404, "unknown device")
-        dev.revoked_at = utcday()
-        db.execute(delete(Token).where(Token.device_id == device_id))
+        settle(db, dev)
+        # Revoking again keeps the day it was first revoked (Stage 4d: before,
+        # every repeat moved it to today).
+        if dev.revoked_at is None:
+            dev.revoked_at = utcday()
+        # Its upload-only logins stay until they expire, refused with "device
+        # revoked", so its locked phone hears that and stops (Stage 4d).
+        db.execute(delete(Token).where(Token.device_id == device_id, Token.scope != "upload"))
         db.commit()
         return Response(status_code=204)
+
+    @app.post("/v1/accounts/{account_id}/devices/{device_id}/restrict")
+    async def restrict_device(
+        account_id: str,
+        device_id: str,
+        request: Request,
+        db: DB,
+        x_recovery_auth: Annotated[str | None, Header()] = None,
+    ):
+        """Stage 4d: "revoke after it has sent what it holds". Recovery key
+        only. At once, the device gets no full login (reading, listing,
+        deleting, renewing its upload login); its upload-only logins keep
+        working until the last of them expires (at most the upload login's
+        lifetime), or until it reports its queue empty (/v1/checkin); then
+        it is revoked. A device with no upload login is revoked at once.
+        Repeating it changes nothing; a revoked device stays revoked."""
+        raw = await request.body()
+        acct = account_or_404(db, account_id)
+        require_recovery(db, acct, x_recovery_auth, f"restrict-device:{device_id}", raw)
+        dev = db.get(Device, device_id)
+        if dev is None or dev.account_id != account_id:
+            raise HTTPException(404, "unknown device")
+        settle(db, dev)
+        if dev.revoked_at is None and dev.restricted_at is None:
+            now = utcnow()
+            latest = db.scalar(
+                select(func.max(Token.expires_at)).where(
+                    Token.device_id == device_id, Token.scope == "upload", Token.expires_at > now
+                )
+            )
+            cap = coarse_expiry(settings.upload_token_ttl_seconds, now)
+            dev.restricted_at = utcday(now)
+            db.execute(delete(Token).where(Token.device_id == device_id, Token.scope != "upload"))
+            if latest is None:
+                dev.revoked_at = utcday(now)  # nothing left that could send
+            else:
+                dev.revoke_by = min(latest, cap)
+            db.commit()
+        return device_row(dev)
+
+    class Checkin(BaseModel):
+        #: "empty": the locked phone's queue has nothing left to send.
+        #: Anything else (or nothing) reports nothing. Unknown fields are
+        #: ignored, so later versions can add to this request.
+        queue: str | None = Field(default=None, max_length=16)
+
+    @app.post("/v1/checkin")
+    def checkin(body: Checkin, caller: Uploader, db: DB):
+        """What the locked phone's queue reports (Stage 4d), with either
+        login. A restricted device that reports its queue empty has sent
+        what it held: it is revoked now, and told so (410), so that it
+        stops. Nothing is recorded for any other device or report."""
+        dev = db.get(Device, caller[1])
+        if body.queue == "empty" and dev.restricted_at is not None and dev.revoked_at is None:
+            dev.revoked_at = utcday()
+            db.execute(delete(Token).where(Token.device_id == dev.id, Token.scope != "upload"))
+            db.commit()
+            raise HTTPException(410, "device revoked")
+        return {"ok": True}
 
     # ── finding and closing accounts (recovery-key operations) ──
 

@@ -263,6 +263,8 @@ device key.
 | `POST /v1/auth/challenge` · `POST /v1/auth/token` | Challenge-response login with the device key |
 | `POST /v1/devices` | Register a device. Authorised by a recovery-key signature or a one-time pairing code |
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
+| `POST …/devices/{id}/restrict` | Stage 4d, "revoke after it has sent what it holds" (recovery-key signature): no full login from then on (no reading, listing, deleting, or renewing the upload login); the device's upload-only logins keep working until the last of them expires, or until it reports its queue empty; then it is revoked. A device with no upload login is revoked at once |
+| `POST /v1/checkin` | Stage 4d: the locked phone's queue reports `{"queue": "empty"}` with its upload-only login after a pass that emptied it. A restricted device is revoked then and answered `410`. Unknown fields are ignored (the next stage adds to it) |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
 | `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others. An upload-only login is told only which are missing (Stage 4b: and `GET /v1/uploads/{id}`, `PUT`, `PATCH` no longer tell it the size or digest of a stored piece) |
