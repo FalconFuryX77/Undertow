@@ -35,7 +35,7 @@ is never uploaded as a file (see §13 for why).
 ```mermaid
 flowchart LR
   subgraph Phone
-    V[Vault container<br/>local, device-bound] -->|decrypted stream, while unlocked| E[Sync engine<br/>chunk · compress · pad · encrypt]
+    V[Vault container<br/>local, device-bound] -->|decrypted stream, while unlocked| E[Sync engine<br/>chunk · pad · encrypt]
     E --> J[(Upload journal<br/>inside the vault)]
     E --> O[(Outbox<br/>sealed pieces + log records)]
     O --> U[Background uploader<br/>no vault keys]
@@ -84,12 +84,28 @@ append-only mode.
 2. **Naming.** `id = HMAC-SHA256(K_id, plaintext piece)`. The same content
    always gets the same name, so it is uploaded once (deduplication), but the
    server can't compute names for content it wants to look for.
-3. **Compression.** zstd only for compressible types (text, notes, documents,
-   manifests), and kept only if it saves at least 10%. Photos, video and audio
-   are already compressed and are sent as-is.
-4. **Padding.** Plaintext = `codec(1) ‖ length(4) ‖ data ‖ zeros`, padded to
-   the Padmé size for its length. This costs at most ~12% and leaves sizes
-   that carry very little information.
+3. **No compression** (since Stage 4b). Before, text, documents and
+   manifests were deflated when that saved 10%; that made a piece's size
+   depend on what it said (a page of text shrank to a few hundred bytes,
+   media didn't), so an observer could tell text from media, and more.
+   Nothing is compressed now. Pieces stored compressed by older versions
+   still open (codec 1 in the header) and are never rewritten.
+4. **Padding.** Plaintext = `codec(1) ‖ length(4) ‖ data ‖ zeros`. Since
+   Stage 4b the data is padded to one of few sizes (`pieceBucket` in
+   `piece.dart`): 4 KiB for anything up to 4 KiB; the next power of two up
+   to 64 KiB; above that, four sizes per doubling (1, 1.25, 1.5 and 1.75
+   times a power of two). Up to the largest piece (1 MiB, which is not
+   padded past itself) that is 21 sizes in all. Measured on 40 files of
+   random bytes of 1 to 8 MiB (619 pieces), the padding costs 11.4% more
+   bytes (Padmé, before: 1.3%), and the pieces fell into 18 sizes (Padmé:
+   92); on 2,000 small files of 50 B to 60 KiB, 61% more (mostly the 4 KiB
+   floor; Padmé: 2.6%) in 5 sizes (Padmé: 145); every manifest of up to
+   4 KiB is now 4 KiB. The number is one constant to change if the cost is
+   too high. Log records keep Padmé (§6). Pieces padded with Padmé by
+   older versions still open: the length field says where the data ends.
+
+   What this does not hide: how many pieces a file has, so a large file's
+   size to within a piece or so, and when they were sent (THREAT_MODEL A6).
 5. **Encryption.** `seal(K_piece, padded, aad = "piece" ‖ id)`, using AES-256-GCM.
    The AAD binds each ciphertext to its name, so the server can't serve one
    piece under another's name. The nonce is **deterministic, SIV-style**:
@@ -249,17 +265,70 @@ device key.
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
-| `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others |
+| `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others. An upload-only login is told only which are missing (Stage 4b: and `GET /v1/uploads/{id}`, `PUT`, `PATCH` no longer tell it the size or digest of a stored piece) |
 | `PUT /v1/pieces/{id}` | Upload one piece. Idempotent: `201` new, `200` already stored, never overwritten, and the stored digest is echoed. Request carries `Content-Digest: sha-256=…`; the server verifies it. With `Replace-Digest: sha-256=…` (full logins only, v3.4) it replaces a piece an upload-only login stored, if that is the digest stored; the old bytes are set aside, not deleted (`409` for any other piece, `403` from an upload-only login) |
 | `GET /v1/pieces/{id}/asides` · `GET /v1/pieces/{id}?aside=…` | Digests of bytes set aside under the id, and those bytes (full logins only, v3.4) |
 | `GET /v1/uploads/{id}` · `PATCH /v1/uploads/{id}` | Resume *within* a piece: the server reports how many bytes it holds; `PATCH` appends a part at `Upload-Offset` (409 with the right offset if wrong). Once `Upload-Length` is reached, the whole piece must match `Piece-Digest` (else 422 and the partial data is discarded) before it is committed |
 | `GET /v1/pieces/{id}` | Download, with `Range` support for resuming |
 | `GET /v1/pieces?after=…` | Paged listing (id, size, created), used for pruning |
 | `POST /v1/pieces/delete` | Delete unreferenced pieces. Refused for device tokens in append-only mode |
-| `POST /v1/log` · `GET /v1/log?after=seq` | Append a record / read records (each with the server's `created_at`, v3.4) |
+| `POST /v1/log` · `GET /v1/log?after=seq` | Append a record / read records (each with the server's `created_at`, v3.4; to the day since Stage 4b, see below) |
+| `POST /v1/recovery/challenge` · `POST /v1/recovery/lookup` | Which accounts list a recovery key. The lookup is signed with that key over a single-use challenge (Stage 4b), so a lookup seen once can't be sent again. Older apps sign over the time instead; the server takes such a lookup once |
 
 Storage: PostgreSQL holds accounts, devices, tokens, the piece index
-(`account, id, size, sha256, created`) and the log. MinIO holds piece bytes
+(`account, id, size, sha256, created`) and the log.
+
+**Dates to the day** (Stage 4b). So that a seized database is not a log of
+when each phone was used, the server keeps no time of day: pieces, set-aside
+bytes and log records are dated to the day boundary after they arrived
+(UTC midnight, never earlier than the real time); accounts, devices and
+revocations to the day they happened; upload-only logins expire on a day
+boundary, rounded down (never later than set; the phone is told the real
+lifetime). Phones prune by the piece and record dates (§12): rounded up,
+something can only look younger than it is, so it is kept up to a day
+longer, never deleted early. An existing database is converted once, at
+start, the same way (`server_meta` notes it); nothing is deleted. Full
+logins (15 minutes) keep their exact expiry, and are deleted once expired.
+The piece files' own modification times are set to the day too; the file
+system's change time can't be, and an object store keeps its own dates.
+
+### 7.1 Pinning the server's key (Stage 4b)
+
+The address the user pastes can carry the server's own public key:
+
+    https://backup.example.org#pin=<pin>[,<backup pin>]
+
+A pin is the SHA-256 of the certificate's SubjectPublicKeyInfo, in base64url
+without padding (standard base64 with padding, as `openssl` prints it, is
+taken too). The part after `#` is never sent: HTTP doesn't send fragments.
+`server/tools/print_pin.py` prints it (or the `openssl` line in the server
+README). Up to four pins; two let the operator move to a new key: add the
+new key's pin, then change the key.
+
+With a pin, the phone (the app's own connections, and the background
+sender of §9) accepts a connection only from a server presenting one of
+the pinned keys, checked in the TLS handshake before anything is written: a
+server with another key never receives a request, a login or a token. The
+certificate then doesn't also have to be trusted by the phone (a server may
+use a self-made one): the pin is the stronger check, and the name in the
+certificate isn't checked either. Through Tor the app opens the CONNECT
+tunnel itself so the same check holds. A refusal is its own error ("the
+server's key is not the one this vault was given"), never "no network": it
+is not retried, nothing goes into the locked queue, and the app raises an
+alarm. The background sender stops on it and waits for the vault, which
+shows it at its next unlock.
+
+A pin on a plain `http://` address (including `http://127.0.0.1`, which the
+tests and a USB tunnel use) is refused: there is no certificate to check,
+so it would look safer than it is.
+
+Without a pin nothing changes, except that the Backup screen says the
+connection is not pinned, and that a certificate the phone refuses
+(expired, self-made, for another name) is now reported as such instead of
+as "could not reach the server", and is not retried either.
+
+What a pin does not protect: the server's name (it is in the TLS handshake
+and the DNS lookup), and what the server itself sees. MinIO holds piece bytes
 under `account/id`. Everything ships as a Docker Compose stack, so a newsroom
 or NGO can run its own.
 
@@ -295,6 +364,22 @@ them. A piece the server won't replace means the file is not committed
 (`UntrustedPieceException`) and the app says the backup can't be trusted
 to hold it. Before v3.4 "already stored" was believed, and such a file was
 reported backed up but could not be restored.
+
+**Pieces sealed before Stage 4b** (compressed, Padmé-padded) have
+different digests from what the phone seals now for the same content.
+Sealing is deterministic, so the phone also works out what an older
+version would have sealed (with and without compression) and accepts that
+digest as genuine without downloading anything; a backup made at b0d3bff
+continued by the new code sends none of those pieces again and fetches
+none of them (`test/fixture_test.dart`, `backup_b0d3bff.json`). No format
+marker is needed: the piece header already says how each piece is encoded.
+
+**Fewer separate requests** (Stage 4b). One `POST /v1/pieces/missing`
+answers both "which are missing" and "what do you hold under the others"
+(before, two requests); and when every piece sent was taken whole and the
+server answered with exactly the digest the phone sealed, the round of
+asking again is skipped. A small new file now takes: one question, one
+piece, one question about the manifest, the manifest, the log record.
 
 **Update the server and the app together.** A server older than v3.4
 reports no digests and dates no log records, and the app keeps to the safe
@@ -418,7 +503,10 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   pointed at the vault that had just been destroyed.)
 - **Tor and Disconnect** (v3.3). Changing the vault's Tor switch changes the
   queue's route at once, and the sender always uses Tor for an onion
-  address. Disconnecting the backup wipes the queue and turns its login off
+  address. Since Stage 4b both the vault and the sender take Orbot's port
+  from Orbot itself (its status broadcast), only from the Orbot app seen
+  when Tor was turned on (by its signing certificate), and send nothing if
+  Orbot doesn't answer. See THREAT_MODEL A6 for what Android can't check. Disconnecting the backup wipes the queue and turns its login off
   on the server if it can be reached; if not, the login stays valid there
   until it expires (14 days), but the phone no longer holds it.
 
@@ -527,7 +615,9 @@ This mirrors the container's "4 records, can't tell how many are used":
   When a version was replaced or deleted is the server's date of the record
   that did it (v3.4); a version the server didn't date is kept. Before, the
   date came from the writing phone's clock, so a phone with its clock set
-  back could make a deletion old enough to prune at once.
+  back could make a deletion old enough to prune at once. Since Stage 4b
+  the server's dates are the day boundary after the event (§7), so pruning
+  can wait up to a day longer than the retention period, never less.
 - **Remove from the backup now** (v3.4, in Version history): for a file
   deleted from the vault and from the backup, deletes its manifests and
   every piece of it no version of another file uses, at once, with the
@@ -555,7 +645,7 @@ This mirrors the container's "4 records, can't tell how many are used":
 | Pack files (as in restic) | Fewer requests and hidden piece sizes, but a drop loses a bigger unit, and pruning needs repacking. Revisit if per-request overhead dominates the measurements |
 | Plain SHA-256 piece ids / convergent encryption | Lets the server confirm you hold a known file |
 | Unkeyed content-defined chunking | Piece sizes fingerprint known files |
-| Compress everything | Media is already compressed; it would burn battery for ~0–3% |
+| Compress (text, documents, manifests) | Done until Stage 4b; dropped because a compressed piece's size tells what it holds |
 | Use Google Drive / S3 directly | Possible later behind the same piece/log interface, but append-only and device revocation need a server we control |
 
 ## 14. Failure testing and measurements
@@ -597,12 +687,19 @@ overhead and resilience, not radio speeds.
 | Link that cuts 30% of connections mid-stream | 3 MiB video | 1.05× | 10/10 pieces, 2 retries, restored byte for byte from the recovery code alone |
 | "Pockets": up 2 s, down 3 s, 512 kbit/s | 1 MiB | 1.36× | 81 retries, 66 s; restored byte for byte |
 | Same 2 MiB file again under another name | 2 MiB | 2.5 KB | 0/8 pieces sent (deduplication) |
-| 1 MB of note text | 1 MB | 4.6 KB | compressed before sealing |
+| 1 MB of note text | 1 MB | 4.6 KB | compressed before sealing (before Stage 4b; no longer, see §4) |
 | A 7-byte file | 7 B | 1.9 KB | fixed cost: manifest plus a log record padded to 1 KiB |
 | Pruning a month later | — | — | 2 old versions dropped, their unshared pieces deleted, the current version still restores |
 
 Restore integrity across every run: 100% (every file's SHA-256 and
-end-to-end MAC matched). Not measured yet: time to first safe copy over a
+end-to-end MAC matched).
+
+**After Stage 4b** (2026-12-06, same test, no compression and bucket
+padding, §4): 1 MB of note text 1.05 MB on the wire (1.01×); a 7-byte file
+9.8 KB (a 4 KiB piece, a 4 KiB manifest, a log record, the questions);
+the same 2 MiB file again 6.2 KB; 3 MiB of video through the cutting link
+1.24× with 2 retries; the pockets run 1.56× with 87 retries. The padding
+alone, on 619 pieces of random media: 11.4% (§4). Not measured yet: time to first safe copy over a
 real phone network, and the previews' effect on it.
 
 ## 15. Milestones
@@ -622,7 +719,7 @@ real phone network, and the previews' effect on it.
 1. Piece size: measure 128 / 256 / 512 KiB averages on each profile before fixing a default.
 2. ~~Below ~50 kbit/s, do drops inside a piece dominate?~~ **Answered: yes.** Short pockets never fit a whole piece; resume within a piece was added (§7, §8.1).
 3. Is HTTP/3 (QUIC) worth it on lossy links? Measure before adopting.
-4. Tor / onion-service support for the server connection.
+4. ~~Tor / onion-service support for the server connection.~~ Built (through Orbot; Stage 4b takes Orbot's port from Orbot).
 5. How to show offloaded items: a placeholder reveals they existed, while showing nothing is cleaner for deniability. Probably a setting.
-6. zstd in Flutter: a well-maintained FFI binding, or fall back to the built-in zlib.
+6. ~~zstd in Flutter~~ Moot: pieces are no longer compressed (Stage 4b, §4).
 7. Recovery-phrase wordlists beyond English (Arabic, Ukrainian, Pashto, …) for the people this is for.

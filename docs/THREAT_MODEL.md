@@ -216,7 +216,11 @@ Runs or seizes the server that stores synced material.
 | Client-side encryption; the server never sees keys, file names or contents | Built |
 | Content pieces named by a keyed hash, so the server can't test whether you hold a known file | Built |
 | Content-defined piece boundaries are keyed, so piece sizes don't fingerprint known files | Built |
-| Piece sizes padded to buckets (Padmé) | Built |
+| Piece sizes padded to buckets: since Stage 4b 21 sizes up to 1 MiB (4 KiB floor, powers of two to 64 KiB, four per doubling above), at about 11% more bytes for media; before, Padmé (about 3% steps) | Built |
+| Pieces not compressed, so a piece's size doesn't say whether it holds text or media | Built (Stage 4b). Before, text was deflated: a page of a note was a few hundred bytes |
+| The database keeps dates to the day, not the second: pieces, log records, devices, revocations, the expiry of long-lived logins; existing rows converted once | Built (Stage 4b). Before, a seized database dated every upload and every unlock with a connection to the second |
+| A recovery lookup can't be replayed: it is signed over a single-use challenge | Built (Stage 4b). Before, one seen could be sent again for five minutes (by the server, or someone in the middle without pinning). Older apps still sign over the time; the server now takes each such lookup once |
+| An upload-only login is not told the size or digest of stored pieces | Built (Stage 4b). Before, it could read the size of any piece whose name it had |
 | Change log records chained per device, so reordering or dropping records in the middle is detected (checked on restore) | Built |
 | Each vault remembers the last position of every phone's chain the server confirmed, with a digest of everything before it; a log that is shorter or differs before that point is refused with an alarm, and nothing is added on top | Built (v3.4). Before, a server that dropped the newest records made the phone carry on from the shorter history, and an earlier record swapped for junk went unnoticed |
 | Which version is current comes from what each sealed change says it replaces, not from the order the server lists changes in | Built (v3.4). Before, the server's order decided, so it could bring back a deleted file or undo an edit |
@@ -228,7 +232,13 @@ Runs or seizes the server that stores synced material.
 **What the server learns:** the account, the registered devices, IP addresses
 and timing of every request, the number and padded sizes of stored pieces,
 total storage used, and which pieces were uploaded together (timing
-correlation). It can refuse service, delete data (unless append-only mode is on
+correlation). What a running server sees, it can log however it likes; the
+day-grain dates only limit what the reference server keeps by itself (no
+access log in its Docker image). Even so, a seized database still shows the
+order of log records across the whole server (their sequence numbers), each
+phone's number of records, and on which day each piece and record arrived;
+the piece files carry the file system's change time, which can't be set,
+and an S3 store keeps its own dates. It can refuse service, delete data (unless append-only mode is on
 and the operator is honest), or withhold the newest records. Withholding is
 detected only against a state the vault has already seen: a phone being
 restored from the recovery code has seen nothing, so a server that keeps an
@@ -245,11 +255,19 @@ ISP, state-level monitoring, or a hostile Wi-Fi network.
 | Defence | Status |
 |---|---|
 | Release builds accept only `https://` servers (the server needs a TLS proxy in front; the reference stack doesn't include one). The one exception is plain `http://` to the phone's own `127.0.0.1`, which only reaches a server through a USB tunnel and never crosses a network | Built |
-| Padded piece sizes | Built |
-| Routing over Tor (through Orbot), per vault | Built. The upload-while-locked queue follows the switch as soon as it is changed (v3.3). An onion address always goes through Tor, with the vault open (v3.2.2) and from the queue (v3.3). |
+| Certificate pinning: the server's own key, carried in the address (`#pin=...`, a backup pin for key changes); checked in the TLS handshake by the app and by the locked phone's background sender, also through Tor, before any request, login or token is sent. A mismatch is a distinct error and an alarm, never retried and never queued as "offline" | Built (Stage 4b), when the operator gives a pinned address. Without one the Backup screen says "Not pinned", and anyone who can get a valid certificate for the server's name (a state, a compromised CA) can sit in the middle: they still can't read files, but see what the server sees and can take a login token |
+| A certificate the phone refuses (expired, self-made, wrong name) is reported as such, not as "no network", and not retried | Built (Stage 4b). Before, it looked like a dropped connection and was retried for hours, in the open and from the locked queue |
+| Padded piece sizes, nothing compressed, fewer separate requests (one question per round instead of two) | Built (Stage 4b); see A5 |
+| Routing over Tor (through Orbot), per vault | Built. The upload-while-locked queue follows the switch as soon as it is changed (v3.3). An onion address always goes through Tor, with the vault open (v3.2.2) and from the queue (v3.3). Since Stage 4b the proxy port is the one Orbot reports in its status broadcast, from the Orbot app seen when Tor was turned on (its signing certificate); no answer means nothing is sent |
 
 **What the observer learns:** the phone talks to the sync server's address, when,
-and roughly how much. The cover app should have a plausible reason to talk to a
+and roughly how much. The server's name is visible to the network even over
+HTTPS: in the TLS handshake (SNI) and in the phone's DNS lookup; over Tor
+only Tor's exit, or nobody for an onion address, sees it. Sizes: how many
+pieces go up and in which of about 21 sizes each falls, so a large file's
+size to within a piece or so, and when (a file still goes as a burst of
+requests). That is enough to guess "a video of about this size went up at
+this time", not to tell text from media in a small file. The cover app should have a plausible reason to talk to a
 server (e.g. a video app's cloud project backup).
 
 ### A7. Seized phone used against the sync account
@@ -327,7 +345,8 @@ the 256-bit path in the URL they can't read from it.
 | Pieces stored before v3.4 | The server marks which pieces an upload-only login stored only from v3.4 on. Junk stored that way before cannot be replaced: the phone finds it, raises an alarm and does not mark that file backed up. "Start over" moves the vault to a clean account. |
 | Replaced pieces | A phone's full login can replace a piece an upload-only login stored. The server keeps the old bytes aside (counted in the account's space) and a restore falls back to them, so nothing is lost, but a phone in the wrong hands can make the server hold junk under such a name until the owner's next backup replaces it again. |
 | Moving a vault | Anyone holding the moved copy *and* its transfer code can open the vaults in it without a PIN until the new phone finishes the move. The code is shown once and never stored. |
-| Tor | Backups over Tor go through Orbot's local proxy; if Orbot isn't running the app refuses rather than falling back. Trust in Orbot is assumed. |
+| Tor | Backups over Tor go through Orbot's local proxy; if Orbot isn't running (or doesn't answer) nothing is sent rather than falling back. The port is the one Orbot reports, and Orbot must be the app seen when Tor was turned on (by its signing certificate). Android does not let an app check which app sent a broadcast (unless the sender opts in; Android 14 and later names it then, and an answer from another app is refused), or which app listens on a port of 127.0.0.1, so another app on the phone could still answer in Orbot's place or listen on the port Orbot named. With a pinned address it can't read or change the backup, only see the server's name and block it. Not tried with Orbot on a phone (the test emulator has none): the logic is unit-tested with stand-ins. The first Orbot seen is trusted (no fixed signing key is built in). |
+| Unpinned addresses | A server address without `#pin=` is checked only as any HTTPS site is: a valid certificate for the name from any trusted CA is accepted. The Backup screen says so. Pinning needs the operator to hand out the pinned address (`server/tools/print_pin.py`) and to keep a backup pin when changing keys; a certificate renewal that makes a new key (certbot's default) breaks a pinned address unless the new key's pin was added first or `--reuse-key` is used. |
 | Container format needs external review | It is a composition of standard primitives (see [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)) and hasn't been reviewed by a third party. |
 | Where photos and videos were taken | Since v3.2.1 the in-vault camera keeps each photo's and video's metadata, including where it was taken when location is allowed, because it's evidence. Inside the vault it's encrypted with the file; an exported copy carries it, so remove it before sharing a file if the place could expose you or a source. Deny the app location in Android to record no place. |
 | Uploading while locked | On by default. With root, an examiner can see the queue, its size, the server address and an upload-only token (which can add to the account, never read or delete). "Clear cache" in the cover app, or the stop code on the lock screen, wipes all of it; use one before handing the phone over. The queue belongs to the vault that was open last: opening another vault wipes it too, and its own vault sets it up again at its next backup with a connection. See [SYNC_DESIGN.md §9.1](SYNC_DESIGN.md#91-as-built-v31). |

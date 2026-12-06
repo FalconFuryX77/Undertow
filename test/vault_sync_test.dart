@@ -373,7 +373,14 @@ void main() {
       // Something listening on Orbot's old fixed port, and on another one:
       // before, the app sent everything to 8118, whoever listened there.
       final squatter = <String>[];
-      final fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      // On Orbot's old fixed port if it is free here, so a fallback to it
+      // would be seen.
+      HttpServer fake;
+      try {
+        fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+      } on SocketException {
+        fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      }
       fake.listen((req) async {
         squatter.add('${req.method} ${req.uri}');
         req.response.statusCode = 502;

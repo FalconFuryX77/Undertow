@@ -308,12 +308,25 @@ void main() {
       final engine = await SyncEngine.create(api: a, keys: await id.keys(), journal: MemoryJournalStore());
       final data = Uint8List.fromList(List.generate(300 * 1024, (i) => (i * 7) % 251));
       await engine.backupSource(MemorySyncSource(data), fileId: 'f', meta: {'title': 'f.bin'});
-      final b = api();
+      // N8: a small new file is five requests (logged in already): one
+      // question about its piece, the piece, one about the manifest, the
+      // manifest, the log record. Before Stage 4b: seven.
+      final before = a.requests;
+      await engine.backupSource(MemorySyncSource(Uint8List.fromList([1, 2, 3, 4, 5, 6, 7])), fileId: 'tiny');
+      expect(a.requests - before, 5);
+      // The lookup asks for a single-use challenge first (N12).
+      final seen = <String>[];
+      final b = SyncApi(
+        address.uri,
+        client: _Recording(IOClient(pinnedHttpClient(pins: address.pins, context: SecurityContext(withTrustedRoots: false))), seen),
+      );
       final id2 = await recoverAccess(b, (await findAccounts(b, secret)).single, secret);
+      expect(seen.take(2), ['POST /v1/recovery/challenge', 'POST /v1/recovery/lookup']);
       await useIdentity(b, id2);
       final fresh = await SyncEngine.create(api: b, keys: await id2.keys(), journal: MemoryJournalStore());
       final out = await fresh.restoreAll(Directory('${tmp.path}/out'));
-      expect(await out.single.readAsBytes(), data);
+      expect(await out.firstWhere((f) => f.path.endsWith('f.bin')).readAsBytes(), data);
+      expect(out, hasLength(2));
       // The same server under a wrong pin: refused.
       final wrong = SyncApi.forAddress(ServerAddress.parse('https://127.0.0.1:$port#pin=${pin('impostor')}'),
           context: SecurityContext(withTrustedRoots: false));
@@ -336,4 +349,18 @@ Future<int> _freePort() async {
   final p = s.port;
   await s.close();
   return p;
+}
+
+class _Recording extends http.BaseClient {
+  final http.Client inner;
+  final List<String> seen;
+  _Recording(this.inner, this.seen);
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    seen.add('${request.method} ${request.url.path}');
+    return inner.send(request);
+  }
+
+  @override
+  void close() => inner.close();
 }

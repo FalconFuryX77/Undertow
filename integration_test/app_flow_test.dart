@@ -272,7 +272,11 @@ void main() {
       await settle(t, 500);
       await t.enterText(find.widgetWithText(TextField, 'Server address'), syncServer);
       await t.enterText(find.widgetWithText(TextField, 'Invite code (if the server needs one)'), syncInvite);
-      await tapWhenReady(t, find.text('Connect'));
+      // The address field has a note under it now (Stage 4b): with the
+      // keyboard up the button can fall out of the built part of the list.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await settle(t, 800);
+      await scrollToAndTap(t, find.text('Connect'));
       // The code is shown and confirmed before the account is created.
       await waitFor(t, find.byKey(const Key('recovery-code')));
       final code = t.widget<HiddenCode>(find.byKey(const Key('recovery-code'))).code;
@@ -290,6 +294,8 @@ void main() {
       await t.pump();
       await tapWhenReady(t, find.byKey(const Key('recovery-confirm')));
       await waitFor(t, find.text('Not backed up yet'));
+      // Stage 4b: an address without a pin is said to be not pinned.
+      expect(find.textContaining('Not pinned'), findsOneWidget);
       final backupClock = Stopwatch()..start();
       await tapWhenReady(t, find.text('Back up now'));
       await waitFor(t, find.textContaining('Backup finished: 2 sent'), timeout: const Duration(seconds: 90));

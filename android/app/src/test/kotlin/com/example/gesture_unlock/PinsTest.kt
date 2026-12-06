@@ -162,13 +162,11 @@ class PinsTest {
     @Test
     fun theAttackAValidCertificateWithAnotherKeyIsRefusedBeforeTheTokenIsSent() {
         val before = impostor.requests.size
-        for (via in listOf<Proxy?>(null, null)) {
-            try {
-                put(impostor.port, listOf(pin("right")), via)
-                fail("a server with another key must be refused")
-            } catch (e: Exception) {
-                assertEquals("pin", OutboxHttp.refusal(e))
-            }
+        try {
+            put(impostor.port, listOf(pin("right")))
+            fail("a server with another key must be refused")
+        } catch (e: Exception) {
+            assertEquals("pin", OutboxHttp.refusal(e))
         }
         ConnectProxy().use { p ->
             try {
