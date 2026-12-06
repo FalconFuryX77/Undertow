@@ -852,6 +852,9 @@ class _BackupScreenState extends State<BackupScreen> {
       if (s.unchanged > 0) '${s.unchanged} already up to date',
       if (s.removed > 0) '${s.removed} removed',
       if (s.waitingForWifi > 0) '${s.waitingForWifi} full-size ${s.waitingForWifi == 1 ? 'original waits' : 'originals wait'} for Wi-Fi',
+      if (s.noData > 0)
+        '${s.noData} ${s.noData == 1 ? 'item was' : 'items were'} not sent: '
+            '${s.noData == 1 ? 'its content is' : 'their content is'} missing on this phone',
     ];
     return _okCard(
       'Backup finished: ${parts.join(', ')}. '

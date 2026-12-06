@@ -996,6 +996,59 @@ void main() {
       await s.close();
     });
 
+    test('4c: a file whose key is missing is never sent as an empty file, by backup or by start over', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final s = await newVault();
+      final rs = VaultSync.newRecoverySecret();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
+      final photo = noise(200000, 81);
+      final e = await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+      expect((await sync.backupAll(s)).uploaded, 1);
+      final old = sync.status(s).account!;
+      // Its key goes (a damaged index). Unchanged otherwise, it is still the
+      // file the server has: nothing to send, and it is not taken for a note.
+      await s.debugPutEntry(IndexEntry(item: e.item, byteLength: e.byteLength));
+      final same = await sync.backupAll(s);
+      expect((same.unchanged, same.noData, same.uploaded), (1, 0, 0));
+      // Renamed, so a backup wants to send a new version of it. And one
+      // never sent.
+      await s.debugPutEntry(IndexEntry(item: e.item.copyWith(title: 'renamed.jpg'), byteLength: e.byteLength));
+      await s.debugPutEntry(
+          IndexEntry(item: fileItem('gone', 'gone.mp4', 'video/mp4', VaultCategory.video), byteLength: 5000));
+      expect(s.entryById('pic')!.missingFileData, isTrue);
+
+      final r = await sync.backupAll(s);
+      expect(r.noData, 2);
+      expect(r.uploaded, 0);
+      // The server still holds the photo as it was, and nothing for the other.
+      final identity = SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map));
+      final api = SyncApi(serverUrl);
+      await useIdentity(api, identity);
+      final engine = await SyncEngine.create(api: api, keys: await identity.keys(), journal: MemoryJournalStore());
+      final live = await engine.liveFiles();
+      expect(live.map((f) => f.fileId).toSet(), {'pic'});
+      final m = await engine.manifestOf(live.single.manifestId);
+      expect(m.size, photo.length);
+      expect(m.meta['title'], 'photo.jpg');
+      expect(m.meta['kind'], 'file');
+      api.close();
+
+      // Start over can't carry them to the new account, so it stops and
+      // keeps the old one, the only place the photo still is.
+      await expectLater(
+        sync.startOver(s, rs, newSecret: VaultSync.newRecoverySecret()),
+        throwsA(isA<SyncSetupException>().having((x) => x.message, 'message', contains('still missing 2 items'))),
+      );
+      final api2 = SyncApi(serverUrl);
+      expect(await findAccounts(api2, rs), [old], reason: 'the old backup is kept');
+      api2.close();
+      await s.close();
+    });
+
     test('N10: junk put under the locked queue\'s pieces is caught at settling, sent again, and an alarm raised', () async {
       if (server == null) {
         markTestSkipped('python sync server not available');

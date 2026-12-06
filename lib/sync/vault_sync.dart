@@ -73,6 +73,11 @@ class BackupSummary {
 
   /// There was no connection and the queue had no room for the rest.
   final bool queueFull;
+
+  /// Changed or new items whose content can't be read on this phone (a
+  /// file entry whose key is missing): not sent, so the backup never gets
+  /// an empty file in their place. They stay unsent until that is fixed.
+  final int noData;
   const BackupSummary({
     required this.total,
     required this.uploaded,
@@ -86,6 +91,7 @@ class BackupSummary {
     this.waitingForWifi = 0,
     this.queued = 0,
     this.queueFull = false,
+    this.noData = 0,
   });
 }
 
@@ -1471,7 +1477,9 @@ class VaultSync {
       ..remove('thumbnailBase64')
       ..remove('encryptedFilePath')
       ..remove('isDecoy');
-    map['kind'] = entry.fileKey != null ? 'file' : 'note';
+    // By what the entry is, not by whether its key is there: a file whose
+    // key is missing is still a file, never an empty note.
+    map['kind'] = entry.isFile ? 'file' : 'note';
     map['mime'] = item.mimeType;
     return map;
   }
@@ -1567,7 +1575,7 @@ class VaultSync {
     bool holdForWifi = true,
   }) async {
     final entries = session.entries;
-    var uploaded = 0, unchanged = 0, removed = 0, payload = 0, retries = 0, queued = 0;
+    var uploaded = 0, unchanged = 0, removed = 0, payload = 0, retries = 0, queued = 0, noData = 0;
 
     Future<void> markQueued(String fileId) async {
       if (!queue) return;
@@ -1683,7 +1691,13 @@ class VaultSync {
           waiting++;
           continue;
         }
-        final SyncSource source = entry.fileKey != null
+        if (entry.missingFileData) {
+          // Its content isn't on this phone: nothing to send. Read as
+          // empty, it would go up as an empty file, the newest version.
+          noData++;
+          continue;
+        }
+        final SyncSource source = entry.isFile
             ? VaultEntrySource(session, entry)
             : MemorySyncSource(Uint8List.fromList(utf8.encode(item.content ?? '')));
         final report = await engine.backupSource(source, fileId: item.id, meta: meta);
@@ -1707,6 +1721,7 @@ class VaultSync {
         previews: queue ? 0 : previewsSent,
         waitingForWifi: waiting,
         queued: queued,
+        noData: noData,
       );
     } on OutboxFull {
       // The queue is full: the rest waits for the next unlock.
@@ -1721,6 +1736,7 @@ class VaultSync {
         elapsed: clock.elapsed,
         queued: queued,
         queueFull: true,
+        noData: noData,
       );
     }
   }
