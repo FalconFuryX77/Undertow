@@ -250,6 +250,27 @@ void main() {
     await c.close();
   });
 
+  test('the phone that made the order is not warned about it; a third phone is, once', () async {
+    if (server == null) return markTestSkipped('python sync server not available');
+    final p = await twoPhones();
+    final c = await vault();
+    final syncC = VaultSync(outbox: MemoryOutbox(), retry: fast);
+    await syncC.recoverInto(c, server: server!.url.toString(), recoverySecret: p.rs);
+    await p.syncB.applyChoices(p.b, p.rs, {p.old: PhoneChoice.revokeNow}, erase: {p.old});
+    // The ordering phone's next backups, in this unlock and the next one.
+    await p.b.upsertItem(note('b1'));
+    await p.syncB.backupAll(p.b);
+    await p.b.upsertItem(note('b2'));
+    await VaultSync(outbox: MemoryOutbox(), retry: fast).backupAll(p.b);
+    expect(VaultSync.alarms(p.b).where((x) => x.kind == 'erase-ordered'), isEmpty, reason: 'it made the order');
+    await c.upsertItem(note('c1'));
+    await syncC.backupAll(c);
+    expect(VaultSync.alarms(c).where((x) => x.kind == 'erase-ordered').single.count, 1);
+    await p.a.close();
+    await p.b.close();
+    await c.close();
+  });
+
   test('a server older than Stage 4d: the erase is refused before anything changes, and the phone says why', () async {
     if (server == null) return markTestSkipped('python sync server not available');
     final front = await OldServerFront.start(server!.url);

@@ -1853,13 +1853,17 @@ class VaultSync {
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       for (final e in ordered.entries) {
+        final EraseOrder made;
         try {
-          await orderDevice(api, identity.account, recoverySecret, e.key,
+          made = await orderDevice(api, identity.account, recoverySecret, e.key,
               mode: e.value == PhoneChoice.revokeNow ? OrderMode.now : OrderMode.afterDrain, validDays: orderValidDays);
         } on ApiException catch (x) {
           if (x.status == 404 || x.status == 405) throw EraseUnsupported(x);
           rethrow;
         }
+        // Made here: this phone is not warned about its own order.
+        final seen = List<String>.from((session.extras['$_eraseKey.seen'] as List?) ?? const []);
+        await session.putExtra('$_eraseKey.seen', [...seen, made.orderId]);
       }
       if (later.isNotEmpty) {
         try {
