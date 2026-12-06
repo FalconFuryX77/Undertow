@@ -15,7 +15,9 @@ import '../viewers/office_view.dart';
 import '../viewers/media_player_view.dart';
 import '../viewers/pdf_view.dart';
 import '../viewers/text_file_view.dart';
+import '../services/vault_service.dart';
 import 'export_dialog.dart';
+import 'fetch_dialog.dart';
 import '../theme/ui.dart';
 
 /// Opens a vault file inside the app: no other app is ever involved, and
@@ -42,6 +44,23 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   late final ViewerKind _kind;
 
   bool get _streams => _kind == ViewerKind.video || _kind == ViewerKind.audio;
+
+  /// Bumped after a fetch, so the player opens the full size afresh.
+  int _generation = 0;
+
+  bool get _released => context.read<VaultProvider>().isReleased(_currentItem);
+
+  Future<void> _fetch() async {
+    if (!await fetchFullSize(context, _currentItem) || !mounted) return;
+    setState(() {
+      _generation++;
+      if (!_streams) {
+        _isLoading = true;
+        _errorMessage = null;
+      }
+    });
+    if (!_streams) await _loadBytes();
+  }
 
   @override
   void initState() {
@@ -105,7 +124,29 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     }
   }
 
-  Future<void> _exportFile() => exportWithConfirmation(context, _currentItem);
+  Future<void> _exportFile() async {
+    // An export is of the full size: fetched first.
+    if (_released) {
+      if (!await _askFetchFirst('Export needs the full size, which is in the backup. Fetch it first?') || !mounted) return;
+      await _fetch();
+      if (!mounted || _released) return;
+    }
+    await exportWithConfirmation(context, _currentItem);
+  }
+
+  Future<bool> _askFetchFirst(String why) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('fetch-first'),
+          content: Text(why, style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(key: const Key('fetch-first-ok'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Fetch')),
+          ],
+        ),
+      ) ==
+      true;
 
   Future<void> _renameFile() async {
     final controller = TextEditingController(text: _currentItem.title);
@@ -170,7 +211,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Future<void> _deleteAndExit() async {
-    if (!await confirmShred(context, _currentItem.title) || !mounted) return;
+    if (!await confirmShred(context, _currentItem.title, releasedOnly: _released) || !mounted) return;
     await context.read<VaultProvider>().deleteItem(_currentItem);
     if (mounted) Navigator.pop(context);
   }
@@ -220,7 +261,13 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       ),
       // Keep pages and controls above the system navigation bar (the app
       // draws edge to edge on recent Android versions).
-      body: SafeArea(top: false, child: _body()),
+      body: SafeArea(
+        top: false,
+        child: Column(children: [
+          if (_released) _releasedBanner(),
+          Expanded(child: _body()),
+        ]),
+      ),
     );
   }
 
@@ -241,7 +288,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       );
     }
     if (_streams) {
-      return MediaPlayerView(item: _currentItem, isVideo: _kind == ViewerKind.video);
+      return MediaPlayerView(key: ValueKey(_generation), item: _currentItem, isVideo: _kind == ViewerKind.video);
     }
     final bytes = _decryptedBytes;
     if (bytes == null || bytes.isEmpty) {
@@ -274,6 +321,33 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       case ViewerKind.audio:
         return const SizedBox.shrink(); // handled above
     }
+  }
+
+  /// A quiet line above a released item: what is shown is the smaller
+  /// copy, and the full size can be fetched.
+  Widget _releasedBanner() {
+    final s = context.read<VaultService>().session;
+    return Container(
+      key: const Key('released-banner'),
+      color: Ui.surface,
+      padding: const EdgeInsets.fromLTRB(Ui.gutter, 6, 8, 6),
+      child: Row(children: [
+        const Icon(Icons.cloud_done_outlined, size: 18, color: Ui.ink3),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(
+            s == null ? 'Full size is in the backup.' : fetchPrompt(s),
+            key: const Key('released-text'),
+            style: Ui.detail(),
+          ),
+        ),
+        TextButton(
+          key: const Key('fetch-full'),
+          onPressed: _fetch,
+          child: Text(s == null ? 'Fetch full size' : fetchActionLabel(s)),
+        ),
+      ]),
+    );
   }
 
   // ─── Image Viewer (Pinch-to-zoom & Rotate) ──────────────────────

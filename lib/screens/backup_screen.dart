@@ -7,12 +7,14 @@ import '../providers/unlock_provider.dart';
 import '../util/format.dart';
 import '../services/vault_service.dart';
 import '../sync/auto_backup.dart';
+import '../sync/keep_less.dart';
 import '../sync/outbox.dart';
 import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/vault_container.dart';
 import 'backup_history_screen.dart';
+import 'fetch_dialog.dart';
 import 'pin_dialogs.dart';
 import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
@@ -38,6 +40,10 @@ class _BackupScreenState extends State<BackupScreen> {
   String? _progress;
   double? _progressValue;
   BackupSummary? _lastRun;
+
+  /// Room inside the vault for new items after the last run (the vault
+  /// file keeps its size; released originals' space is reused).
+  int? _freeInVault;
 
   @override
   void dispose() {
@@ -149,11 +155,13 @@ class _BackupScreenState extends State<BackupScreen> {
           },
         ),
       );
+      final free = session.isOpen ? await session.capacityBytes - session.usedBytes : null;
       if (mounted) {
         setState(() {
           _busy = false;
           _progress = null;
           _lastRun = summary;
+          _freeInVault = free;
         });
       }
     } catch (e) {
@@ -173,6 +181,11 @@ class _BackupScreenState extends State<BackupScreen> {
   Future<void> _disconnect() async {
     final session = context.read<VaultService>().session;
     if (session == null) return;
+    final released = VaultSync.releasedCount(session);
+    if (released > 0) {
+      setState(() => _error = ReleasedItemsException(released, 'disconnecting').message);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -391,6 +404,11 @@ class _BackupScreenState extends State<BackupScreen> {
   Future<void> _startOver() async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
+    final released = VaultSync.releasedCount(session);
+    if (released > 0) {
+      setState(() => _error = ReleasedItemsException(released, 'starting over').message);
+      return;
+    }
     final pending = _sync.startOverPending(session);
     final secret = await _askRecoveryCode(pending
         ? 'Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the '
@@ -790,6 +808,7 @@ class _BackupScreenState extends State<BackupScreen> {
             if (mounted) setState(() => _error = null);
           }),
         ]),
+      if (s != null) UiGroup(label: 'On this phone', children: _keepRows(s)),
       UiGroup(label: 'Restore', children: [
         UiRow(
           key: const Key('restore-missing'),
@@ -835,6 +854,151 @@ class _BackupScreenState extends State<BackupScreen> {
     ];
   }
 
+  static String _keepName(KeepSettings k) => switch (k.mode) {
+        KeepMode.everything => 'Everything',
+        KeepMode.recent => k.capBytes == null
+            ? 'Recent (added in the last ${KeepSettings.recentDays} days)'
+            : 'Recent, at most ${formatBytes(k.capBytes!)} of originals',
+        KeepMode.previewsOnly => 'Previews only',
+      };
+
+  List<Widget> _keepRows(VaultSession s) {
+    final k = VaultSync.keepSettings(s);
+    final released = VaultSync.releasedCount(s);
+    return [
+      UiRow(
+        key: const Key('keep-setting'),
+        icon: Icons.phone_android_outlined,
+        title: 'Keep on this phone',
+        detail: _keepName(k),
+        onTap: _busy ? null : () => _chooseKeep(s),
+      ),
+      if (k.hold)
+        Padding(
+          key: const Key('keep-hold'),
+          padding: const EdgeInsets.fromLTRB(Ui.gutter, 6, Ui.gutter, 10),
+          child: Text(
+            'Keeping less is off: an alarm about the backup server was raised. Nothing more is released until '
+            'you choose a setting again here.',
+            style: Ui.detail(color: Ui.alert),
+          ),
+        ),
+      if (released > 0)
+        UiRow(
+          key: const Key('fetch-all'),
+          icon: Icons.cloud_download_outlined,
+          title: 'Fetch everything back',
+          detail: '$released ${released == 1 ? 'item has its' : 'items have their'} full size only in the backup.',
+          onTap: _busy ? null : _fetchAll,
+        ),
+    ];
+  }
+
+  /// What keeping less means, shown before it is turned on.
+  static const String keepWarning =
+      'The full size of each photo, video and recording the backup is shown to hold goes from this phone; '
+      'a smaller copy stays.\n\n'
+      'The backup server then holds the only full copy. It can lose it, or refuse to hand it back, and '
+      'nothing on this phone can stop that.\n\n'
+      'The smaller copies stay on the phone, so this saves space; it does not make the phone safer if it is '
+      'taken.\n\n'
+      'The vault file on the phone does not get smaller: the space is reused for new items.';
+
+  Future<void> _chooseKeep(VaultSession s) async {
+    final now = VaultSync.keepSettings(s);
+    final cap = TextEditingController(text: now.capBytes == null ? '' : '${now.capBytes! >> 20}');
+    final mode = await showDialog<KeepMode>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        key: const Key('keep-choose'),
+        title: const Text('Keep on this phone'),
+        children: [
+          for (final (m, title, detail) in [
+            (KeepMode.everything, 'Everything', 'Every full size stays on this phone.'),
+            (KeepMode.recent, 'Recent', 'Items added in the last ${KeepSettings.recentDays} days stay full size.'),
+            (KeepMode.previewsOnly, 'Previews only', 'Smaller copies of photos, videos and recordings.'),
+          ])
+            SimpleDialogOption(
+              key: Key('keep-${m.name}'),
+              onPressed: () => Navigator.pop(ctx, m),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: Ui.body()),
+                Text(detail, style: Ui.detail()),
+              ]),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+            child: TextField(
+              key: const Key('keep-cap'),
+              controller: cap,
+              enableIMEPersonalizedLearning: false,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Recent: most MB of originals (optional)',
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (mode == null || !mounted) return;
+    final mb = int.tryParse(cap.text.trim());
+    final capBytes = mode == KeepMode.recent && mb != null && mb > 0 ? mb << 20 : null;
+    if (mode != KeepMode.everything) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('keep-warning'),
+          title: const Text('Keep less on this phone?'),
+          content: SingleChildScrollView(
+            child: Text(keepWarning, style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            TextButton(key: const Key('keep-confirm'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Keep less')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    await _sync.setKeep(s, mode, capBytes: capBytes);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _fetchAll() async {
+    final vault = context.read<VaultService>();
+    final session = vault.session;
+    if (session == null || _busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _progress = 'Fetching…';
+      _progressValue = null;
+    });
+    try {
+      final ids = [for (final e in session.entries) if (e.isReleased) e.item.id];
+      for (var i = 0; i < ids.length; i++) {
+        if (mounted) setState(() => _progress = 'Fetching ${i + 1} of ${ids.length}…');
+        await vault.whileBusy(() => fetchOriginal(session, ids[i]));
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+          _note = 'Everything is full size on this phone again.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+          _error = e is SyncSetupException ? e.message : 'Not everything could be brought back ($e).';
+        });
+      }
+    }
+  }
+
   /// See [RestoreSummary.conflicts].
   static String _conflictNote(int n) => n == 0
       ? ''
@@ -863,13 +1027,21 @@ class _BackupScreenState extends State<BackupScreen> {
       if (s.unchanged > 0) '${s.unchanged} already up to date',
       if (s.removed > 0) '${s.removed} removed',
       if (s.waitingForWifi > 0) '${s.waitingForWifi} full-size ${s.waitingForWifi == 1 ? 'original waits' : 'originals wait'} for Wi-Fi',
+      if (s.released > 0)
+        '${s.released} full-size ${s.released == 1 ? 'original is' : 'originals are'} now only in the backup '
+            '(${formatBytes(s.releasedBytes)})',
+      if (s.fetchedBack > 0) '${s.fetchedBack} brought back to this phone in full',
       if (s.noData > 0)
         '${s.noData} ${s.noData == 1 ? 'item was' : 'items were'} not sent: '
             '${s.noData == 1 ? 'its content is' : 'their content is'} missing on this phone',
     ];
+    final free = _freeInVault;
     return _okCard(
       'Backup finished: ${parts.join(', ')}. '
-      '${formatBytes(s.wireBytes)} sent in ${s.elapsed.inSeconds} s.',
+      '${formatBytes(s.wireBytes)} sent in ${s.elapsed.inSeconds} s.'
+      '${s.released > 0 && free != null ? ' The vault now has ${formatBytes(free)} free for new items; its file '
+          'on the phone keeps its size.' : ''}',
+      key: const Key('backup-result'),
     );
   }
 

@@ -1,0 +1,134 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../models/vault_item.dart';
+import '../providers/vault_provider.dart';
+import '../services/vault_service.dart';
+import '../sync/vault_sync.dart';
+import '../theme/app_fonts.dart';
+import '../theme/ui.dart';
+import '../vault/vault_container.dart';
+
+/// Brings a released item's full size back from the backup into the vault
+/// (VaultSync.fetchBack). Replaced in tests.
+Future<void> Function(
+  VaultSession session,
+  String id, {
+  void Function(double)? onProgress,
+  bool Function()? cancelled,
+}) fetchOriginal = VaultSync().fetchBack;
+
+/// What the fetch action says: plainly, or, after the server failed to
+/// hand a file over, that it did.
+String fetchPrompt(VaultSession s) => VaultSync.alarms(s).any((a) => a.kind == 'unserved')
+    ? 'The backup server did not hand a file over last time.'
+    : 'Full size is in the backup. This is a smaller copy.';
+
+String fetchActionLabel(VaultSession s) =>
+    VaultSync.alarms(s).any((a) => a.kind == 'unserved') ? 'Try again' : 'Fetch full size';
+
+/// Fetches [item]'s full size with progress, cancellable. True once the
+/// vault holds it again. Failures are shown in the dialog with a retry;
+/// a lock ends it with nothing changed.
+Future<bool> fetchFullSize(BuildContext context, VaultItem item) async {
+  final vault = context.read<VaultService>();
+  final provider = context.read<VaultProvider>();
+  final ok = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => _FetchDialog(vault: vault, item: item),
+  );
+  provider.refresh();
+  return ok == true;
+}
+
+class _FetchDialog extends StatefulWidget {
+  final VaultService vault;
+  final VaultItem item;
+  const _FetchDialog({required this.vault, required this.item});
+
+  @override
+  State<_FetchDialog> createState() => _FetchDialogState();
+}
+
+class _FetchDialogState extends State<_FetchDialog> {
+  double? _progress;
+  String? _error;
+  bool _cancel = false;
+  bool _running = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _run();
+  }
+
+  Future<void> _run() async {
+    final s = widget.vault.session;
+    if (s == null) {
+      if (mounted) Navigator.pop(context, false);
+      return;
+    }
+    setState(() {
+      _running = true;
+      _error = null;
+      _progress = 0;
+      _cancel = false;
+    });
+    try {
+      // A long fetch must not be cut short by the inactivity lock; a real
+      // lock still stops it (nothing changes in the vault then).
+      await widget.vault.whileBusy(() => fetchOriginal(
+            s,
+            widget.item.id,
+            onProgress: (p) {
+              if (mounted) setState(() => _progress = p);
+            },
+            cancelled: () => _cancel,
+          ));
+      if (mounted) Navigator.pop(context, true);
+    } on FetchCancelled {
+      if (mounted) Navigator.pop(context, false);
+    } catch (e) {
+      if (!mounted) return;
+      if (!(widget.vault.session?.isOpen ?? false)) {
+        Navigator.pop(context, false);
+        return;
+      }
+      setState(() {
+        _running = false;
+        _error = e is SyncSetupException ? e.message : 'The full size could not be brought back ($e).';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        key: const Key('fetch-dialog'),
+        title: Text('Fetching the full size', style: AppFonts.ui(color: Ui.ink)),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(widget.item.title, style: Ui.detail(), maxLines: 2, overflow: TextOverflow.ellipsis),
+          const SizedBox(height: 14),
+          if (_error == null)
+            LinearProgressIndicator(key: const Key('fetch-progress'), value: _progress, minHeight: 3)
+          else
+            Text(_error!, key: const Key('fetch-error'), style: Ui.detail(color: Ui.alert)),
+        ]),
+        actions: [
+          if (_running)
+            TextButton(
+              key: const Key('fetch-cancel'),
+              onPressed: () => setState(() => _cancel = true),
+              child: const Text('Cancel'),
+            )
+          else ...[
+            TextButton(
+              key: const Key('fetch-close'),
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Close'),
+            ),
+            TextButton(key: const Key('fetch-retry'), onPressed: _run, child: const Text('Try again')),
+          ],
+        ],
+      );
+}

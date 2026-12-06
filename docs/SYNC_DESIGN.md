@@ -411,9 +411,9 @@ backup now" is not affected.
 
 ### 8.2 Offload: "delete from this phone once it's safe"
 
-**Not built.** What follows is the first design; it has not been
-implemented, and the phone never deletes or releases anything because it
-was backed up.
+The first design follows; what is built (Stage 4c) differs and is
+described after it, and is on the Backup screen as "Keep on this phone",
+off by default.
 
 This is opt-in, per item or globally. The local copy is deleted (with the
 existing secure delete) only after:
@@ -429,6 +429,61 @@ existing secure delete) only after:
 
 If the vault is locked when this completes, the deletion is applied the next
 time it is unlocked.
+
+**In the sync engine (Stage 4c), with nothing in the app calling it yet:**
+`verifyForRelease` answers whether the phone may give up its copy of a
+file, checked at that moment with the device's full login (never the
+locked queue or an upload-only login): this phone's journal has that
+content committed (not queued, nothing of it still being settled); the log,
+read then, passes the rollback check (§6) and has exactly one current
+version of the file, the one committed; its manifest opens and matches a
+fresh plan of the content on the phone (size, MAC, every piece); the
+server has the manifest and every piece and reports for each the digest
+this phone would seal (§8; a server that reports none is refused); and
+pieces drawn at random (at least three, more up to about 1 MiB, at most
+eight) are downloaded and must be exactly that. A wrong digest is handled
+as backup handles it (§8) and refused. None of this proves the server will
+keep the file, only that it held it when asked: a server that lost one
+piece of n is caught with probability (pieces drawn) / n at each check.
+`commitMetaOnly` records a new version with new metadata and the same
+pieces, online only, and returns the new version's proof (the old version
+is retired, and its manifest goes when the server is pruned);
+`currentReleaseProof` brings a stale proof up to date when this phone made
+the newer version of the same content (it stopped before storing the new
+proof), and says none for anything else; `fetchReleased` brings a file
+back from its manifest id, MAC and size alone, without reading the log.
+
+**In the app (Stage 4c), Backup screen, "Keep on this phone":** a setting
+inside the vault, shown with its warning before it is turned on: everything (the default: nothing is
+released), recent (items added within 30 days stay full size; with an
+optional cap for originals, recent ones go too, oldest first, while over
+it), or previews only. Only photos, videos and recordings of 1 MB or more
+that the phone can make a preview of are ever released; never notes,
+documents, favourites, or an item fetched back within the last 7 days.
+Releasing runs only right after an online backup with the full login,
+inside its lock, one item at a time, every condition checked again before
+each: a backup connected, no alarm about the server standing, no alarm
+hold (rollback, junk, untrusted, unserved and changed stop releasing until
+the setting is chosen again, which survives a lock; a refused pin,
+certificate or Orbot doesn't, since nothing was sent), no
+"Start over" pending, not a session opened by the duress PIN, not a vault
+file found rolled back, `verifyForRelease` passed, and the container's own
+check of the content. A failed spot check raises its own alarm
+(`unserved`) and ends the run. At each online backup, released items are
+kept in step: a stale proof is moved on (`currentReleaseProof`); a rename,
+favourite or tags becomes a new version without its content (never through
+the locked queue); a released favourite is fetched back; and an item
+another phone changed or deleted raises an alarm (`changed`) and is
+fetched back and kept while the backup still has it. Disconnecting and
+"Start over" are refused while any original is only in the backup.
+
+A released item shows its kept copy with "Full size is in the backup" and
+Fetch; opening full size and exporting fetch first (streamed into
+the vault, checked end to end, cancellable, allowed while an alarm
+stands). The vault file keeps its size: freed chunks are reused for new
+items. It does not shrink in this version because a decoy could not give
+back space above it, so a file that shrank where a lone vault's would and
+a decoy's wouldn't would tell them apart.
 
 ## 9. Decision D1: uploading while the vault is locked
 

@@ -317,10 +317,52 @@ version.
   its locked queue re-sends a piece (it doesn't use it). This app with an
   older server: lookups fall back to the old way.
 
-### Groundwork for keeping less on the phone (Stage 4c)
+### Keep less on the phone (Stage 4c)
 
-Fixes found while designing "keep less on the phone" (not built yet:
-nothing is released from the phone because it was backed up).
+- New, off by default: "Keep on this phone" (Backup screen) lets the full
+  size of photos, videos and recordings go from the phone once the backup
+  is shown to hold it, keeping a smaller copy (made the way the small copy
+  that backup sends first is made). Everything (the default: nothing goes), Recent
+  (items added in the last 30 days stay full size; optionally a cap on how
+  much the full-size originals may take), or Previews only. Notes,
+  documents, favourites and files under 1 MB always stay. Before it is
+  turned on, the screen says what it means: the backup server then holds
+  the only full copy and can lose it or refuse to hand it back; the
+  smaller copies stay, so this saves space and does not make the phone
+  safer if it is taken.
+- An original goes only right after a backup that went through with this
+  phone's own login, and only once the server is shown, at that moment, to
+  hold exactly this item: the history passes its checks, its one current
+  version is the one this phone sent, the server reports for every piece
+  what this phone sealed, and pieces drawn at random are downloaded and
+  checked. The vault checks the content once more before giving it up. It
+  never goes on the word of the locked upload queue, while an alarm about
+  the server stands (or since one was raised, until the setting is chosen
+  again), while "Start over" is pending, after a duress PIN, or when the
+  vault file was found rolled back.
+- A released item shows its smaller copy, marked "Full size is in the
+  backup", with Fetch. Opening full size and exporting fetch it first
+  (with progress; it can be cancelled; a lock stops it with nothing
+  changed). Offline: "Only the preview is on this phone." Renaming, a
+  favourite or tags reach the backup without the content; a favourite is
+  fetched back. Disconnecting and "Start over" wait until everything is
+  fetched back. Shredding a released item says the backup holds its only
+  full copy.
+- If another phone changes or deletes a released item in the backup, the
+  vault says so and fetches the full size back while the backup still has
+  it, and keeps it.
+- **The vault file never gets smaller** in this version: the space a
+  released original took is reused for new items. A file that shrank when
+  items left would also show what a decoy can't do (a decoy can't give
+  back space above it, so it would not shrink where a lone vault would),
+  which would tell them apart. Whether and how to give space back is open.
+- Checked on the emulator (`tool/release_test.sh`, a local server through
+  adb reverse): a photo and a video released with the real preview maker,
+  their kept copies opened in the viewer (the photo at 1600 px, the video
+  playing), the offline message, both fetched back byte for byte, and the
+  vault file the same size throughout. Not yet on a real phone.
+
+Fixes found while building it:
 
 - **security** A file whose content can't be read on this phone (an entry
   in the vault's index with no key, from a damaged index or from a future

@@ -166,6 +166,14 @@ after forcing an unlock of the phone itself, with time and tools.
   is the exception: a lock waits for it.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
+- **Released originals** ("Keep on this phone", off by default): the
+  phone keeps a smaller copy of each, which shows the same scene, so
+  releasing does not hide anything from someone who opens the vault. With
+  the real PIN and a connection, they can also fetch the full size back
+  (the vault holds the backup's login). What is gone from the phone is the
+  full-size file: its key is dropped and its chunks overwritten, as for a
+  deleted file. The vault file keeps its size (the space is reused), so it
+  doesn't show that anything was released.
 - A weak PIN can still be guessed by someone with root on the phone,
   through the phone's own hardware. Before v3.4 that was fast: the slow
   step (Argon2id) could be computed on other hardware, and only one quick
@@ -230,9 +238,11 @@ Runs or seizes the server that stores synced material.
 | Pruning goes by the server's dates, not a phone's clock | Built (v3.4) |
 | A recovery code that opens more than one account restores none, so the server can't choose which account comes back | Built (v3.4) |
 | "Append-only" server mode (the default): phones can upload but not delete; only the recovery key can delete | Built |
+| "Keep on this phone" (off by default) gives up a full-size original only after the server is shown, at that moment and with the phone's own login, to hold exactly it (history checked, one current version, every piece's digest, pieces downloaded at random); an alarm about the server stops it until the user chooses again | Built (Stage 4c). **The server then holds the only full copy:** it can withhold or lose it, and no check can prove it will keep it. Append-only mode stops a phone from deleting, not the server |
 
 **What the server learns:** the account, the registered devices, IP addresses
-and timing of every request, the number and padded sizes of stored pieces,
+and timing of every request, which released items are fetched back and
+when (their pieces have the same names as when they went up), the number and padded sizes of stored pieces,
 total storage used, and which pieces were uploaded together (timing
 correlation). What a running server sees, it can log however it likes; the
 day-grain dates only limit what the reference server keeps by itself (no

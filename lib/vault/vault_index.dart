@@ -47,36 +47,120 @@ List<Extent> extentsFromChunks(List<int> sortedChunks) {
   return out;
 }
 
+/// What a released item keeps (see [IndexEntry.released]): which version
+/// of it the backup holds, enough to fetch and check it by itself, and the
+/// small copy kept on the phone in its place.
+class ReleasedRecord {
+  /// The backup's manifest for this version. Its name is a keyed hash of
+  /// its content, so the server can't hand back another one under it.
+  final String manifestId;
+
+  /// The backup's version id of the item when it was released.
+  final String version;
+
+  /// HMAC-SHA256 of the whole original under the backup's identity key
+  /// (hex), as in the manifest: what a fetched copy must match.
+  final String mac;
+
+  /// The original's length in bytes (also the entry's byteLength).
+  final int size;
+
+  /// The kept copy's own file key; null if nothing was kept. Its chunks
+  /// are the entry's [IndexEntry.extents].
+  final Uint8List? previewKey;
+  final int previewLength;
+  final String? previewMime;
+
+  const ReleasedRecord({
+    required this.manifestId,
+    required this.version,
+    required this.mac,
+    required this.size,
+    this.previewKey,
+    this.previewLength = 0,
+    this.previewMime,
+  });
+
+  /// The same record with the kept copy described.
+  ReleasedRecord withPreview(Uint8List? key, int length, String? mime) => ReleasedRecord(
+        manifestId: manifestId,
+        version: version,
+        mac: mac,
+        size: size,
+        previewKey: key,
+        previewLength: length,
+        previewMime: mime,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'm': manifestId,
+        'v': version,
+        'mac': mac,
+        's': size,
+        if (previewKey != null) 'pk': base64Encode(previewKey!),
+        'pb': previewLength,
+        if (previewMime != null) 'pt': previewMime,
+      };
+
+  static ReleasedRecord fromJson(Map<String, dynamic> j) => ReleasedRecord(
+        manifestId: j['m'] as String,
+        version: j['v'] as String,
+        mac: j['mac'] as String,
+        size: j['s'] as int,
+        previewKey: j['pk'] == null ? null : base64Decode(j['pk'] as String),
+        previewLength: (j['pb'] as int?) ?? 0,
+        previewMime: j['pt'] as String?,
+      );
+}
+
 /// One stored item: its metadata plus where its ciphertext lives.
 class IndexEntry {
   VaultItem item;
 
-  /// Per-file random key. Null for notes, which live inline in the index.
+  /// Per-file random key. Null for notes, which live inline in the index,
+  /// and for released items, whose original is only in the backup.
   final Uint8List? fileKey;
+
+  /// Where the content is: the original's chunks, or for a released item
+  /// the kept copy's (so every version of the allocator, which counts
+  /// these, keeps them safe).
   final List<Extent> extents;
+
+  /// The original's length, also for a released item.
   final int byteLength;
+
+  /// Set when the original was released from the phone (stored as `rl`).
+  final ReleasedRecord? released;
 
   IndexEntry({
     required this.item,
     this.fileKey,
     this.extents = const [],
     this.byteLength = 0,
+    this.released,
   });
+
+  /// The same entry with its chunks elsewhere (the content is unchanged).
+  IndexEntry movedTo(List<Extent> to) =>
+      IndexEntry(item: item, fileKey: fileKey, extents: to, byteLength: byteLength, released: released);
 
   int get chunkCount => extents.fold(0, (a, e) => a + e.length);
 
   /// A note (or a key/secret): its text lives in [item] and it never had
   /// file data. Only [VaultSession.upsertItem] makes such entries, always
   /// with no key, no chunks and a length of 0.
-  bool get isNote => fileKey == null && extents.isEmpty && byteLength == 0;
+  bool get isNote => fileKey == null && extents.isEmpty && byteLength == 0 && released == null;
 
   /// An item with file content. Normally it has its key; one that has none
   /// ([missingFileData]) must never be read as empty: backing it up that
   /// way would put an empty file on the server as its newest version.
   bool get isFile => !isNote;
 
-  /// A file entry whose key is gone (a damaged index, or a future entry
-  /// whose content is kept elsewhere): its content cannot be read here.
+  /// The original was released: only the backup holds it (see [released]).
+  bool get isReleased => released != null;
+
+  /// A file entry whose original can't be read here: released, or its key
+  /// is gone (a damaged index).
   bool get missingFileData => isFile && fileKey == null;
 
   Map<String, dynamic> toJson() => {
@@ -84,6 +168,7 @@ class IndexEntry {
     if (fileKey != null) 'k': base64Encode(fileKey!),
     'x': extents.map((e) => e.toJson()).toList(),
     'b': byteLength,
+    if (released != null) 'rl': released!.toJson(),
   };
 
   static IndexEntry fromJson(Map<String, dynamic> j) => IndexEntry(
@@ -91,6 +176,7 @@ class IndexEntry {
     fileKey: j['k'] == null ? null : base64Decode(j['k'] as String),
     extents: (j['x'] as List).map(Extent.fromJson).toList(),
     byteLength: j['b'] as int,
+    released: j['rl'] == null ? null : ReleasedRecord.fromJson(Map<String, dynamic>.from(j['rl'] as Map)),
   );
 }
 
