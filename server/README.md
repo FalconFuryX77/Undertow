@@ -149,9 +149,27 @@ sv-sync-v1 | <operation> | <account id> | <server nonce> | <sha256 hex of reques
 ```
 
 Operations: `login:<device id>`, `add-device`, `revoke-device:<device id>`,
+`restrict-device:<device id>` (Stage 4d),
 `get-escrow`, `put-escrow:<slot>`, `delete-pieces`, and `lookup:<public key>`
 (account `-`, over a challenge from `POST /v1/recovery/challenge`). Recovery-key requests
 send `X-Recovery-Auth: <key index>.<nonce>.<base64 signature>`.
+
+## Revoking a phone (Stage 4d)
+
+- `DELETE /v1/accounts/{id}/devices/{device}` revokes at once. Revoking
+  again keeps the first day.
+- `POST /v1/accounts/{id}/devices/{device}/restrict` ("revoke after it has
+  sent what it holds"): from that moment the device gets no full login;
+  its upload-only logins keep working until the last of them expires (at
+  most `SYNC_UPLOAD_TOKEN_TTL`), or until its locked phone reports its
+  queue empty (`POST /v1/checkin`); then it is revoked. Nothing runs on a
+  timer: a device is moved on whenever it is looked at.
+- A revoked device's own logins are answered `410 device revoked` (a login
+  only after the device's signature checks), so that its phone stops
+  trying. An expired login is still `401`.
+- `GET /v1/accounts/{id}/devices` adds `state` (`active`, `restricted`,
+  `revoked`), `revoke_by` and `last_sent` (the day it last added to the
+  log).
 
 ## Not built yet
 

@@ -55,6 +55,12 @@ import javax.net.ssl.X509TrustManager
  * The emergency stop ([stop]: "Clear cache" in the cover app, or the stop
  * code on the lock screen) shreds the queue, the state and the key, and
  * cancels the job. It touches nothing in the vault or on the server.
+ *
+ * Stage 4d: a phone the server says is revoked (410) stops for good: the
+ * queue and its login are shredded, the job cancelled, and "revoked" kept
+ * for the vault to show. A pass that empties the queue says so once
+ * (`POST /v1/checkin`), so that a phone being revoked "after it has sent
+ * what it holds" is revoked as soon as it has. See [QueuePass].
  */
 class Outbox(context: Context) {
     companion object {
@@ -359,54 +365,66 @@ class Outbox(context: Context) {
     private fun uploadQueue(): Run {
         var proxy: Proxy? = null
         var proxyKnown = false
-        while (true) {
-            val (s, entry) = synchronized(lock) {
-                val s = load() ?: return Run.DONE
-                val e = entries(s)
-                if (e.length() == 0) return Run.DONE
-                s to e.getJSONObject(0)
-            }
-            if (s.optLong("expires") < System.currentTimeMillis()) return Run.DONE // renewed at the next unlock
+        var state: JSONObject? = null
+        fun proxyOnce(s: JSONObject): Proxy? {
             if (!proxyKnown) {
-                val host = try {
-                    URL(s.getString("server")).host
-                } catch (_: Exception) {
-                    null
-                }
-                if (viaTor(s.optBoolean("tor"), host)) {
-                    when (val d = TorProxy.decide(TorProxy.signer(ctx), s.optString("torSigner", "").ifEmpty { null }, TorProxy.ask(ctx))) {
-                        is TorProxy.Decision.Use -> proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", d.port))
-                        // Nothing goes through it; noted for the vault, tried
-                        // again later (as a refused certificate, below).
-                        TorProxy.Decision.OtherApp -> {
-                            refuse("orbot")
-                            return Run.RETRY
-                        }
-                        // Not installed or not running: as with no network, later.
-                        else -> return Run.RETRY
-                    }
-                }
+                proxy = proxyFor(s)
                 proxyKnown = true
             }
-            val name = entry.getString("n")
-            val file = File(qdir, name)
-            if (!file.exists()) {
-                synchronized(lock) { remove(name) }
-                continue
-            }
-            val data = file.readBytes()
-            val code: Int
-            val body: String
-            try {
-                val (c, b) = if (entry.getString("k") == "p") {
-                    send(s, proxy, "PUT", "/v1/pieces/${entry.getString("id")}", data, "application/octet-stream", sha256Header(data))
-                } else {
-                    val json = JSONObject().put("counter", entry.getInt("c")).put("record", b64(data)).toString()
-                    send(s, proxy, "POST", "/v1/log", json.toByteArray(), "application/json", null)
+            return proxy
+        }
+        return QueuePass(object : QueuePass.Queue {
+            override fun first(): QueuePass.Next {
+                while (true) {
+                    val (s, entry) = synchronized(lock) {
+                        val s = load() ?: return QueuePass.Next.Stop
+                        state = s
+                        val e = entries(s)
+                        if (e.length() == 0) return QueuePass.Next.Empty(s.optBoolean("e"))
+                        s to e.getJSONObject(0)
+                    }
+                    if (s.optLong("expires") < System.currentTimeMillis()) return QueuePass.Next.Stop // renewed at the next unlock
+                    val name = entry.getString("n")
+                    val file = File(qdir, name)
+                    if (!file.exists()) {
+                        synchronized(lock) { remove(name) }
+                        continue
+                    }
+                    val k = QueuePass.Entry(name, entry.getString("k") == "l", entry.getString("id"), entry.getInt("c"))
+                    return QueuePass.Next.Item(k, file.readBytes())
                 }
-                code = c
-                body = b
-            } catch (e: Exception) {
+            }
+
+            override fun remove(name: String) = synchronized(lock) { this@Outbox.remove(name) }
+
+            override fun send(e: QueuePass.Entry, data: ByteArray): Pair<Int, String> {
+                val s = state!!
+                val p = proxyOnce(s)
+                return if (!e.log) {
+                    send(s, p, "PUT", "/v1/pieces/${e.id}", data, "application/octet-stream", sha256Header(data))
+                } else {
+                    val json = JSONObject().put("counter", e.counter).put("record", b64(data)).toString()
+                    send(s, p, "POST", "/v1/log", json.toByteArray(), "application/json", null)
+                }
+            }
+
+            override fun reportEmpty(): Pair<Int, String> {
+                val s = state!!
+                // An expired login: nothing to report with.
+                if (s.optLong("expires") < System.currentTimeMillis() || !s.has("token")) return 401 to ""
+                return send(s, proxyOnce(s), "POST", "/v1/checkin", QueuePass.EMPTY_REPORT, "application/json", null)
+            }
+
+            override fun setReportPending(pending: Boolean) = synchronized(lock) {
+                val s = load() ?: return@synchronized
+                if (pending) s.put("e", true) else s.remove("e")
+                save(s)
+            }
+
+            override fun revoked() = this@Outbox.revoked()
+
+            override fun failed(e: Exception): Run {
+                if (e is TorNotUsable) return Run.RETRY
                 // A certificate refused: nothing was sent (the check is in the
                 // handshake). It is noted for the vault to show at its next
                 // unlock, and the job tries again later, with WorkManager's
@@ -415,25 +433,53 @@ class Outbox(context: Context) {
                 // there would end uploading from a phone that may never be
                 // unlocked again. A later success keeps the note.
                 val refusal = OutboxHttp.refusal(e)
-                if (refusal != null) {
-                    refuse(refusal)
-                    return Run.RETRY
-                }
+                if (refusal != null) refuse(refusal)
                 return Run.RETRY // no network, a drop, or Tor not running
             }
-            when {
-                code in 200..299 -> synchronized(lock) { remove(name) }
-                code == 409 && entry.getString("k") == "l" -> {
-                    // Already appended (an earlier reply was lost): drop it.
-                    // A gap instead means something before it is missing:
-                    // leave it for the vault to sort out at its next unlock.
-                    val expected = Regex("\"expected\"\\s*:\\s*(\\d+)").find(body)?.groupValues?.get(1)?.toIntOrNull()
-                    if (expected != null && expected > entry.getInt("c")) synchronized(lock) { remove(name) } else return Run.DONE
-                }
-                code == 401 || code == 403 -> return Run.DONE // token revoked or expired
-                code >= 500 || code == 408 || code == 429 -> return Run.RETRY
-                else -> return Run.DONE
+        }).run()
+    }
+
+    /** Tor is on and can't be used now: nothing is sent, tried again later. */
+    private class TorNotUsable : Exception()
+
+    private fun proxyFor(s: JSONObject): Proxy? {
+        val host = try {
+            URL(s.getString("server")).host
+        } catch (_: Exception) {
+            null
+        }
+        if (!viaTor(s.optBoolean("tor"), host)) return null
+        return when (val d = TorProxy.decide(TorProxy.signer(ctx), s.optString("torSigner", "").ifEmpty { null }, TorProxy.ask(ctx))) {
+            is TorProxy.Decision.Use -> Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", d.port))
+            // Nothing goes through it; noted for the vault, tried again later
+            // (as a refused certificate).
+            TorProxy.Decision.OtherApp -> {
+                refuse("orbot")
+                throw TorNotUsable()
             }
+            // Not installed or not running: as with no network, later.
+            else -> throw TorNotUsable()
+        }
+    }
+
+    /**
+     * The server said this phone is revoked (Stage 4d, a 410): nothing
+     * queued can ever be sent. The queue and its login are shredded, the job
+     * stops for good, and "revoked" is kept for the vault to show at its
+     * next unlock. It can't be armed again: a revoked phone gets no login.
+     */
+    private fun revoked() {
+        synchronized(lock) {
+            val wm = WorkManager.getInstance(ctx)
+            wm.cancelUniqueWork(WORK)
+            wm.cancelUniqueWork("$WORK-now")
+            qdir.listFiles()?.forEach { RecordingFormat.shred(it) }
+            val s = load() ?: return
+            s.remove("token")
+            s.remove("e")
+            s.put("entries", JSONArray())
+            s.put("refused", "revoked")
+            save(s)
         }
     }
 
@@ -461,6 +507,114 @@ class Outbox(context: Context) {
     private fun sha256Header(data: ByteArray) = "sha-256=:${b64(MessageDigest.getInstance("SHA-256").digest(data))}:"
 
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+}
+
+/**
+ * What one pass of the background job does with each answer, apart from
+ * Android, so that it is tested on its own (QueuePassTest).
+ *
+ * - Sent (2xx), or a log record the server already has (409 naming a later
+ *   counter): on to the next entry. A 409 that names a gap stops the pass;
+ *   the vault sorts it out at its next unlock.
+ * - 410: this phone is revoked (Stage 4d). It stops for good ([Queue.revoked]).
+ * - 401, 403: the login expired or was turned off: stops until re-armed.
+ * - 5xx, 408, 429, or no answer: tried again later.
+ * - Once a pass has emptied the queue (Stage 4d), it says so
+ *   (`POST /v1/checkin`): a phone being revoked "after it has sent what it
+ *   holds" is revoked then. A report that got no answer is kept pending and
+ *   sent by the next pass.
+ */
+class QueuePass(private val q: Queue) {
+    data class Entry(val name: String, val log: Boolean, val id: String, val counter: Int)
+
+    sealed class Next {
+        class Item(val entry: Entry, val data: ByteArray) : Next()
+
+        /** Nothing queued; [reportPending]: an earlier report got no answer. */
+        class Empty(val reportPending: Boolean) : Next()
+
+        /** Not armed, or the login has expired on this phone. */
+        object Stop : Next()
+    }
+
+    interface Queue {
+        fun first(): Next
+        fun remove(name: String)
+
+        /** Throws when there is no answer. */
+        fun send(e: Entry, data: ByteArray): Pair<Int, String>
+        fun reportEmpty(): Pair<Int, String>
+        fun setReportPending(pending: Boolean)
+        fun revoked()
+        fun failed(e: Exception): Outbox.Run
+    }
+
+    companion object {
+        /** The whole report: small, and the same every time. */
+        val EMPTY_REPORT = """{"queue":"empty"}""".toByteArray()
+        private val EXPECTED = Regex(""""expected"\s*:\s*(\d+)""")
+    }
+
+    fun run(): Outbox.Run {
+        var sent = 0
+        while (true) {
+            val (e, data) = when (val n = q.first()) {
+                is Next.Stop -> return Outbox.Run.DONE
+                is Next.Empty -> return if (sent > 0 || n.reportPending) report() else Outbox.Run.DONE
+                is Next.Item -> n.entry to n.data
+            }
+            val (code, body) = try {
+                q.send(e, data)
+            } catch (x: Exception) {
+                return q.failed(x)
+            }
+            when {
+                code in 200..299 -> {
+                    q.remove(e.name)
+                    sent++
+                }
+                code == 409 && e.log -> {
+                    // Already appended (an earlier reply was lost): drop it.
+                    // A gap instead means something before it is missing:
+                    // leave it for the vault to sort out at its next unlock.
+                    val expected = EXPECTED.find(body)?.groupValues?.get(1)?.toIntOrNull()
+                    if (expected != null && expected > e.counter) {
+                        q.remove(e.name)
+                        sent++
+                    } else {
+                        return Outbox.Run.DONE
+                    }
+                }
+                code == 410 -> {
+                    q.revoked()
+                    return Outbox.Run.DONE
+                }
+                code == 401 || code == 403 -> return Outbox.Run.DONE // login expired or turned off
+                code >= 500 || code == 408 || code == 429 -> return Outbox.Run.RETRY
+                else -> return Outbox.Run.DONE
+            }
+        }
+    }
+
+    private fun report(): Outbox.Run {
+        val code = try {
+            q.reportEmpty().first
+        } catch (x: Exception) {
+            q.setReportPending(true)
+            return q.failed(x)
+        }
+        when {
+            code == 410 -> q.revoked()
+            code >= 500 || code == 408 || code == 429 -> {
+                q.setReportPending(true)
+                return Outbox.Run.RETRY
+            }
+            // Taken, or a server without the report (404), or an expired
+            // login: nothing more to say.
+            else -> q.setReportPending(false)
+        }
+        return Outbox.Run.DONE
+    }
 }
 
 /**

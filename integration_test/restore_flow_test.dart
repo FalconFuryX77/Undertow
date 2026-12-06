@@ -123,6 +123,9 @@ void main() {
     await tap(find.byKey(const Key('setup-submit'))); // Next
     await typePin(t, 'new-phone-pin');
     await tap(find.byKey(const Key('setup-submit'))); // Restore vault
+    // Stage 4d: asked about the old phone first; decided later here
+    // (integration_test/revoke_device_test.dart makes the choice).
+    await tap(find.byKey(const Key('phones-later')));
     // The vault opens with the restored items.
     await waitFor(find.text('Contacts'), seconds: 120);
     await waitFor(find.text('Checkpoint.jpg'));

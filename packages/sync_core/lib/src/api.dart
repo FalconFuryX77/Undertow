@@ -28,6 +28,16 @@ Future<Uint8List> _signedMessage(String op, String account, String nonce, List<i
 ///
 /// It does no retrying itself: callers decide what a dropped connection
 /// means (usually "wait for the next pocket of signal").
+/// A device of the account, as [SyncApi.devices] lists it.
+typedef ServerDevice = ({
+  String id,
+  DateTime created,
+  DateTime? revoked,
+  String? state,
+  DateTime? revokeBy,
+  DateTime? lastSent,
+});
+
 class SyncApi {
   final Uri base;
   final http.Client _http;
@@ -156,6 +166,20 @@ class SyncApi {
     await _json('DELETE', '/v1/accounts/$account/devices/$deviceId', headers: hdr, expect: 204);
   }
 
+  /// Stage 4d, "revoke after it has sent what it holds" (recovery key
+  /// only): from now on [deviceId] gets no full login; its upload-only
+  /// logins keep working until the last of them expires ([revokeBy]), or
+  /// until its queue reports empty. Then it is revoked. A device that had
+  /// no upload login is revoked at once ([state] `revoked`). A server
+  /// without it answers 404 (see [ApiException.status]).
+  Future<({String state, DateTime? revokeBy})> restrictDevice(String account, SimpleKeyPair recovery, String deviceId,
+      {int keyIndex = 0}) async {
+    final hdr = await recoveryHeader(account, recovery, 'restrict-device:$deviceId', const [], keyIndex: keyIndex);
+    final r = await _json('POST', '/v1/accounts/$account/devices/$deviceId/restrict', headers: hdr);
+    final by = r['revoke_by'] as String?;
+    return (state: r['state'] as String, revokeBy: by == null ? null : DateTime.parse(by));
+  }
+
   /// Deletes the account and everything in it (recovery key only).
   Future<void> deleteAccount(String account, SimpleKeyPair recovery, {int keyIndex = 0}) async {
     final hdr = await recoveryHeader(account, recovery, 'delete-account', const [], keyIndex: keyIndex);
@@ -228,18 +252,36 @@ class SyncApi {
   }
 
   /// The account's devices (device token).
-  Future<List<({String id, DateTime created, DateTime? revoked})>> devices() async {
+  ///
+  /// [state] (Stage 4d): `active`, `restricted` (being revoked once it has
+  /// sent what it holds, by [revokeBy] at the latest) or `revoked`; null
+  /// from a server older than Stage 4d, which knows no restricted state.
+  /// [lastSent]: the day it last added something to the backup's log.
+  Future<List<ServerDevice>> devices() async {
     final req = http.Request('GET', _u('/v1/accounts/$account/devices'))..headers.addAll(await _auth());
     final r = await _send(req);
     if (r.statusCode != 200) throw ApiException(r.statusCode, r.body);
+    DateTime? day(Object? v) => v == null ? null : DateTime.parse(v as String);
     return [
       for (final d in (jsonDecode(r.body) as List).cast<Map<String, dynamic>>())
         (
           id: d['device_id'] as String,
           created: DateTime.parse(d['created_at'] as String),
-          revoked: d['revoked_at'] == null ? null : DateTime.parse(d['revoked_at'] as String),
+          revoked: day(d['revoked_at']),
+          state: d['state'] as String?,
+          revokeBy: day(d['revoke_by']),
+          lastSent: day(d['last_sent']),
         ),
     ];
+  }
+
+  /// What the locked phone's queue reports (Stage 4d), with whichever login
+  /// this holds: [queueEmpty], it has nothing left to send. A server
+  /// answers 410 if this device is revoked (also when this report is what
+  /// revoked it), 404 if it is older than Stage 4d.
+  Future<void> checkin({required bool queueEmpty}) async {
+    await _json('POST', '/v1/checkin', raw: utf8.encode(jsonEncode({'queue': queueEmpty ? 'empty' : 'pending'})),
+        headers: await _auth());
   }
 
   /// One page of the account's pieces, in id order (device token). The

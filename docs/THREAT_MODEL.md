@@ -291,6 +291,8 @@ and the device's credentials.
 | Devices never hold the recovery secret (shown once when backup is set up); only it can revoke devices or let a revoked one back in | Built |
 | Revocation lists every registered device, so any device the seized phone paired before revocation can be cut off too | Server |
 | Revoking the seized device from another device stops all further server access | Server |
+| After a restore, the new phone asks what happens to each other phone: keep, revoke now, or revoke after it has sent what it holds (no full login from then on; its locked queue may finish within at most 14 days, then it is revoked). Nothing is chosen beforehand | Built (Stage 4d) |
+| A revoked phone is told it is revoked (410) and its locked sender stops for good, instead of knocking every 15 minutes for up to 14 days | Built (Stage 4d) |
 | Rotating the keys protects everything uploaded afterwards: "Start over" moves the vault to a new account with a new sync key, device key and recovery code, checks the new backup is complete, then closes the old account | Built (v3.4). Before, "Start over" kept the old recovery code, so a code that had been seen stayed good |
 | Append-only mode stops the seized device from deleting server copies | Built |
 

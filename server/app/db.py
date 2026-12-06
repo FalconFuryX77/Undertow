@@ -91,6 +91,13 @@ class Device(Base):
     #: Both to the day (see utcday).
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: Stage 4d: "revoke after it has sent what it holds". From the day in
+    #: [restricted_at] the device gets no full login (it can't read, list or
+    #: delete anything); its upload-only logins keep working until
+    #: [revoke_by] (when the last of them expires), or until it reports its
+    #: queue empty, whichever comes first. Then it is revoked.
+    restricted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoke_by: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     #: Last accepted log counter for this device's chain.
     last_counter: Mapped[int] = mapped_column(Integer, default=0)
 
@@ -196,6 +203,11 @@ def _migrate(engine) -> None:
     if "provisional" not in {c["name"] for c in inspect(engine).get_columns("pieces")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE pieces ADD COLUMN provisional BOOLEAN NOT NULL DEFAULT false"))
+    device_cols = {c["name"] for c in inspect(engine).get_columns("devices")}
+    for col in ("restricted_at", "revoke_by"):
+        if col not in device_cols:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE devices ADD COLUMN {col} TIMESTAMP NULL"))
     _coarsen_dates(engine)
     if engine.dialect.name == "postgresql":
         from sqlalchemy import text
