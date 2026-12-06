@@ -1,0 +1,113 @@
+// The real sync server (python + uvicorn) for a test file: started on a
+// free port with its own data folder, stopped and removed afterwards.
+// Null when python or the server's requirements aren't there.
+import 'dart:io';
+
+class RealServer {
+  final Process process;
+  final Uri url;
+  final Directory data;
+  RealServer._(this.process, this.url, this.data);
+
+  /// [env]: extra SYNC_ settings (e.g. a short upload login lifetime).
+  static Future<RealServer?> start({Map<String, String> env = const {}}) async {
+    final data = await Directory.systemTemp.createTemp('real_server');
+    final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = probe.port;
+    await probe.close();
+    Process p;
+    try {
+      p = await Process.start(
+        'python',
+        ['-m', 'uvicorn', 'app.main:create_app', '--factory', '--port', '$port', '--log-level', 'warning'],
+        workingDirectory: '${Directory.current.path}/server',
+        environment: {
+          'SYNC_DB_URL': 'sqlite:///${data.path.replaceAll('\\', '/')}/sync.db',
+          'SYNC_BLOB_DIR': '${data.path}/blobs',
+          'SYNC_STAGING_DIR': '${data.path}/staging',
+          ...env,
+        },
+      );
+      p.stderr.drain<void>();
+      p.stdout.drain<void>();
+    } catch (_) {
+      await data.delete(recursive: true);
+      return null;
+    }
+    final url = Uri.parse('http://127.0.0.1:$port');
+    final client = HttpClient();
+    var up = false;
+    for (var i = 0; i < 80 && !up; i++) {
+      try {
+        final r = await (await client.getUrl(url.resolve('/health'))).close();
+        up = r.statusCode == 200;
+        await r.drain<void>();
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+    }
+    client.close(force: true);
+    final s = RealServer._(p, url, data);
+    if (!up) {
+      await s.stop();
+      return null;
+    }
+    return s;
+  }
+
+  Future<void> stop() async {
+    process.kill();
+    await process.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
+    for (var i = 0; i < 10; i++) {
+      try {
+        await data.delete(recursive: true);
+        return;
+      } catch (_) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+  }
+}
+
+/// Stands in front of [target] as a server older than Stage 4d: no
+/// "restrict" (404) and no device states in the list.
+class OldServerFront {
+  final HttpServer _server;
+  final HttpClient _client = HttpClient();
+  OldServerFront._(this._server);
+  Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
+
+  static Future<OldServerFront> start(Uri target) async {
+    final s = OldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    s._server.listen((req) async {
+      final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+      if (req.uri.path.endsWith('/restrict') || req.uri.path == '/v1/checkin') {
+        req.response
+          ..statusCode = 404
+          ..write('{"detail":"Not Found"}');
+        await req.response.close();
+        return;
+      }
+      final out = await s._client.openUrl(req.method, target.resolve(req.uri.toString()));
+      req.headers.forEach((k, v) {
+        if (k != 'host') out.headers.set(k, v);
+      });
+      out.add(body);
+      final res = await out.close();
+      var text = await res.transform(const SystemEncoding().decoder).join();
+      if (req.uri.path.endsWith('/devices') && req.method == 'GET' && res.statusCode == 200) {
+        text = text.replaceAll(RegExp(r',"state":"[a-z]+","revoke_by":(null|"[^"]*"),"last_sent":(null|"[^"]*")'), '');
+      }
+      req.response.statusCode = res.statusCode;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(text);
+      await req.response.close();
+    });
+    return s;
+  }
+
+  Future<void> stop() async {
+    _client.close(force: true);
+    await _server.close(force: true);
+  }
+}

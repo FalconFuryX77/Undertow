@@ -204,7 +204,46 @@ class BackupDevice {
   final DateTime added;
   final DateTime? revoked;
   final bool isThisPhone;
-  const BackupDevice(this.id, this.added, this.revoked, this.isThisPhone);
+
+  /// Stage 4d: being revoked once it has sent what it holds; [revokeBy]
+  /// is the day at the latest.
+  final bool restricted;
+  final DateTime? revokeBy;
+
+  /// The day it last sent something to the backup (null: never, or a
+  /// server older than Stage 4d).
+  final DateTime? lastSent;
+
+  /// Whether the server can revoke it "after it has sent what it holds"
+  /// (servers before Stage 4d can only revoke at once).
+  final bool canRestrict;
+  const BackupDevice(
+    this.id,
+    this.added,
+    this.revoked,
+    this.isThisPhone, {
+    this.restricted = false,
+    this.revokeBy,
+    this.lastSent,
+    this.canRestrict = false,
+  });
+
+  /// Neither revoked nor being revoked.
+  bool get isActive => revoked == null && !restricted;
+}
+
+/// What to do about another phone of the backup account (Stage 4d).
+enum PhoneChoice {
+  /// It goes on backing up as before.
+  keep,
+
+  /// The server refuses it from now on.
+  revokeNow,
+
+  /// From now on it can't read or change the backup; it may finish
+  /// sending what its locked queue holds, until that login expires (at
+  /// most 14 days) or its queue is empty; then it is revoked.
+  revokeAfterSending,
 }
 
 /// One version of a backed-up file (see [VaultSync.history]).
@@ -271,6 +310,16 @@ class SyncSetupException implements Exception {
   String toString() => message;
 }
 
+/// Stage 4d: the backup account no longer lets this phone in (revoked), or
+/// lets it only finish sending what its queue holds ([restricted]). Both
+/// were chosen with the recovery code; trying again changes nothing, so
+/// automatic backup stops trying until the next unlock.
+class PhoneRefusedException extends SyncSetupException {
+  final bool restricted;
+  PhoneRefusedException(this.restricted, [Object? cause])
+      : super(BackupAlarm(restricted ? 'restricted' : 'revoked', 1, DateTime.now()).message, cause);
+}
+
 /// What the backup checks found wrong with the server, kept with the vault
 /// until the user has seen it (see [VaultSync.alarms]).
 class BackupAlarm {
@@ -286,6 +335,8 @@ class BackupAlarm {
   /// sealed it, and then did not hand it over as that.
   /// `changed`: a file whose original was released from this phone was
   /// changed or deleted in the backup by another phone.
+  /// `revoked`, `restricted` (Stage 4d): the backup account no longer lets
+  /// this phone in, or lets it only finish sending what it holds.
   final String kind;
   final int count;
   final DateTime at;
@@ -309,6 +360,8 @@ class BackupAlarm {
             '${count == 1 ? 'it' : 'them'}, and then did not hand ${count == 1 ? 'it' : 'them'} over as stored. '
             'Nothing on this phone was given up because of it. Keeping only previews on this phone is off '
             'until you choose it again.',
+        'revoked' => revokedMessage,
+        'restricted' => restrictedMessage,
         'changed' => '$count ${count == 1 ? 'file' : 'files'} whose full size was kept only in the backup '
             '${count == 1 ? 'was' : 'were'} changed or deleted there by another phone. Where the backup still '
             'had the full size, it was brought back to this phone and kept. A file still marked '
@@ -317,6 +370,18 @@ class BackupAlarm {
             '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '
             'backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.',
       };
+
+  static const String revokedMessage = 'This phone was revoked from the backup account, with the recovery code, '
+      'on another phone. Nothing from this phone is sent to the backup any more, including anything it was still '
+      'waiting to send. The vault on this phone is not changed. Files kept here only as a preview ("Full size is in '
+      'the backup") can no longer be fetched to this phone: they are still in the backup. If this was not you, '
+      'someone has your recovery code: use "Start over on a new account" from a phone that still has access.';
+
+  static const String restrictedMessage = 'This phone is being revoked from the backup account: that was chosen with '
+      'the recovery code, on another phone. It may still finish sending what it saved while offline, for up to 14 '
+      'days, and is then refused. Already now it cannot read, change or back up anything there. Files kept here only '
+      'as a preview ("Full size is in the backup") can no longer be fetched to this phone: they are still in the '
+      'backup. If this was not you, someone has your recovery code.';
 
   static const String pinMessage = 'The backup server answered with a key that is not the one this vault was '
       'given. Nothing was sent to it. Someone may be intercepting the connection, or whoever runs the server '
@@ -835,6 +900,20 @@ class VaultSync {
       if (holdKinds.contains(kind))
         KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
     });
+  }
+
+  /// The server's answer to a phone being revoked after it has sent what it
+  /// holds (Stage 4d): its full login is refused.
+  static bool _restrictedAnswer(ApiException e) => e.status == 403 && e.body.contains('device restricted');
+
+  /// Raises [kind] unless that alarm is already there (an alarm read and
+  /// dismissed comes back only when it happens again after that).
+  Future<void> _raiseOnce(VaultSession s, String kind) async {
+    if (alarms(s).any((a) => a.kind == kind)) return;
+    final c = _locked(s);
+    if (c['seen.$kind'] == true) return;
+    await _raise(s, kind, 1);
+    await s.putExtra(_lockedKey, c..['seen.$kind'] = true);
   }
 
   /// Turns what the engine found into an alarm, and the error into words.
@@ -1522,8 +1601,53 @@ class VaultSync {
     try {
       await useIdentity(api, identity);
       return [
-        for (final d in await api.devices()) BackupDevice(d.id, d.created, d.revoked, d.id == identity.device),
+        for (final d in await api.devices())
+          BackupDevice(
+            d.id,
+            d.created,
+            d.revoked,
+            d.id == identity.device,
+            restricted: d.state == 'restricted',
+            revokeBy: d.revokeBy,
+            lastSent: d.lastSent,
+            canRestrict: d.state != null,
+          ),
       ];
+    } finally {
+      api.close();
+    }
+  }
+
+  /// Stage 4d: carries out [choices] for other phones of the backup
+  /// account (never this one) with the recovery code: revoked at once, or
+  /// once they have sent what they hold. Keep changes nothing. A server
+  /// older than Stage 4d can only revoke at once: then nothing is done and
+  /// [RestrictUnsupported] is thrown, for the caller to offer that.
+  Future<void> applyChoices(VaultSession session, Uint8List recoverySecret, Map<String, PhoneChoice> choices) async {
+    final identity = _identity(session);
+    final now = [for (final e in choices.entries) if (e.value == PhoneChoice.revokeNow && e.key != identity.device) e.key];
+    final later = [
+      for (final e in choices.entries)
+        if (e.value == PhoneChoice.revokeAfterSending && e.key != identity.device) e.key,
+    ];
+    if (now.isEmpty && later.isEmpty) return;
+    await _prepareTor(session);
+    final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
+    try {
+      if (later.isNotEmpty) {
+        try {
+          await restrictDevices(api, identity.account, recoverySecret, later);
+        } on ApiException catch (e) {
+          if (e.status == 404 || e.status == 405) throw RestrictUnsupported(e);
+          rethrow;
+        }
+      }
+      if (now.isNotEmpty) await revokeDevices(api, identity.account, recoverySecret, now);
+    } on ApiException catch (e) {
+      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      rethrow;
+    } on IntegrityException catch (e) {
+      throw SyncSetupException("That recovery code doesn't match this backup.", e);
     } finally {
       api.close();
     }
@@ -1934,6 +2058,14 @@ class VaultSync {
       if (engine.junkPieces.isNotEmpty) await _raise(session, 'junk', engine.junkPieces.length);
       return summary._withKeep(kept);
     } catch (e) {
+      // Stage 4d: revoked (410), or allowed only to finish sending what the
+      // locked queue holds (403 "device restricted"), both with the
+      // recovery code on another phone. Nothing goes into the queue.
+      if (e is ApiException && (e.status == 410 || _restrictedAnswer(e))) {
+        final restricted = e.status == 403;
+        await _raiseOnce(session, restricted ? 'restricted' : 'revoked');
+        throw PhoneRefusedException(restricted, e);
+      }
       // A certificate refused is not "no connection": nothing goes into the
       // queue (it would be sent to the same server), and the user is told.
       if (e is PinMismatchException) await _raise(session, 'pin', 1);
@@ -2153,7 +2285,11 @@ class VaultSync {
             await api.putPiece(e.id, data);
           }
         } on ApiException catch (x) {
-          if (isTransient(x) || x.status == 401) rethrow;
+          // Not refusals of this entry: the login itself was refused. A
+          // phone being revoked after it has sent what it holds (Stage 4d,
+          // 403 "device restricted") keeps its queue for the locked sender,
+          // which may still send it; before, it was dropped here.
+          if (isTransient(x) || x.status == 401 || x.status == 410 || _restrictedAnswer(x)) rethrow;
           final expected = int.tryParse(RegExp(r'"expected"\s*:\s*(\d+)').firstMatch(x.body)?.group(1) ?? '');
           if (!(e.log && x.status == 409 && expected != null && expected > e.counter)) {
             // Refused, or a record before this one is missing: the rest
@@ -2239,7 +2375,12 @@ class VaultSync {
     if (!st.supported) return false;
     final c = _locked(s);
     final arm = c['arm'] as String?;
-    if (st.armed && arm != null && st.armId == arm) return false; // mine, as I left it
+    if (st.armed && arm != null && st.armId == arm) {
+      // Mine, as I left it. Its sender heard that this phone is revoked
+      // (Stage 4d) and stopped for good: said once, inside the vault.
+      if (st.refused == 'revoked') await _raiseOnce(s, 'revoked');
+      return false;
+    }
     // Not mine, or unreadable leftovers: gone either way.
     await outbox.stop();
     if (arm == null) return false;
@@ -2304,4 +2445,12 @@ class VaultSync {
       await outbox.setStopTag(tag);
     }
   }
+}
+
+/// Stage 4d: the server can only revoke at once (it is older than Stage
+/// 4d): "after it has sent what it holds" can't be done there.
+class RestrictUnsupported extends SyncSetupException {
+  RestrictUnsupported([Object? cause])
+      : super('This backup server can only revoke a phone at once: it is older than the version that can let a '
+            'phone finish sending first. Nothing was changed.', cause);
 }

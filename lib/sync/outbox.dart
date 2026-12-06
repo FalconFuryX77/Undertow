@@ -23,6 +23,8 @@ class OutboxStatus {
   /// Why the background sender stopped, if it did (Stage 4b): `pin` (the
   /// server's key is not the pinned one), `cert` (a certificate refused),
   /// `orbot` (not the Orbot seen before). It sends again once re-armed.
+  /// `revoked` (Stage 4d): the server said this phone is revoked; the
+  /// sender stopped for good (a revoked phone can't arm it again).
   final String? refused;
   const OutboxStatus({
     this.supported = true,
@@ -288,23 +290,43 @@ class MemoryOutbox implements Outbox {
   @override
   Future<void> kick() async {}
 
-  /// What the phone's background job does: sends the queue in order with
-  /// the upload token. Returns how many entries went.
+  /// What the phone's background job does (Outbox.kt, QueuePass): sends
+  /// the queue in order with the upload token; once a pass has emptied it,
+  /// says so (Stage 4d). Told the phone is revoked (410), it stops for good:
+  /// queue and login gone, "revoked" kept for the vault. Returns how many
+  /// entries went.
   Future<int> deliver(SyncApi api) async {
+    final s = state;
+    if (s == null || s['token'] == null) return 0;
     var sent = 0;
-    while (queue.isNotEmpty) {
-      final (e, data) = queue.first;
-      if (e.log) {
-        try {
-          await api.appendLog(e.counter, data);
-        } on ApiException catch (x) {
-          if (x.status != 409) rethrow;
+    try {
+      while (queue.isNotEmpty) {
+        final (e, data) = queue.first;
+        if (e.log) {
+          try {
+            await api.appendLog(e.counter, data);
+          } on ApiException catch (x) {
+            if (x.status != 409) rethrow;
+          }
+        } else {
+          await api.putPiece(e.id, data);
         }
-      } else {
-        await api.putPiece(e.id, data);
+        queue.removeAt(0);
+        sent++;
       }
-      queue.removeAt(0);
-      sent++;
+      if (sent > 0) {
+        try {
+          await api.checkin(queueEmpty: true);
+        } on ApiException catch (x) {
+          if (x.status != 404) rethrow; // a server older than Stage 4d
+        }
+      }
+    } on ApiException catch (x) {
+      if (x.status != 410) rethrow;
+      queue.clear();
+      s
+        ..remove('token')
+        ..['refused'] = 'revoked';
     }
     return sent;
   }

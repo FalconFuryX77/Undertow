@@ -590,7 +590,8 @@ void main() {
       await sync.revoke(b, rs, [aDevice.id]);
       expect((await sync.devices(b)).firstWhere((d) => d.id == aDevice.id).revoked, isNotNull);
       await a.upsertItem(fileItem('n2', 'More', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
-      await expectLater(sync.backupAll(a), throwsA(isA<ApiException>()), reason: 'the taken phone can no longer back up');
+      await expectLater(sync.backupAll(a), throwsA(isA<PhoneRefusedException>().having((e) => e.restricted, 'restricted', false)),
+          reason: 'the taken phone can no longer back up, and is told it was revoked (Stage 4d)');
 
       // Start over: a new account with a new recovery code, everything
       // uploaded again, the old one closed. The old code opens nothing.
