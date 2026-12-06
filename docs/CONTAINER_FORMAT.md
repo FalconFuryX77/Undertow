@@ -221,6 +221,52 @@ The item id, the position and the last-chunk flag are all authenticated, so
 a reader detects any flipped bit, any chunk swapped in from another file,
 reordering, or truncation, and refuses the file.
 
+### 7.1 Released entries (Stage 4c, format only)
+
+The container can hold an item whose original is only in the backup: a
+*released* entry. Nothing in the app releases anything yet; this section
+describes what the index can now hold.
+
+Such an entry has no `k`; `b` is still the original's length, and `x` lists
+the chunks of a small copy kept in its place (empty if none was kept). It
+adds `rl`:
+
+| Field | Meaning |
+|---|---|
+| `m` | The backup manifest's id for this version (a keyed hash of its content) |
+| `v` | The backup's version id |
+| `mac` | HMAC-SHA256 of the whole original under the backup's identity key, hex |
+| `s` | The original's length |
+| `pk` | The kept copy's own file key (absent if none) |
+| `pb` | The kept copy's length |
+| `pt` | The kept copy's type, optional |
+
+The kept copy's chunks are sealed like file data under `pk`, with type
+byte `0x06` instead of `0x05`:
+
+```
+aad = 0x06 ‖ item id (UTF-8) ‖ 0x00 ‖ sequence (u32 BE) ‖ is_last (u8)
+```
+
+so a chunk of the kept copy can never be read as part of the original or of
+any file, and the reverse. Releasing writes the kept copy, then commits the
+index without the original's key, then overwrites the original's chunks;
+bringing it back writes the original under a new key and checks its length
+and `mac` before the commit that makes the item whole, and overwrites the
+kept copy only after it. A crash at any point leaves the item whole, or
+released with its kept copy (§9).
+
+The kept copy's chunks are in `x` so that every version's allocator, which
+counts `x`, keeps them safe. What earlier versions do with a released entry
+(the index `v` stays 2, so they open it): code from bd67138 (Stage 4c
+groundwork) on sees a file whose key is missing, refuses to read it and
+leaves it out of backups. Code before it (for example b0d3bff) takes an
+entry without `k` for a note: it reads it as empty, and its next backup
+sends it as an empty note, a new version of that file on the server (the
+real one stays in the backup's history until pruned). There is no way to
+stop older code from doing that; a vault with released entries must not be
+opened by a version before bd67138.
+
 ## 8. Allocation (how vaults share the file without seeing each other)
 
 Vaults form a **chain**: a vault set up alone, its decoy, the decoy's own

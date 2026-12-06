@@ -1049,6 +1049,48 @@ void main() {
       await s.close();
     });
 
+    test('4c: a released item is left alone by backup, as this version and bd67138 read it', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final sync = VaultSync(outbox: MemoryOutbox());
+      final s = await newVault();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
+      final video = noise(300000, 91);
+      await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video));
+      expect((await sync.backupAll(s)).uploaded, 1);
+      final rl = ReleasedRecord(manifestId: 'm', version: 'v', mac: '00', size: video.length);
+      final r = await s.release('vid', rl, preview: KeptCopy.bytes(noise(5000, 92), 'video/mp4'));
+
+      // As this version reads it: unchanged, nothing sent; renamed, not sent.
+      var b = await sync.backupAll(s);
+      expect((b.unchanged, b.uploaded, b.noData), (1, 0, 0));
+      await s.upsertItem(r.item.copyWith(title: 'renamed.mp4'));
+      b = await sync.backupAll(s);
+      expect((b.uploaded, b.noData), (0, 1));
+
+      // As code without the record (bd67138) reads the same entry: a file
+      // whose key is missing. Same outcome.
+      final older = IndexEntry.fromJson(Map.of(jsonDecode(jsonEncode(s.entryById('vid')!.toJson())) as Map<String, dynamic>)
+        ..remove('rl'));
+      await s.debugPutEntry(older);
+      expect(s.entryById('vid')!.isReleased, isFalse);
+      b = await sync.backupAll(s);
+      expect((b.uploaded, b.noData), (0, 1));
+
+      // The server still holds the original, untouched.
+      final identity = SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map));
+      final api = SyncApi(serverUrl);
+      await useIdentity(api, identity);
+      final engine = await SyncEngine.create(api: api, keys: await identity.keys(), journal: MemoryJournalStore());
+      final live = await engine.liveFiles();
+      final m = await engine.manifestOf(live.single.manifestId);
+      expect((m.size, m.meta['title']), (video.length, 'clip.mp4'));
+      api.close();
+      await s.close();
+    });
+
     test('4c: a rollback alarm is not erased by a later alarm of another kind; each stays until read', () async {
       if (server == null) {
         markTestSkipped('python sync server not available');

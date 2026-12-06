@@ -4,6 +4,8 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart' show Hmac, SecretKeyData;
+
 import '../models/vault_item.dart';
 import 'bulk_crypto.dart';
 import 'crypto_primitives.dart';
@@ -109,6 +111,36 @@ class NoFileDataException implements Exception {
   NoFileDataException(this.itemId);
   @override
   String toString() => 'NoFileDataException: item $itemId has no file data on this phone';
+}
+
+/// [VaultSession.release] was refused: the session must not give anything
+/// up (see there).
+class ReleaseRefusedException implements Exception {
+  final String reason;
+  ReleaseRefusedException(this.reason);
+  @override
+  String toString() => 'ReleaseRefusedException: $reason';
+}
+
+/// The small copy a released item keeps (see [VaultSession.release]):
+/// [length] bytes from [read], which is asked for at most the number of
+/// bytes given and returns at least one, in order.
+class KeptCopy {
+  final int length;
+  final String mime;
+  final Future<Uint8List> Function(int max) read;
+  const KeptCopy(this.length, this.mime, this.read);
+
+  /// A copy already in memory.
+  factory KeptCopy.bytes(Uint8List data, String mime) {
+    var at = 0;
+    return KeptCopy(data.length, mime, (n) async {
+      final end = min(data.length, at + n);
+      final out = Uint8List.sublistView(data, at, end);
+      at = end;
+      return out;
+    });
+  }
 }
 
 /// Dependencies shared by the container and its sessions.
@@ -242,6 +274,14 @@ List<int> _aadFile(String id, int seq, bool last) {
     ..setUint8(4, last ? 1 : 0);
   return [5, ...utf8.encode(id), 0, ...b.buffer.asUint8List()];
 }
+
+/// The kept copy of a released item: its own type byte, so a chunk of it
+/// can never pass as a chunk of the original (or of any file), and the
+/// reverse, whatever the keys.
+List<int> _aadPreview(String id, int seq, bool last) => [6, ..._aadFile(id, seq, last).skip(1)];
+
+/// One stored content being read: an item's original, or its kept copy.
+typedef _Content = ({String id, Uint8List key, int length, int n, bool preview});
 
 /// Where [VaultSession.exportTo] writes a decrypted copy: a file, or a
 /// document the user picked (Android's storage access framework).
@@ -642,6 +682,7 @@ class _OpenVault {
     }
     for (final e in index.entries) {
       CryptoPrimitives.wipe(e.fileKey);
+      CryptoPrimitives.wipe(e.released?.previewKey);
     }
     for (final c in children) {
       c.wipe();
@@ -914,25 +955,32 @@ class VaultSession {
     void Function(double)? onProgress,
   }) {
     return _locked(() async {
-      final buf = BytesBuilder(copy: false);
-      var produced = 0;
-      Future<Uint8List> next(int seq) async {
-        final want = min(ContainerLayout.chunkPayload, length - seq * ContainerLayout.chunkPayload);
-        while (buf.length < want) {
-          final got = await read(max(want - buf.length, 1 << 20));
-          if (got.isEmpty) break; // short: _writeChunks refuses it
-          produced += got.length;
-          if (produced > length) throw StateError('the stream is longer than announced');
-          buf.add(got);
-        }
-        final all = buf.takeBytes();
-        if (all.length > want) buf.add(Uint8List.sublistView(all, want));
-        return all.length > want ? Uint8List.sublistView(all, 0, want) : all;
-      }
-
-      final (chunks, fileKey) = await _writeChunks(meta.id, length, next, onProgress, abortOnLock: true);
+      final (chunks, fileKey) =
+          await _writeChunks(meta.id, length, _streamed(length, read), onProgress, abortOnLock: true);
       return _addEntry(meta, chunks, fileKey, length);
     });
+  }
+
+  /// Turns [read] (asked for at most the number of bytes given, returning
+  /// at least one, in order) into the chunk-by-chunk source [_writeChunks]
+  /// takes. A stream longer than [length] is refused; a shorter one makes
+  /// [_writeChunks] refuse it.
+  static Future<Uint8List> Function(int seq) _streamed(int length, Future<Uint8List> Function(int max) read) {
+    final buf = BytesBuilder(copy: false);
+    var produced = 0;
+    return (int seq) async {
+      final want = min(ContainerLayout.chunkPayload, length - seq * ContainerLayout.chunkPayload);
+      while (buf.length < want) {
+        final got = await read(max(want - buf.length, 1 << 20));
+        if (got.isEmpty) break; // short: _writeChunks refuses it
+        produced += got.length;
+        if (produced > length) throw StateError('the stream is longer than announced');
+        buf.add(got);
+      }
+      final all = buf.takeBytes();
+      if (all.length > want) buf.add(Uint8List.sublistView(all, want));
+      return all.length > want ? Uint8List.sublistView(all, 0, want) : all;
+    };
   }
 
   /// Stores [data], which is already in memory (a recording, an edited
@@ -977,6 +1025,140 @@ class VaultSession {
     });
   }
 
+  // ─── Releasing an original (its copy is in the backup) ──────────
+
+  /// Replaces item [id]'s original with [preview], a small copy kept in its
+  /// place (none if null), once the caller has made sure the backup holds
+  /// the original ([rl] says which version, and how to check it). The
+  /// item's metadata and length stay as they were.
+  ///
+  /// In order, so that a crash at any point leaves the item either whole
+  /// or released with its kept copy readable, never neither: the kept copy
+  /// is written under a new key (chunks bound to the item and to being a
+  /// kept copy) and flushed; then the index is committed, with the
+  /// original's key gone; only then are the original's chunks overwritten.
+  ///
+  /// Refused ([ReleaseRefusedException]) in a session opened by a duress
+  /// PIN, or one whose vault file was found rolled back ([rolledBack]): in
+  /// either, nothing on the phone should be given up.
+  Future<IndexEntry> release(String id, ReleasedRecord rl, {KeptCopy? preview}) {
+    return _locked(() async {
+      if (openedByDuress) throw ReleaseRefusedException('the vault was opened by a duress PIN');
+      if (rolledBack) throw ReleaseRefusedException('the vault file was found rolled back');
+      final root = _r;
+      final idx = root.index.entries.indexWhere((e) => e.item.id == id);
+      if (idx < 0) throw StateError('no item $id');
+      final old = root.index.entries[idx];
+      final oldKey = old.fileKey;
+      if (oldKey == null) throw NoFileDataException(id); // a note, released already, or damaged
+      if (rl.size != old.byteLength) throw ArgumentError('the record is for ${rl.size} bytes, the item has ${old.byteLength}');
+      if (rl.previewKey != null) throw ArgumentError('the kept copy is described here, not by the caller');
+      var chunks = const <int>[];
+      Uint8List? key;
+      if (preview != null) {
+        (chunks, key) = await _writeChunks(id, preview.length, _streamed(preview.length, preview.read), null,
+            abortOnLock: true, preview: true);
+      }
+      _maybeCrash('release-preview');
+      final fresh = IndexEntry(
+        item: old.item,
+        extents: extentsFromChunks(chunks),
+        byteLength: old.byteLength,
+        released: rl.withPreview(key, preview?.length ?? 0, preview?.mime),
+      );
+      root.index.entries[idx] = fresh;
+      _holdUntilShredded(old.extents);
+      try {
+        await _commit(root);
+      } catch (_) {
+        root.index.entries[idx] = old;
+        await _shredAfterCommit(fresh.extents);
+        CryptoPrimitives.wipe(key);
+        rethrow;
+      }
+      _maybeCrash('release-commit');
+      await _shredAfterCommit(old.extents);
+      CryptoPrimitives.wipe(oldKey);
+      _maybeCrash('release-shred');
+      return fresh;
+    });
+  }
+
+  /// Brings released item [id]'s original back from [read] (at most the
+  /// number of bytes given per call, at least one, in order): [length]
+  /// bytes whose HMAC-SHA256 under [macKey] (the backup's identity key)
+  /// must be the one its record holds. Checked before anything changes;
+  /// a copy that doesn't match is overwritten and refused
+  /// ([TamperedDataException]). Then one commit makes the item whole
+  /// again, and only after it is the kept copy overwritten. A crash at any
+  /// point leaves the item released with its kept copy, or whole.
+  ///
+  /// Allowed in any session: it gives nothing up.
+  Future<IndexEntry> rematerialize(
+    String id, {
+    required int length,
+    required Future<Uint8List> Function(int max) read,
+    required Uint8List macKey,
+    void Function(double)? onProgress,
+  }) {
+    return _locked(() async {
+      final root = _r;
+      final idx = root.index.entries.indexWhere((e) => e.item.id == id);
+      if (idx < 0) throw StateError('no item $id');
+      final old = root.index.entries[idx];
+      final rl = old.released;
+      if (rl == null) throw StateError('item $id is not released');
+      if (length != rl.size) throw TamperedDataException('the fetched copy is $length bytes, the original ${rl.size}');
+      final sink = await Hmac.sha256().newMacSink(secretKey: SecretKeyData(macKey));
+      final source = _streamed(length, read);
+      final (chunks, key) = await _writeChunks(id, length, (seq) async {
+        final plain = await source(seq);
+        sink.add(plain);
+        return plain;
+      }, onProgress, abortOnLock: true);
+      sink.close();
+      final mac = (await sink.mac()).bytes;
+      if (!_sameBytes(Uint8List.fromList(mac), _unhex(rl.mac))) {
+        await _shredAfterCommit(extentsFromChunks(chunks));
+        CryptoPrimitives.wipe(key);
+        throw TamperedDataException('the fetched copy of $id does not match the original');
+      }
+      _maybeCrash('remat-write');
+      final fresh = IndexEntry(
+        item: old.item,
+        fileKey: key,
+        extents: extentsFromChunks(chunks),
+        byteLength: length,
+      );
+      root.index.entries[idx] = fresh;
+      _holdUntilShredded(old.extents);
+      try {
+        await _commit(root);
+      } catch (_) {
+        root.index.entries[idx] = old;
+        await _shredAfterCommit(fresh.extents);
+        CryptoPrimitives.wipe(key);
+        rethrow;
+      }
+      _maybeCrash('remat-commit');
+      await _shredAfterCommit(old.extents);
+      CryptoPrimitives.wipe(rl.previewKey);
+      _maybeCrash('remat-shred');
+      return fresh;
+    });
+  }
+
+  static Uint8List _unhex(String h) {
+    if (h.length.isOdd) return Uint8List(0);
+    final out = Uint8List(h.length ~/ 2);
+    for (var i = 0; i < out.length; i++) {
+      final b = int.tryParse(h.substring(2 * i, 2 * i + 2), radix: 16);
+      if (b == null) return Uint8List(0);
+      out[i] = b;
+    }
+    return out;
+  }
+
   static Uint8List Function(int) _slicer(Uint8List data) => (seq) {
         final start = seq * ContainerLayout.chunkPayload;
         final end = min(data.length, start + ContainerLayout.chunkPayload);
@@ -992,6 +1174,7 @@ class VaultSession {
     FutureOr<Uint8List> Function(int seq) next,
     void Function(double)? onProgress, {
     bool abortOnLock = false,
+    bool preview = false,
   }) async {
     final root = _live;
     final n = max(1, (length / ContainerLayout.chunkPayload).ceil());
@@ -1019,7 +1202,7 @@ class VaultSession {
           throw StateError('the file changed while it was being imported');
         }
         plains.add(plain);
-        aads.add(_aadFile(id, seq, seq == n - 1));
+        aads.add(preview ? _aadPreview(id, seq, seq == n - 1) : _aadFile(id, seq, seq == n - 1));
       }
       final fulls = await _crypto.bulk.sealChunks(
         fileKey,
@@ -1056,8 +1239,9 @@ class VaultSession {
 
   /// Decrypts a stored file chunk by chunk. Throws [TamperedDataException]
   /// if any chunk was altered, swapped, reordered or truncated, and
-  /// [NoFileDataException] for an entry with no file data (a note, or a
-  /// file whose key is missing): never an empty stream in its place.
+  /// [NoFileDataException] for an entry with no file data here (a note, a
+  /// released item, or a file whose key is missing): never an empty
+  /// stream in its place.
   ///
   /// Where the chunks are is looked up again at each batch (see
   /// [_chunksNow]), so a move of the file inside the container (setting up
@@ -1066,35 +1250,60 @@ class VaultSession {
   /// With [abortOnLock], a lock stops it before the next batch (an export
   /// stops at once rather than holding the lock up until it is done).
   Stream<Uint8List> read(IndexEntry entry, {bool abortOnLock = false}) async* {
-    final key = entry.fileKey;
-    if (key == null) throw NoFileDataException(entry.item.id);
-    final n = entry.chunkCount;
-    for (var start = 0; start < n; start += _batch) {
+    yield* _readStream(_originalOf(entry), abortOnLock: abortOnLock);
+  }
+
+  /// The copy a released item keeps in place of its original (see
+  /// [release]), chunk by chunk, verified like [read]. Throws
+  /// [NoFileDataException] if [entry] is not released or kept no copy.
+  Stream<Uint8List> readPreview(IndexEntry entry) async* {
+    yield* _readStream(_previewOf(entry));
+  }
+
+  /// [readRange] for the kept copy of a released item.
+  Future<Uint8List> readPreviewRange(IndexEntry entry, int offset, int length) async =>
+      _readRangeOf(_previewOf(entry), offset, length);
+
+  _Content _originalOf(IndexEntry e) {
+    final key = e.fileKey;
+    if (key == null) throw NoFileDataException(e.item.id);
+    return (id: e.item.id, key: key, length: e.byteLength, n: e.chunkCount, preview: false);
+  }
+
+  _Content _previewOf(IndexEntry e) {
+    final key = e.released?.previewKey;
+    if (key == null) throw NoFileDataException(e.item.id);
+    return (id: e.item.id, key: key, length: e.released!.previewLength, n: e.chunkCount, preview: true);
+  }
+
+  Stream<Uint8List> _readStream(_Content c, {bool abortOnLock = false}) async* {
+    for (var start = 0; start < c.n; start += _batch) {
       if (abortOnLock && (_closing || _closed)) throw lockedDuring('export');
-      final end = min(n, start + _batch);
-      for (final part in await _openChunks(entry, key, n, start, end)) {
+      final end = min(c.n, start + _batch);
+      for (final part in await _openChunks(c, start, end)) {
         yield part;
       }
     }
   }
 
-  /// The container chunks [entry]'s content is in now, in order: looked up
-  /// by its id in the open vault's index, inside [_locked]. A reader holds
+  /// The container chunks content [c] is in now, in order: looked up by its
+  /// item's id in the open vault's index, inside [_locked]. A reader holds
   /// an [IndexEntry] for as long as it reads (a video for minutes), and the
   /// file may have moved since it was handed out; its old chunks are
   /// overwritten once the move is committed. The content must still be the
-  /// same (same key, same length); if the item was edited or deleted
-  /// meanwhile, the read fails instead.
-  List<int> _chunksNow(IndexEntry entry, Uint8List key, int n) {
+  /// same (same key, same length); if the item was edited, deleted,
+  /// released or fetched back meanwhile, the read fails instead.
+  List<int> _chunksNow(_Content c) {
     for (final e in _live.index.entries) {
-      if (e.item.id != entry.item.id) continue;
-      final k = e.fileKey;
-      if (k == null || e.byteLength != entry.byteLength || !_sameBytes(k, key)) break;
+      if (e.item.id != c.id) continue;
+      final k = c.preview ? e.released?.previewKey : e.fileKey;
+      final len = c.preview ? e.released?.previewLength : e.byteLength;
+      if (k == null || len != c.length || !_sameBytes(k, c.key)) break;
       final chunks = e.extents.expand((x) => x.chunks).toList();
-      if (chunks.length != n) break;
+      if (chunks.length != c.n) break;
       return chunks;
     }
-    throw StateError('item ${entry.item.id} was changed or removed while it was being read');
+    throw StateError('item ${c.id} was changed or removed while it was being read');
   }
 
   static bool _sameBytes(Uint8List a, Uint8List b) {
@@ -1106,23 +1315,15 @@ class VaultSession {
     return d == 0;
   }
 
-  /// Decrypts chunks [start, end) of [entry]'s [n], verified.
-  Future<List<Uint8List>> _openChunks(
-    IndexEntry entry,
-    Uint8List key,
-    int n,
-    int start,
-    int end,
-  ) async {
+  /// Decrypts chunks [start, end) of content [c], verified.
+  Future<List<Uint8List>> _openChunks(_Content c, int start, int end) async {
     final aads = <List<int>>[];
     final sealed = await _locked(() async {
-      final chunks = _chunksNow(entry, key, n);
+      final chunks = _chunksNow(c);
       final out = <Uint8List>[];
       for (var seq = start; seq < end; seq++) {
-        final last = seq == n - 1;
-        final plainLen = last
-            ? entry.byteLength - seq * ContainerLayout.chunkPayload
-            : ContainerLayout.chunkPayload;
+        final last = seq == c.n - 1;
+        final plainLen = last ? c.length - seq * ContainerLayout.chunkPayload : ContainerLayout.chunkPayload;
         if (plainLen < 0 || plainLen > ContainerLayout.chunkPayload) {
           throw TamperedDataException('index length mismatch');
         }
@@ -1133,32 +1334,32 @@ class VaultSession {
             plainLen + ContainerLayout.sealOverhead,
           ),
         );
-        aads.add(_aadFile(entry.item.id, seq, last));
+        aads.add(c.preview ? _aadPreview(c.id, seq, last) : _aadFile(c.id, seq, last));
       }
       return out;
     });
-    return _crypto.bulk.openChunks(key, sealed, aads);
+    return _crypto.bulk.openChunks(c.key, sealed, aads);
   }
 
   /// Decrypts [length] bytes of [entry] starting at [offset], touching only
   /// the chunks that hold them. Used to back a file up piece by piece
   /// without ever writing it out in the clear.
-  Future<Uint8List> readRange(IndexEntry entry, int offset, int length) async {
-    final key = entry.fileKey;
-    if (key == null) throw NoFileDataException(entry.item.id);
-    if (offset < 0 || length < 0 || offset + length > entry.byteLength) {
-      throw RangeError('range $offset+$length is outside ${entry.byteLength} bytes');
+  Future<Uint8List> readRange(IndexEntry entry, int offset, int length) async =>
+      _readRangeOf(_originalOf(entry), offset, length);
+
+  Future<Uint8List> _readRangeOf(_Content c, int offset, int length) async {
+    if (offset < 0 || length < 0 || offset + length > c.length) {
+      throw RangeError('range $offset+$length is outside ${c.length} bytes');
     }
     if (length == 0) return Uint8List(0);
     const payload = ContainerLayout.chunkPayload;
-    final n = entry.chunkCount;
     final first = offset ~/ payload;
     final last = (offset + length - 1) ~/ payload;
     final out = Uint8List(length);
     var written = 0;
     for (var start = first; start <= last; start += _batch) {
       final end = min(last + 1, start + _batch);
-      final parts = await _openChunks(entry, key, n, start, end);
+      final parts = await _openChunks(c, start, end);
       for (var i = 0; i < parts.length; i++) {
         final chunkStart = (start + i) * payload;
         final from = max(offset, chunkStart) - chunkStart;
@@ -1304,6 +1505,7 @@ class VaultSession {
       await _commit(root);
       await _shredAfterCommit(entry.extents);
       CryptoPrimitives.wipe(entry.fileKey);
+      CryptoPrimitives.wipe(entry.released?.previewKey);
     });
   }
 
@@ -1689,12 +1891,8 @@ class VaultSession {
         final e = v.index.entries[k];
         if (e.extents.isEmpty) continue;
         final chunks = [for (final x in e.extents) ...x.chunks].map((c) => map[c] ?? c).toList();
-        v.index.entries[k] = IndexEntry(
-          item: e.item,
-          fileKey: e.fileKey,
-          extents: extentsFromChunks(chunks),
-          byteLength: e.byteLength,
-        );
+        // Everything else stays: a released item keeps its record.
+        v.index.entries[k] = e.movedTo(extentsFromChunks(chunks));
       }
       return (
         from: movers,
