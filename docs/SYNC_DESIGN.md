@@ -430,6 +430,23 @@ existing secure delete) only after:
 If the vault is locked when this completes, the deletion is applied the next
 time it is unlocked.
 
+**In the sync engine (Stage 4c), with nothing in the app calling it yet:**
+`verifyForRelease` answers whether the phone may give up its copy of a
+file, checked at that moment with the device's full login (never the
+locked queue or an upload-only login): this phone's journal has that
+content committed (not queued, nothing of it still being settled); the log,
+read then, passes the rollback check (§6) and has exactly one current
+version of the file, the one committed; its manifest opens and matches a
+fresh plan of the content on the phone (size, MAC, every piece); the
+server has the manifest and every piece and reports for each the digest
+this phone would seal (§8; a server that reports none is refused); and one
+piece drawn at random is downloaded and must be exactly that. A wrong
+digest is handled as backup handles it (§8) and refused. None of this
+proves the server will keep the file, only that it held it when asked.
+`commitMetaOnly` records a new version with new metadata and the same
+pieces, online only; `fetchReleased` brings a file back from its manifest
+id, MAC and size alone, without reading the log.
+
 ## 9. Decision D1: uploading while the vault is locked
 
 Reading files and keys needs the vault unlocked, but pockets of signal come
