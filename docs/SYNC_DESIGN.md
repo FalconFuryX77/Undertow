@@ -411,14 +411,20 @@ backup now" is not affected.
 
 ### 8.2 Offload: "delete from this phone once it's safe"
 
+**Not built.** What follows is the first design; it has not been
+implemented, and the phone never deletes or releases anything because it
+was backed up.
+
 This is opt-in, per item or globally. The local copy is deleted (with the
 existing secure delete) only after:
 
 1. The log record is acknowledged.
-2. Every piece's stored SHA-256, as echoed by the server, matches what was sent.
-   A piece that was *already* on the server (uploaded earlier, or by another
-   device) was sealed with a different random nonce, so its digest won't match;
-   those pieces are verified by downloading and decrypting them instead.
+2. Every piece's stored SHA-256, as the server reports it, matches what this
+   phone seals. Sealing is deterministic (§4), so a piece that was *already*
+   on the server (uploaded earlier, or by another device with the same keys)
+   has the same digest; a piece sealed the way versions before Stage 4b
+   sealed it has a digest the phone can also work out (§8). Anything else is
+   verified by downloading and opening it, as backup does (§8).
 3. The manifest has been downloaded back, decrypted and compared.
 
 If the vault is locked when this completes, the deletion is applied the next
@@ -719,7 +725,7 @@ real phone network, and the previews' effect on it.
 | M2 | `sync_core` and automatic backup in the app (mode A). **Done: on change, on unlock, when a network appears, with retries; over Tor through Orbot** |
 | M3 | Restore, recovery code, revocation, key rotation. **Done in the app (restore on a new phone, restore missing files "as of" a time or ignoring revoked phones, devices and revocation, "start over" on a new account with a new recovery code). Pairing by QR code is not built** |
 | M4 | Previews. **Done (§5)** |
-| M5 | Locked outbox (mode B) and offload. **Not built: design under discussion (§9)** |
+| M5 | Locked outbox (mode B) and offload. **Locked outbox built (§9.1). Offload not built (§8.2)** |
 | M6 | Version history UI, pruning, append-only mode; measurements published. **Done (§12, §14)** |
 
 ## 16. Open questions
