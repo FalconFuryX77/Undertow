@@ -1049,6 +1049,55 @@ void main() {
       await s.close();
     });
 
+    test('4c: a rollback alarm is not erased by a later alarm of another kind; each stays until read', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final outbox = MemoryOutbox();
+      final sync = VaultSync(outbox: outbox);
+      final s = await newVault();
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
+      for (var i = 0; i < 3; i++) {
+        await s.upsertItem(fileItem('n$i', 'Note $i', 'text/plain', VaultCategory.note).copyWith(content: 'n$i'));
+        await sync.backupAll(s);
+      }
+      expect(await sync.queueStatus(s), isNotNull, reason: 'the locked queue is armed');
+      final account = sync.status(s).account!;
+      // The server forgets its newest record (kept aside, to put back).
+      await serverSql(
+          'create table saved_4c as select * from log where account_id=? and seq=(select max(seq) from log where account_id=?)',
+          [account, account]);
+      await serverSql('delete from log where account_id=? and seq=(select max(seq) from log where account_id=?)',
+          [account, account]);
+      await serverSql('update devices set last_counter=last_counter-1 where account_id=?', [account]);
+      await s.upsertItem(fileItem('n3', 'Note 3', 'text/plain', VaultCategory.note).copyWith(content: 'n3'));
+      await expectLater(sync.backupAll(s), throwsA(isA<SyncSetupException>()));
+      expect(VaultSync.alarms(s).map((a) => a.kind), ['rollback']);
+
+      // The server has it back; meanwhile the locked phone's sender met a
+      // certificate it refused (a Wi-Fi login page). This backup goes
+      // through and raises that alarm: the rollback must still be there.
+      await serverSql('insert into log select * from saved_4c', []);
+      await serverSql('update devices set last_counter=last_counter+1 where account_id=?', [account]);
+      outbox.state!['refused'] = 'cert';
+      await sync.backupAll(s);
+      expect(VaultSync.alarms(s).map((a) => a.kind), ['rollback', 'cert']);
+      expect(VaultSync.alarm(s)?.kind, 'cert', reason: 'the newest');
+
+      // Read one, the other stays; a kind raised again counts up.
+      await sync.dismissAlarm(s, 'cert');
+      expect(VaultSync.alarms(s).map((a) => a.kind), ['rollback']);
+      outbox.state!['refused'] = 'cert';
+      await sync.backupAll(s);
+      outbox.state!['refused'] = 'cert';
+      await sync.backupAll(s);
+      expect([for (final a in VaultSync.alarms(s)) '${a.kind}:${a.count}'], ['rollback:1', 'cert:2']);
+      await sync.dismissAlarm(s);
+      expect(VaultSync.alarms(s), isEmpty);
+      await s.close();
+    });
+
     test('N10: junk put under the locked queue\'s pieces is caught at settling, sent again, and an alarm raised', () async {
       if (server == null) {
         markTestSkipped('python sync server not available');

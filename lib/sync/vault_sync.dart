@@ -223,7 +223,7 @@ class SyncSetupException implements Exception {
 }
 
 /// What the backup checks found wrong with the server, kept with the vault
-/// until the user has seen it (see [VaultSync.alarm]).
+/// until the user has seen it (see [VaultSync.alarms]).
 class BackupAlarm {
   /// `rollback`: the server showed an older or altered history.
   /// `junk`: it held something else than this phone sent under some piece
@@ -458,16 +458,44 @@ class VaultSync {
 
   static const String _alarmKey = 'sync.alarm';
 
-  /// What the last backup found wrong with the server, until dismissed
-  /// ([dismissAlarm]) or, for a rollback, until a backup goes through.
-  static BackupAlarm? alarm(VaultSession s) => BackupAlarm.fromJson(s.extras[_alarmKey]);
-  Future<void> dismissAlarm(VaultSession s) => s.putExtra(_alarmKey, null);
+  /// Everything the backup checks found wrong with the server that the
+  /// user has not yet marked as read, oldest first, one per kind (a kind
+  /// raised again counts up and takes the newer time). Nothing clears an
+  /// alarm by itself, not even a later backup that goes through: only
+  /// [dismissAlarm].
+  ///
+  /// Kept as a list since Stage 4c. Before, there was one slot, and an
+  /// alarm of another kind replaced the one there before it was seen (a
+  /// rollback overwritten by a refused certificate, say). A single alarm
+  /// stored that way is still read.
+  static List<BackupAlarm> alarms(VaultSession s) {
+    final raw = s.extras[_alarmKey];
+    final list = raw is List ? raw : [raw];
+    return [
+      for (final j in list) ?BackupAlarm.fromJson(j),
+    ]..sort((a, b) => a.at.compareTo(b.at));
+  }
+
+  /// The newest of [alarms], or null if there is none.
+  static BackupAlarm? alarm(VaultSession s) {
+    final all = alarms(s);
+    return all.isEmpty ? null : all.last;
+  }
+
+  /// Marks the alarm of [kind] as read, or all of them without one.
+  Future<void> dismissAlarm(VaultSession s, [String? kind]) {
+    final rest = kind == null ? const <BackupAlarm>[] : [for (final a in alarms(s)) if (a.kind != kind) a];
+    return s.putExtra(_alarmKey, rest.isEmpty ? null : [for (final a in rest) a.toJson()]);
+  }
 
   Future<void> _raise(VaultSession s, String kind, int count) async {
     if (!s.isOpen) return;
-    final old = alarm(s);
-    final n = old != null && old.kind == kind ? old.count + count : count;
-    await s.putExtra(_alarmKey, BackupAlarm(kind, n, DateTime.now()).toJson());
+    final all = alarms(s);
+    final old = all.where((a) => a.kind == kind).firstOrNull;
+    all
+      ..removeWhere((a) => a.kind == kind)
+      ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
+    await s.putExtra(_alarmKey, [for (final a in all) a.toJson()]);
   }
 
   /// Turns what the engine found into an alarm, and the error into words.

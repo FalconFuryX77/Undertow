@@ -337,6 +337,14 @@ nothing is released from the phone because it was backed up).
   the old place, already overwritten, and failed partway. Each read now
   looks up where the file is at that moment. A file edited or deleted
   meanwhile still stops the read.
+- **security** The Backup screen kept one alarm: a newer one of another
+  kind replaced the one there before the user saw it (a server rolling
+  back history, then a Wi-Fi login page refused by the locked phone's
+  sender, left only the second). Every alarm not yet read is now kept and
+  shown, each with its own "I have read this"; one raised again counts up.
+  An alarm stored by an earlier version is still read. Nothing clears an
+  alarm except reading it (a code comment had said a rollback alarm went
+  once a backup got through; no code did that).
 
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
