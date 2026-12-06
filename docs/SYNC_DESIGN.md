@@ -758,8 +758,13 @@ other phones show it as not erasable (written again when turned off).
 - **An order while the vault is open.** The open vault learns that the
   phone was revoked (`410` to its full login) and makes the queue check in
   at once; an order that passes its check is carried out with the vault
-  open: the process ends right after the keys are gone, and the job
-  finishes the rest.
+  open: the process ends right after the keys are gone, and a one-time
+  job, stored before the process ends and needing no network, finishes
+  the rest. Should that job not run, the worst case is this: the keys are
+  already gone (nothing on the phone can be opened any more), and the
+  overwrite of the vault file, the folders and the receipt wait for the
+  periodic job (within 15 minutes when there is a network, longer when
+  Android defers it) or for the app's next start, whichever comes first.
 - **What stops listening.** The stop code and opening a decoy wipe the
   queue (as before), its listening with it; it is set up again only when
   the real vault is next opened with its own PIN (online). After the

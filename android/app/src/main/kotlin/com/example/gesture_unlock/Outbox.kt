@@ -90,22 +90,42 @@ class Outbox(context: Context) {
 
         private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-        /** The periodic job (every 15 minutes, with a network). */
+        /**
+         * The periodic job (every 15 minutes, with a network). Returns once
+         * WorkManager has stored it (bounded): WorkManager writes its
+         * database on its own thread, and a process that ends right after
+         * (the lock's own end, an erase with the app open) would lose it.
+         * Never called on the main thread.
+         */
         fun scheduleJob(ctx: Context) {
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
-                WORK,
-                ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
+            stored(
+                WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
+                    WORK,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
+                ),
             )
         }
 
-        /** The job, once, as soon as there is a network. */
-        fun scheduleNow(ctx: Context) {
-            WorkManager.getInstance(ctx).enqueueUniqueWork(
-                "$WORK-now",
-                ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<OutboxWorker>().setConstraints(constraints()).build(),
-            )
+        /**
+         * The job, once, as soon as there is a network; [anyNetwork] false:
+         * at once, network or not (finishing an erase needs none).
+         * [waitStored]: returns only once WorkManager has stored it
+         * (bounded), for a caller that ends the process next.
+         */
+        fun scheduleNow(ctx: Context, anyNetwork: Boolean = true, waitStored: Boolean = false) {
+            val b = OneTimeWorkRequestBuilder<OutboxWorker>()
+            if (anyNetwork) b.setConstraints(constraints())
+            val op = WorkManager.getInstance(ctx).enqueueUniqueWork("$WORK-now", ExistingWorkPolicy.REPLACE, b.build())
+            if (waitStored) stored(op)
+        }
+
+        private fun stored(op: androidx.work.Operation) {
+            try {
+                op.result.get(5, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                // Not stored in time: the periodic job or the next start finishes.
+            }
         }
 
         /**
@@ -571,8 +591,11 @@ class Outbox(context: Context) {
         }
         if (MainActivity.alive) {
             // A vault may be open in this very process: it ends now, keys
-            // already gone. The job (or the next start) finishes the erase.
-            scheduleNow(ctx)
+            // already gone. The job finishes the erase: stored before the
+            // process ends (WorkManager stores it on its own thread, and it
+            // was lost when the process ended first), and with no network
+            // needed for the erase itself.
+            scheduleNow(ctx, anyNetwork = false, waitStored = true)
             android.os.Process.killProcess(android.os.Process.myPid())
         }
         Eraser(t).run()
