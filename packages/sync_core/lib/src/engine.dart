@@ -931,6 +931,45 @@ class SyncEngine {
     }, () {});
   }
 
+  /// Stage 4d: writes this device's erase-receipt public key into the log
+  /// (sealed like every record: the server can't change or swap it).
+  Future<void> publishReceiptKey(Uint8List publicKey) async {
+    final value = hex(publicKey);
+    await _withRetry(() async {
+      for (var tries = 0;; tries++) {
+        final j = await journal.load();
+        final chain = ChainState.fromJson(((j['chain'] as Map?) ?? {'c': 0, 'h': ''}).cast<String, dynamic>());
+        final (counter, sealed) = await sealer.next(_device, chain, [LogOp.receiptKey(value)]);
+        try {
+          await api.appendLog(counter, sealed);
+        } on ApiException catch (e) {
+          if (e.status != 409 || tries >= 3) rethrow;
+          final done = await _resyncChain((o) => o.type == 'rk' && o.version == value);
+          if (done) return;
+          continue;
+        }
+        j['chain'] = chain.toJson();
+        await _confirmAppend(j, counter, sealed);
+        await journal.save(j);
+        return;
+      }
+    }, () {});
+  }
+
+  /// Stage 4d: each device's latest erase-receipt public key, as its own
+  /// (checked) log records say.
+  Future<Map<String, Uint8List>> receiptKeys() async {
+    final out = <String, (int, Uint8List)>{};
+    for (final b in await _verifiedLog()) {
+      for (final op in b.ops) {
+        if (op.type != 'rk') continue;
+        final had = out[b.device];
+        if (had == null || b.counter > had.$1) out[b.device] = (b.counter, unhex(op.version));
+      }
+    }
+    return {for (final e in out.entries) e.key: e.value.$2};
+  }
+
   // ── Reading the log ──
   //
   // Which version of a file is current comes from what the records say,
@@ -1098,7 +1137,11 @@ class SyncEngine {
     for (final b in bodies) {
       if (b.device != _device) continue;
       for (final op in b.ops) {
-        (op.type == 'put' ? puts : dels).add('${op.file}/${op.version}');
+        if (op.type == 'put') {
+          puts.add('${op.file}/${op.version}');
+        } else if (op.type == 'del') {
+          dels.add('${op.file}/${op.version}');
+        }
       }
     }
     return (puts: puts, dels: dels);

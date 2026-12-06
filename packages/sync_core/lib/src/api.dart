@@ -36,7 +36,35 @@ typedef ServerDevice = ({
   String? state,
   DateTime? revokeBy,
   DateTime? lastSent,
+  ServerOrder? order,
 });
+
+/// The latest erase order for a device, as the server lists it (Stage 4d).
+/// Only the [receipt] says anything the server can't make up, and only once
+/// checked against the old phone's key from the backup log.
+class ServerOrder {
+  final String id;
+  final String mode;
+  final DateTime? ordered, validUntil, delivered, cancelled, receiptDay;
+  final Uint8List? receipt;
+  const ServerOrder(this.id, this.mode, {this.ordered, this.validUntil, this.delivered, this.cancelled, this.receipt, this.receiptDay});
+
+  static ServerOrder? fromJson(Object? j) {
+    if (j is! Map) return null;
+    DateTime? day(Object? v) => v == null ? null : DateTime.parse(v as String);
+    final r = j['receipt'] as String?;
+    return ServerOrder(
+      j['id'] as String,
+      j['mode'] as String,
+      ordered: day(j['ordered']),
+      validUntil: day(j['valid_until']),
+      delivered: day(j['delivered']),
+      cancelled: day(j['cancelled']),
+      receipt: r == null ? null : base64Decode(r),
+      receiptDay: day(j['receipt_day']),
+    );
+  }
+}
 
 class SyncApi {
   final Uri base;
@@ -271,6 +299,7 @@ class SyncApi {
           state: d['state'] as String?,
           revokeBy: day(d['revoke_by']),
           lastSent: day(d['last_sent']),
+          order: ServerOrder.fromJson(d['order']),
         ),
     ];
   }
@@ -279,9 +308,55 @@ class SyncApi {
   /// this holds: [queueEmpty], it has nothing left to send. A server
   /// answers 410 if this device is revoked (also when this report is what
   /// revoked it), 404 if it is older than Stage 4d.
-  Future<void> checkin({required bool queueEmpty}) async {
-    await _json('POST', '/v1/checkin', raw: utf8.encode(jsonEncode({'queue': queueEmpty ? 'empty' : 'pending'})),
+  ///
+  /// Stage 4d part 2: the answer carries an erase order for this device
+  /// once it is revoked with one ([EraseOrder] bytes; null if there is
+  /// none). The phone checks the order itself before doing anything. The
+  /// request is always the same size ("empty" or "waits"), and so is the
+  /// answer.
+  Future<Uint8List?> checkin({required bool queueEmpty}) async {
+    final r = await _json('POST', '/v1/checkin', raw: utf8.encode(jsonEncode({'queue': queueEmpty ? 'empty' : 'waits'})),
         headers: await _auth());
+    final o = r['order'] as String?;
+    return o == null || o.isEmpty ? null : base64Decode(o);
+  }
+
+  /// Stage 4d: a login that can only check in and send a receipt, kept by
+  /// the locked phone to listen for an erase order for [days] (at most what
+  /// the server allows). Needs this device's full login.
+  Future<({String token, DateTime expires})> orderToken({int days = 90}) async {
+    final r = await _json('POST', '/v1/auth/order-token', body: {'days': days}, headers: await _auth());
+    return (
+      token: r['token'] as String,
+      expires: DateTime.now().add(Duration(seconds: (r['expires_in'] as int) - 60)),
+    );
+  }
+
+  /// Every order-only login of this device stops working.
+  Future<void> revokeOrderTokens() async {
+    await _json('DELETE', '/v1/auth/order-token', headers: await _auth(), expect: 204);
+  }
+
+  /// Stage 4d: revokes [deviceId] as [order] says (now, or once it has
+  /// sent what it holds) and, if it says so, erases it once revoked. The
+  /// request is signed with the [recovery] key, and so is the order.
+  /// Returns the server's row for the device.
+  Future<Map<String, dynamic>> sendOrder(String account, SimpleKeyPair recovery, String deviceId, Uint8List order,
+      {int keyIndex = 0}) async {
+    final raw = utf8.encode(jsonEncode({'order': base64Encode(order)}));
+    final hdr = await recoveryHeader(account, recovery, 'order-device:$deviceId', raw, keyIndex: keyIndex);
+    return _json('POST', '/v1/accounts/$account/devices/$deviceId/order', raw: raw, headers: hdr);
+  }
+
+  /// Cancels the erase order waiting for [deviceId], if not yet handed out.
+  Future<Map<String, dynamic>> cancelOrder(String account, SimpleKeyPair recovery, String deviceId, {int keyIndex = 0}) async {
+    final hdr = await recoveryHeader(account, recovery, 'cancel-order:$deviceId', const [], keyIndex: keyIndex);
+    return _json('DELETE', '/v1/accounts/$account/devices/$deviceId/order', headers: hdr);
+  }
+
+  /// The erased phone's receipt for [orderId] (with whichever login this holds).
+  Future<void> sendReceipt(String orderId, Uint8List receipt) async {
+    await _json('POST', '/v1/orders/$orderId/receipt', body: {'receipt': base64Encode(receipt)}, headers: await _auth(), expect: 204);
   }
 
   /// One page of the account's pieces, in id order (device token). The

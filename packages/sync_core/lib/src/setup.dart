@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'api.dart';
 import 'crypto.dart';
 import 'keys.dart';
+import 'orders.dart';
 
 /// Everything a device needs to sync. In the app, [srk] and the device seed
 /// live inside the vault's encrypted index; [recoverySecret] is shown to the
@@ -136,6 +137,24 @@ Future<Map<String, ({String state, DateTime? revokeBy})>> restrictDevices(
     for (final d in devices) d: await api.restrictDevice(account, rk.signing, d, keyIndex: idx),
   };
 }
+
+/// Stage 4d: revokes [device] as [mode] says and, with [erase], orders it
+/// erased once it is revoked: an [EraseOrder] signed with the recovery
+/// secret's key, valid [validDays] days. Returns the order (its id is what
+/// the receipt answers).
+Future<EraseOrder> orderDevice(SyncApi api, String account, Uint8List recoverySecret, String device,
+    {required OrderMode mode, bool erase = true, int validDays = 365}) async {
+  final rk = await RecoveryKeys.fromSecret(recoverySecret);
+  final idx = await recoverySlot(api, account, rk);
+  final order = await EraseOrder.make(key: rk.signing, account: account, device: device, mode: mode, erase: erase, validDays: validDays);
+  await api.sendOrder(account, rk.signing, device, order.bytes, keyIndex: idx);
+  return order;
+}
+
+/// The public key of the recovery secret's signing key: what a phone keeps
+/// to check erase orders with (Stage 4d). Only ever taken from a secret the
+/// phone holds and the server accepted, never from the server.
+Future<Uint8List> recoveryPublicKey(Uint8List recoverySecret) async => (await RecoveryKeys.fromSecret(recoverySecret)).publicKey;
 
 /// Deletes [account] and everything in it, with the recovery secret.
 Future<void> closeAccount(SyncApi api, String account, Uint8List recoverySecret) async {
