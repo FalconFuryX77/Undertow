@@ -40,7 +40,7 @@ void main() {
     final tmp = await Directory('${(await getTemporaryDirectory()).path}/oldphone_${DateTime.now().microsecondsSinceEpoch}')
         .create();
     final old = VaultService(storageDir: () async => tmp);
-    final s = await old.create(pin: pb('old-phone-pin'), initialChunks: 256);
+    final s = await old.create(pin: pb('old-phone1'), initialChunks: 256);
     final photo = Uint8List.fromList(List.generate(400000, (i) => (i * 31) & 0xff));
     final now = DateTime.now();
     await s.importBytes(
@@ -119,9 +119,9 @@ void main() {
     await t.enterText(find.byKey(const Key('restore-code')), code.toUpperCase());
     // The PIN on the app's keypad: tapping its box puts the keyboard away.
     await tap(find.byKey(const Key('setup-pin')));
-    await typePin(t, 'new-phone-pin');
+    await typePin(t, 'new-phone1');
     await tap(find.byKey(const Key('setup-submit'))); // Next
-    await typePin(t, 'new-phone-pin');
+    await typePin(t, 'new-phone1');
     await tap(find.byKey(const Key('setup-submit'))); // Restore vault
     // Stage 4d: asked about the old phone first; decided later here
     // (integration_test/revoke_device_test.dart makes the choice).

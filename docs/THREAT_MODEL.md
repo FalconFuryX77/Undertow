@@ -58,15 +58,16 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 | Decoy vault opened by its own PIN, typed into the same field as the real one | Built |
 | No fingerprint unlock: a finger can be pressed to the sensor by force, and a fingerprint can't choose between the real vault and the decoy | Built |
 | Nothing in the decoy's UI or settings shows that another vault exists | Built |
-| Nothing in the app's storage shows that another vault exists | **Partly** (v3.3). The upload-while-locked queue and the hidden recorder belong to the vault that was open last: opening any other vault, by its PIN or by a duress PIN, wipes the queue with its login and switches the recorder off. A duress PIN also shreds recordings left for the vault it destroyed. The rollback record no longer shows which of its slots are in use. **Still visible with root after an ordinary decoy unlock:** sealed recordings waiting for another vault (they are kept, because deleting them would destroy what was recorded), and the layout hints in [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11. |
+| Nothing in the app's storage shows that another vault exists | **Partly** (v3.3). The upload-while-locked queue and the hidden recorder belong to the vault that was open last: opening any other vault, by its PIN, wipes the queue with its login and switches the recorder off. (A duress PIN, since Stage 4d, opens nothing and erases everything.) The rollback record no longer shows which of its slots are in use. **Still visible with root after an ordinary decoy unlock:** sealed recordings waiting for another vault (they are kept, because deleting them would destroy what was recorded), and the layout hints in [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11. |
 | Container has 4 key records whether 1 or 2 are in use; unused ones are random bytes | Built |
 | Decoy can never be made to reveal the real vault's key: only the real vault knows about the decoy, not the other way round | Built |
 | A decoy can host a real decoy of its own, up to four vaults in a chain; every vault follows the same rules, so none can tell whether it is someone's decoy | Built |
-| Optional duress PIN: opens the decoy and destroys the vault that set it (its record and index, so every file key). Opt-in behind a warning | Built |
+| Optional duress PIN (Stage 4d): typed at the lock screen it erases everything this app keeps on the phone (every vault, decoys included; waiting recordings; the upload queue; previews; caches; the lock screen's counters) and nothing opens; the app returns to its cover as at a lock, and stays only the cover. Every guess, real, decoy, duress or wrong, costs the same hardware work until the erase starts. Opt-in behind a warning. Until Stage 4d it destroyed only the vault that set it and opened its decoy | Built |
+| "Erase everything on this phone" inside a vault, after its PIN is typed again: the same erase | Built (Stage 4d) |
 | Each vault has its own recording key and sees only its own recordings and recorder state; opening the decoy never reveals the real vault's recordings | Built |
 | The hidden recorder belongs to the vault that was open last: opening another vault stops a recording in progress (it is kept, sealed) and switches the recorder off; opening its own vault switches it back on | Built (v3.3) |
 | A recording or video that arrived while the vault was locked says so in its name ("while locked"). The staging area takes anything sealed to the vault's public key, so someone with root could put a file there: while locked it is the phone, not the vault, that vouches for it | Built (v3.3) |
-| Settings look the same in every vault: the same decoy section, the same duress option. Only the fourth vault in a chain (no record left to give) shows a stand-in decoy whose PIN opens nothing: someone who tests it can tell | Built |
+| Settings look the same in every vault: the same decoy section, the same duress and erase options. Only the fourth vault in a chain (no record left to give) shows a stand-in decoy whose PIN opens nothing: someone who tests it can tell | Built |
 | Refused PIN changes say nothing about why and count as failed unlock attempts; failures expire after 24 h instead of being reset by any successful unlock (so the decoy PIN can't be used to reset guesses at the real one) | Built |
 
 **Residual risk:** the coercer may not believe there is only one vault. The
@@ -90,7 +91,7 @@ after forcing an unlock of the phone itself, with time and tools.
 | Offline brute force is impossible: every guess must run on this phone's secure hardware, and since v3.4 each guess costs about a second of it, for right and wrong PINs alike | Built. On the test emulator: 146 to 240 rounds of about 4 to 7 ms each (its Keystore is software); not yet measured on a phone with a TEE or StrongBox |
 | On Android 15 and later the hardware key works only while the phone is unlocked (`setUnlockedDeviceRequired`), so no guess can be tried on a locked phone (v3.4) | Built; not set on Android 14 and older (see the limits below) |
 | PINs are typed on the app's own keypad: the keyboard app never sees them, nothing is offered to accessibility services, and a pressed key shows nothing on screen (v3.4) | Built |
-| New PINs (real, decoy, duress) need at least 8 digits; a shorter PIN set earlier still works, and the vault suggests a longer one | Built |
+| New PINs (real, decoy, duress) are 8 to 10 characters (the maximum since Stage 4d); a shorter PIN set earlier still works, and the vault suggests a longer one; a longer one set earlier keeps working and is never asked to change | Built |
 | Deleted files' ciphertext and old index copies are overwritten with random data; their keys are dropped | Built |
 | App data excluded from Android cloud backup and device-to-device transfer | Built |
 | Viewing a file never writes a decrypted copy to storage: media is streamed from memory, documents are opened in memory (checked on a phone: no new files after every viewer ran) | Built |
@@ -106,16 +107,25 @@ after forcing an unlock of the phone itself, with time and tools.
   nothing grown above it, and fewer than three spare records (see
   [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11). A casual inspector, or a
   coercer without forensic tools, doesn't get this.
-- An examiner who imaged the phone *before* a duress PIN was used can see,
-  comparing images, that one record and some chunks were overwritten.
+- **After an erase** (duress PIN, Erase everything; Stage 4d): the app is
+  installed and holds a file of random bytes the size of the old vault file,
+  as a set-up phone does; the phone's keystore no longer holds the app's
+  keys, which a tool that can list the keystore sees (a set-up phone has
+  them). No PIN opens anything, on any phone: every PIN slot needs those
+  keys. An examiner who imaged the phone *before* the erase still has that
+  image; with it *and* this phone they can try PINs only if the deleted
+  keys can be brought back, which depends on the phone's keystore (Android
+  offers apps no way to ask for keys that can't be restored from an old
+  copy). Overwriting is not guaranteed to reach the flash blocks that held
+  the old file. Files exported or shared from the vault are not reached.
 - If uploading while locked is on, the queue of the vault that was open
   last: its size, the server address and an upload-only token (the phone can
   open the sealed state, so root can too). The emergency stop removes it,
   and so does opening any other vault.
 - Recordings waiting to move into a vault sit encrypted in the app's private
   storage until the next unlock, so their number and sizes show that
-  something was recorded (not what, or for which vault). After a duress
-  PIN, those that no remaining vault can read are shredded.
+  something was recorded (not what, or for which vault). An erase deletes
+  them.
 - While the hidden recorder is armed, Android lists the app as running, and
   the system privacy log records microphone use. With the capture keys,
   each photo and video also uses the camera: Android shows its camera (and,
@@ -188,10 +198,13 @@ after forcing an unlock of the phone itself, with time and tools.
 - **Not yet upgraded.** A vault set up before v3.4 is upgraded the first
   time its PIN is typed in v3.4. Until then, and for a decoy whose PIN
   hasn't been typed or changed since, and for a duress PIN set before v3.4
-  (it can't be upgraded without being typed, which would destroy the
-  vault), guesses at that PIN still cost one fast hardware operation. The
-  vault suggests setting such a duress PIN again. A duress PIN that falls
-  opens the vault that set it, as its PIN would.
+  (it can't be upgraded without being typed, which erases everything),
+  guesses at that PIN still cost one fast hardware operation. The vault
+  suggests setting such a duress PIN again. A duress PIN set before Stage
+  4d holds the vault's key in its slot (it opened the vault to destroy it):
+  with a modified app, that PIN would open the vault as its PIN would. The
+  vault says once that the duress PIN now erases everything and asks for it
+  to be set again, which replaces the slot with one that holds no key.
 - **A copy taken before the upgrade.** The old key `db0` stays on the
   phone (the rollback guard's state file is sealed under it, and slots not
   yet upgraded need it). So a copy of the vault file taken before the
@@ -348,8 +361,8 @@ the 256-bit path in the URL they can't read from it.
 | Gap | Notes |
 |---|---|
 | Decoy layout tells | With the decoy's PIN and a copy of the file, its index shows a ceiling below the file's end and fewer than three spare records. Hiding them would mean dropping the rules that stop vaults overwriting each other. See [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11. |
-| Stand-in decoy | Only for the fourth vault in a chain: its decoy PIN and duress PIN open nothing, which a coercer can test. |
-| Duress PIN | Destroys the vault that set it, at once and for good. Someone who saw the vault before, or imaged the phone, may notice it's gone. A vault above the destroyed one shows its decoy as damaged. |
+| Stand-in decoy | Only for the fourth vault in a chain: its decoy PIN opens nothing, which a coercer can test. |
+| Duress PIN and Erase everything | Erase every vault on the phone (decoys too), at once and for good, and leave only the cover. Someone who saw the vault before may notice it's gone; someone who knew the app hid a vault sees that no PIN screen exists any more. The keys are deleted first; overwriting the file is a second layer flash storage may not honour. A copy of the phone made before, and files exported or shared, are not reached. The cover after an erase differs from a set-up phone only in the keystore. A duress PIN set inside a decoy erases the real vault too. |
 | Hidden recorder visible to other apps | While armed with the screen off, the recorder holds an active media session. Apps with notification access (smartwatch companions, automation apps) can see it, and could start a recording with volume commands. |
 | Rollback guard | A rolled-back container is detected from a small state file kept beside it (sealed under the hardware binding). Rolling back the container *and* that file together isn't detected. |
 | Clipboard | Copy inside the vault stays in the vault's own clipboard, in the app's memory, and is dropped on lock. Text sent out with "Copy to phone" is marked sensitive and cleared after a minute or on lock, but a keyboard's own clipboard history may keep it. Text pasted in from outside stays on the phone's clipboard, and in any keyboard history, as it was. The recovery code can't be copied. |

@@ -11,8 +11,23 @@ class PinPolicy {
   /// This is the one place to change it.
   static const int minLength = 8;
 
-  /// The longest PIN or passphrase the keypad takes.
+  /// The longest new PIN (Stage 4d): for the vault, its decoy and the
+  /// duress PIN alike. PINs and passphrases set earlier that are longer keep
+  /// working, are never asked to change, and are kept when a vault moves to
+  /// another phone.
+  static const int maxNewLength = 10;
+
+  /// The longest PIN or passphrase the keypad takes (at the lock screen, so
+  /// that longer ones set earlier still open).
   static const int maxLength = 64;
+}
+
+/// A new PIN longer than [PinPolicy.maxNewLength].
+class PinTooLongException implements Exception {
+  final int maxLength;
+  PinTooLongException(this.maxLength);
+  @override
+  String toString() => 'Use at most $maxLength characters.';
 }
 
 /// A new PIN shorter than [PinPolicy.minLength] (or the container's own

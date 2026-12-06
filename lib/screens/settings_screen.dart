@@ -26,6 +26,9 @@ import 'pin_dialogs.dart';
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
+  /// Tests: what the duress PIN dialog says.
+  static String get debugDuressExplanation => _SettingsScreenState.duressExplanation;
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -204,18 +207,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// The duress PIN: opens the decoy, and erases this vault for good.
+  /// The duress PIN (Stage 4d): typed at the lock screen it erases
+  /// everything on this phone, and nothing opens.
   Future<void> _setDuressPin() async {
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Duress PIN'),
         content: Text(
-          'If this PIN is ever entered on the lock screen, this vault and everything in it '
-          'is erased for good, and your decoy vault opens instead, as if it were the only one.\n\n'
-          'There is no undo, and no warning when it happens. Use it only if you could be '
-          'forced to unlock in front of someone.\n\n'
-          'If this vault is backed up, its recovery code can still restore it from your server later.',
+          duressExplanation,
+          key: const Key('duress-explanation'),
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
@@ -231,7 +232,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (go != true || !mounted) return;
     final pin = await _askNewPin(
       'Set up a duress PIN',
-      'Different from your PIN and your decoy PIN. Entering it erases this vault.',
+      'Different from every other PIN on this phone. Typed at the lock screen, it erases everything on this '
+          'phone; nothing opens.',
     );
     final session = _session;
     if (pin == null) return;
@@ -248,6 +250,53 @@ class _SettingsScreenState extends State<SettingsScreen> {
       CryptoPrimitives.wipe(pin);
     }
   }
+
+  /// What a duress PIN does, shown before one is set.
+  static const String duressExplanation =
+      'Duress PIN: erases everything on this phone; nothing opens.\n\n'
+      'If this PIN is ever typed on the lock screen, everything this app keeps on this phone is erased at '
+      'once: this vault, every decoy vault, recordings waiting to be filed, and the backup queue. No vault '
+      'opens; the app goes back to its cover, as it does when it locks, and there is no way into a vault on '
+      'this phone afterwards. There is no undo, and no warning.\n\n'
+      'A decoy PIN is different: it opens a second vault.\n\n'
+      'Files you exported or shared from the vault are not reached, nor is a copy of the phone made before. '
+      'A backup on your server is not touched: its recovery code can restore it later.';
+
+  /// "Erase everything on this phone" (Stage 4d): what it does, then this
+  /// vault's PIN typed again (any other PIN is refused, as at the lock
+  /// screen), then the erase. The app goes back to its cover.
+  Future<void> _eraseEverything() async {
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Erase everything on this phone?'),
+        content: Text(
+          eraseExplanation,
+          key: const Key('erase-explanation'),
+          style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('erase-continue'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continue', style: TextStyle(color: Ui.alert)),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final unlock = context.read<UnlockProvider>();
+    await _guarded(() => unlock.eraseEverything());
+  }
+
+  static const String eraseExplanation =
+      'Every vault on this phone, decoy vaults included, is erased for good, with recordings waiting to be '
+      'filed and the backup queue. The app then shows only its cover, with no way into a vault. To use a '
+      'vault on this phone again, clear the app\'s data or reinstall it.\n\n'
+      'Files you exported or shared are not reached, nor is a copy of the phone made before. A backup on '
+      'your server is not touched.\n\n'
+      'Type this vault\'s PIN to erase.';
 
   Future<void> _removeDuressPin() async {
     final session = _session;
@@ -410,7 +459,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               UiRow(
                 icon: Icons.theater_comedy_outlined,
                 title: 'Set up a decoy vault',
-                detail: 'A second PIN that opens a harmless vault',
+                detail: 'Decoy PIN: opens a second vault',
                 onTap: () => _guarded(_createDecoy),
               )
             else if (session?.canManageDecoy == true && session!.decoyDamaged)
@@ -425,28 +474,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               UiRow(
                 icon: Icons.pin_outlined,
                 title: 'Change decoy PIN',
-                detail: 'The PIN you can give up under pressure',
+                detail: 'Decoy PIN: opens a second vault',
                 onTap: () => _guarded(() => _runPinChange(decoy: true)),
               ),
-              if (session?.hasDuressPin == true) ...[
-                UiRow(
-                  icon: Icons.local_fire_department_outlined,
-                  title: 'Change duress PIN',
-                  detail: 'Opens the decoy and erases this vault',
-                  onTap: () => _guarded(_setDuressPin),
-                ),
-                UiRow(
-                  icon: Icons.remove_circle_outline_rounded,
-                  title: 'Remove duress PIN',
-                  onTap: () => _guarded(_removeDuressPin),
-                ),
-              ] else
-                UiRow(
-                  icon: Icons.local_fire_department_outlined,
-                  title: 'Set up a duress PIN',
-                  detail: 'Opens the decoy and erases this vault',
-                  onTap: () => _guarded(_setDuressPin),
-                ),
               UiRow(
                 icon: Icons.delete_outline_rounded,
                 title: 'Remove decoy vault',
@@ -455,6 +485,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () => _guarded(_removeDecoy),
               ),
             ],
+          ]),
+          // Stage 4d: no longer tied to a decoy.
+          UiGroup(label: 'Erase', children: [
+            if (session?.hasDuressPin == true) ...[
+              UiRow(
+                key: const Key('duress-change'),
+                icon: Icons.local_fire_department_outlined,
+                title: 'Change duress PIN',
+                detail: 'Duress PIN: erases everything on this phone; nothing opens',
+                onTap: () => _guarded(_setDuressPin),
+              ),
+              UiRow(
+                key: const Key('duress-remove'),
+                icon: Icons.remove_circle_outline_rounded,
+                title: 'Remove duress PIN',
+                onTap: () => _guarded(_removeDuressPin),
+              ),
+            ] else
+              UiRow(
+                key: const Key('duress-set'),
+                icon: Icons.local_fire_department_outlined,
+                title: 'Set up a duress PIN',
+                detail: 'Duress PIN: erases everything on this phone; nothing opens',
+                onTap: () => _guarded(_setDuressPin),
+              ),
+            UiRow(
+              key: const Key('erase-everything'),
+              icon: Icons.delete_forever_outlined,
+              title: 'Erase everything on this phone',
+              detail: 'Every vault on this phone, decoys included. Needs your PIN.',
+              destructive: true,
+              onTap: _eraseEverything,
+            ),
           ]),
           UiGroup(label: 'Recording', children: [
             UiRow(

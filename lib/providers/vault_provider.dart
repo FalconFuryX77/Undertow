@@ -109,8 +109,8 @@ class VaultProvider extends ChangeNotifier {
   ///
   /// Recordings waiting for another vault are left where they are: they
   /// can't be read here, and deleting them would destroy what someone
-  /// recorded. Except after a duress PIN: the vault they were for is gone,
-  /// nothing can ever read them, and they are shredded.
+  /// recorded. (Until Stage 4d a duress PIN opened a decoy, which shredded
+  /// the destroyed vault's recordings here; it now erases everything.)
   Future<void> claimRecorder() async {
     final session = _vault.session;
     if (session == null || !VaultRecorder.isAvailable) return;
@@ -131,29 +131,8 @@ class VaultProvider extends ChangeNotifier {
           trigger: TriggerSettings.of(session),
         );
       }
-      if (session.openedByDuress) await _shredUnreadableRecordings(session);
     } catch (e) {
       debugPrint('recorder not claimed: $e');
-    }
-  }
-
-  Future<void> _shredUnreadableRecordings(VaultSession session) async {
-    final keys = RecordingKeys.all(session);
-    try {
-      for (final p in await VaultRecorder.pending()) {
-        var readable = false;
-        for (final k in await VaultRecorder.candidates(p.id, keys)) {
-          if (await VaultRecorder.open(p.id, k) != null) {
-            readable = true;
-            break;
-          }
-        }
-        if (!readable) await VaultRecorder.discard(p.id);
-      }
-    } finally {
-      for (final k in keys) {
-        k.wipe();
-      }
     }
   }
 

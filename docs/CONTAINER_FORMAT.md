@@ -61,7 +61,7 @@ Chunk 0 (header, 65536 bytes)
 
 Record r (8192 bytes, at 0x40 + r·8192)
   +0      PIN slot         60 bytes   seal(KEK_pin, VK, aad=[0x01, r])
-  +64     Duress slot      60 bytes   seal(KEK_duress, VK, aad=[0x02, r])   (§8.3)
+  +64     Duress slot      60 bytes   seal(KEK_duress, 32 random bytes, aad=[0x02, r])   (§8.3; held VK before Stage 4d)
   +124    (random)          4 bytes
   +128    Pending PIN slot 60 bytes   a PIN slot being written (§5); random otherwise
   +188    (reserved)       68 bytes   random filler (see §12)
@@ -157,9 +157,11 @@ then read both superblocks of record `r` and keep the valid one with the
 higher generation. A slot that opened under `KEK_pin_old`, or only in the
 pending position, is written again (§4.1).
 
-If no PIN slot opens, the same keys are tried against the **duress slots**
-of all 4 records (§8.3). A wrong PIN costs the same as a right one: one
-Argon2id, `n + 2` hardware HMACs, and the AES-GCM attempts. (A container
+The same keys are always tried against the **duress slots** of all 4
+records too (§8.3), whether or not a PIN slot opened (since Stage 4d;
+before, only when none did). A wrong PIN costs the same as a right one, a
+decoy's or a duress PIN: one Argon2id, `n + 2` hardware HMACs, and the
+AES-GCM attempts. (A container
 with no hardware cost yet runs no chain until its first upgrade.)
 
 **Writing a PIN slot** (setup, a PIN change, a decoy, a move, an upgrade)
@@ -331,24 +333,25 @@ are among the ones given away.
 
 ### 8.3 Duress PIN
 
-A vault that hosts a decoy may set a duress PIN: its duress slot holds the
-vault's own key sealed under `KEK_duress`. When the duress PIN is entered:
+Since Stage 4d any vault may set a duress PIN; no decoy is needed. Its
+duress slot holds 32 random bytes sealed under `KEK_duress`: only whether
+it opens matters. When it opens at the lock screen, nothing is unlocked;
+the app erases everything on the phone (§13). The container is not changed
+by the unlock itself.
 
-1. The vault's record is overwritten whole (PIN slot, duress slot,
-   superblocks), then its index chunks (which hold every file key). Nothing
-   in it can be opened again, with any PIN or code.
-2. Its decoy opens in its place and takes over its space: its ceiling
-   becomes the destroyed vault's ceiling (the whole file, for a vault set up
-   alone), and the destroyed vault's record becomes one of its spares.
-
-The destroyed vault's file chunks stay as unreadable ciphertext until the
-decoy writes over them. A vault above the destroyed one (if it was itself a
-decoy) sees its decoy as damaged and keeps to the chunks it owns.
+A duress PIN set before Stage 4d holds the vault's own key (`VK`) in its
+slot: until then the duress PIN destroyed the vault that set it (its record,
+then its index chunks) and opened its decoy in its place, with the
+destroyed vault's space. That behaviour is gone; such a slot now opens the
+same erase. It cannot be rewritten without the duress PIN, so the vault
+says once that the meaning changed and asks for the duress PIN to be set
+again (`duress.erase` in its settings marks a slot written since; the
+notice, once read, sets `duress.notice`).
 
 The duress PIN must differ from every PIN and duress PIN in the container
-(checked the same way as PINs). It goes with the decoy: removing the decoy
-clears it. Moving the vault to another phone clears it too, because the
-duress slot is bound to the old phone's hardware like the PIN slots.
+(checked the same way as PINs). It no longer goes with the decoy. Moving
+the vault to another phone clears it, because the duress slot is bound to
+the old phone's hardware like the PIN slots.
 
 ### 8.4 Transfer slot
 
@@ -426,3 +429,32 @@ PIN slot (since v3.4). A blob left there by the gesture
 version can't open as a duress slot (different key and associated data), so
 it reads as an unused slot, and the app deletes the `k0`–`k3` keystore keys
 on startup, so the blob can no longer be opened by anyone.
+
+## 13. After an erase (Stage 4d)
+
+The eraser (`Eraser.kt`) deletes every keystore key the app holds first
+(`db0`, `db1`, `rc0`, the legacy ones, flutter_secure_storage's): every PIN
+slot and the hardware-cost slot need `db1` or `db0` (§4), so from that
+moment no PIN opens anything, on any phone. Then it overwrites the
+container in place with random bytes (an AES-CTR keystream under a
+throwaway key) and **keeps it at the same size**, so the app still finds a
+container; then the rollback guard's state, waiting recordings, previews,
+the upload queue, the cache and the lock screen's stored counters are
+overwritten and deleted, and background work is cancelled. A flag written
+before anything is destroyed says which step was last done; an interrupted
+erase is finished at the next start (before Flutter runs) or by the upload
+job, and every step is safe to repeat.
+
+The app tells the three states apart without storing anything for it: no
+container (never set up, or data cleared: setup), a container and its keys
+(set up: the cover, whose hidden entrance leads to the PIN screen), a
+container without the keys (erased: the cover only; the hidden entrance
+does nothing and setup is not offered). A random file of the container's
+size reads as a container written before v3.4 whose PINs are all wrong
+(the hardware-cost slot doesn't open), so even a build that ignored the
+state would only ever say "wrong PIN". Clearing the app's data or
+reinstalling removes the file: the app starts at setup.
+
+Overwriting in place is a second layer only: flash storage and its file
+system may write the new bytes to other blocks and keep the old ones for a
+while. What protects is that the keys are gone.

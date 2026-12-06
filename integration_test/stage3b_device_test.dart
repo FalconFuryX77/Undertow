@@ -125,7 +125,9 @@ void main() {
     final session = Provider.of<VaultService>(t.element(find.byTooltip('Lock')), listen: false).session!;
     expect(session.pinSlotRewritten, isTrue, reason: 'upgraded at this unlock');
     expect(find.byKey(const Key('short-pin-hint')), findsOneWidget);
-    expect(find.byKey(const Key('duress-renew-hint')), findsOneWidget);
+    // Stage 4d: first, once, what the duress PIN does now (the renewal
+    // hint waits until that has been read).
+    expect(find.byKey(const Key('duress-meaning-hint')), findsOneWidget);
     await shot(t, 'vault_suggestions');
 
     // This phone

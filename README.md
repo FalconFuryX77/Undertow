@@ -33,11 +33,12 @@ SHA-256 of the signing certificate:
 * **Authenticated encryption.** Files are streamed in 64 KB chunks, each sealed with AES-256-GCM under a per-file key. Any modified, swapped, reordered or truncated chunk is detected and refused, never shown.
 * **One container, no tells.** Every vault and all metadata live in a single pre-allocated file of ciphertext and random filler, with no headers or markers. Its size doesn't track how much you store, and there are always 4 key slots whether 1 or 4 are in use.
 * **Decoys.** A second PIN opens a separate, ordinary-looking vault, and a decoy can have a decoy of its own (up to four vaults). No vault records whether it's "real": each follows the same rules and protects the vaults below it without being able to see the ones above.
-* **Duress PIN** (opt-in, behind a warning). Entered on the lock screen, it erases the vault that set it, for good, and opens its decoy as if it were the only vault.
+* **Duress PIN** (opt-in, behind a warning; since Stage 4d). Typed on the lock screen, it erases everything this app keeps on the phone, every vault and decoy included, and nothing opens: the app goes back to its cover, as when it locks, and from then on it is only the cover. A decoy PIN is different: it opens a second vault.
+* **Erase everything on this phone** (Settings, Erase; needs the vault's PIN again). The same erase. What really erases is that the phone's hardware keys for the vault are deleted first: after that nothing left can be opened, on any phone. The vault file is then overwritten and kept at its size (flash storage may keep old blocks; the deleted keys are what protects). Files exported or shared from the vault, and any copy of the phone made before, are out of reach. To use a vault again on that phone, clear the app's data or reinstall it.
 * **Rollback detection.** Restoring an older copy of the vault file is noticed and reported at the next unlock.
 * **Exports you can find and delete.** An export goes where you choose, and the vault lists it (Settings → What I exported), where the copy can be deleted later.
 * **This phone** (Settings): whether a screen lock is set, where the vault's hardware key lives, which apps can read the screen, which keyboard is in use, and how old the security patch is.
-* **Secure delete.** Deleted files and old index copies are overwritten with random data, and their keys are dropped. (Flash wear-levelling makes the overwrite best effort; the keys are gone either way.)
+* **Secure delete.** Deleted files and old index copies are overwritten with random data, and their keys are dropped. Flash storage and its file system may write the new bytes elsewhere and keep the old blocks for a while, so the overwrite is a second layer at best; what protects is that the keys are gone.
 * **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. Every lock also ends the app's process, so what can't be wiped (text such as the typed PIN) goes with it; the hidden recorder runs apart and carries on. It also locks on app switch or inactivity, and Android's cloud and device-to-device backups are off.
 
 ## Backup ☁️
@@ -58,10 +59,11 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * **Says less on the wire and on the server:** pieces are padded to a few sizes and no longer compressed, and the server keeps dates to the day, not the second (since v3.4).
 
 ### Known limits
-* Nothing here stops someone who forces you to open the *real* vault. Use a decoy, or the duress PIN.
+* Nothing here stops someone who forces you to open the *real* vault. Use a decoy, or the duress PIN (which erases everything on the phone).
 * Someone with a decoy's PIN *and* forensic tools can see hints in its numbers that another vault may exist ([details](docs/CONTAINER_FORMAT.md#11-limits-and-open-items)). A casual look shows nothing.
 * The locked-upload queue and the hidden recorder work for one vault at a time: the one that was open last. If you open the decoy, the real vault uploads and records while locked again only after you next open it. With root, someone can see that a queue exists and how big it is, unless the emergency stop was used first.
-* After an ordinary decoy unlock, recordings still waiting for another vault stay on the phone, sealed. Someone with root can see that they exist. A duress PIN shreds them.
+* After a decoy unlock, recordings still waiting for another vault stay on the phone, sealed. Someone with root can see that they exist. A duress PIN, or Erase everything, deletes them with everything else.
+* New PINs (vault, decoy, duress) are 8 to 10 characters (since Stage 4d). Longer PINs and passphrases set earlier keep working and are never asked to change.
 * Unlock is PIN-only by design: a finger can be pressed to a sensor by force, and it can't tell the real vault from a decoy.
 * The hidden recorder shows up the way Android requires: the green microphone dot while recording (and the camera dot while the capture keys use the camera), and the app listed as running while armed. Photos and videos from the capture keys record no place. If music or a video is playing, the volume keys control that instead. On Samsung phones, set the app's battery use to Unrestricted.
 * A vault notices a backup server that rolls back or alters what it showed that vault before. A new phone being restored has seen nothing yet, so it can't tell an old copy of the backup from the current one.

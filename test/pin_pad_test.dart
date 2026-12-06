@@ -174,7 +174,7 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('setup: keypad only, at least 8 digits, typed twice; the PIN is wiped after use', (t) async {
+  testWidgets('setup: keypad only, 8 to 10 characters, typed twice; the PIN is wiped after use', (t) async {
     phone(t);
     await t.pumpWidget(app(const SetupScreen()));
     await t.pump();
@@ -183,7 +183,7 @@ void main() {
     await typePin(t, '1234567');
     await press(t, find.byKey(const Key('setup-submit')));
     await t.pump();
-    expect(find.textContaining('at least 8 digits'), findsOneWidget);
+    expect(find.text('Use 8 to 10 characters. Letters and symbols make it much stronger.'), findsOneWidget);
 
     await typePin(t, '8');
     await press(t, find.byKey(const Key('setup-submit'))); // Next
@@ -217,7 +217,7 @@ void main() {
     await typePin(t, '123');
     await t.tap(find.byKey(const Key('new-pin-ok')));
     await t.pump();
-    expect(find.text('Use at least 8 digits.'), findsOneWidget);
+    expect(find.text('Use 8 to 10 characters.'), findsOneWidget);
     await typePin(t, '45678');
     await t.tap(find.byKey(const Key('new-pin-ok')));
     await t.pump();
@@ -226,5 +226,32 @@ void main() {
     await t.pumpAndSettle();
     expect(got, Uint8List.fromList('12345678'.codeUnits));
     CryptoPrimitives.wipe(got);
+  });
+
+  testWidgets('a new PIN stops at 10 characters (Stage 4d); the lock screen takes the longer ones set earlier', (t) async {
+    phone(t);
+    Uint8List? got;
+    await t.pumpWidget(app(Builder(
+      builder: (ctx) => TextButton(
+        onPressed: () async => got = await askNewPin(ctx, title: 'Change PIN', hint: 'hint'),
+        child: const Text('go'),
+      ),
+    )));
+    await t.tap(find.text('go'));
+    await t.pumpAndSettle();
+    await typePin(t, '123456789012345');
+    await t.tap(find.byKey(const Key('new-pin-ok')));
+    await t.pump();
+    await typePin(t, '123456789012345');
+    await t.tap(find.byKey(const Key('new-pin-ok')));
+    await t.pumpAndSettle();
+    expect(got, Uint8List.fromList('1234567890'.codeUnits), reason: 'the keypad took ten, no more');
+    CryptoPrimitives.wipe(got);
+    final lock = PinBuffer();
+    for (final c in 'a long passphrase set earlier'.codeUnits) {
+      lock.add(c);
+    }
+    expect(lock.length, 29);
+    lock.dispose();
   });
 }

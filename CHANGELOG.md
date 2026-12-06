@@ -3,6 +3,42 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 4d (unreleased): erasing everything on the phone
+
+- **security** The duress PIN now erases everything this app keeps on the
+  phone: every vault in the container (the real one and every decoy),
+  recordings waiting to be filed, the upload queue and its login, previews,
+  caches and the lock screen's stored counters. Nothing opens; the app
+  goes back to its cover as it does at a lock, and from then on it is only
+  the cover: the hidden entrance does nothing and no setup is offered.
+  Before, it destroyed only the vault that set it and opened that vault's
+  decoy. A duress PIN set by an earlier version does the new thing at
+  once; the vault says so once, and asks for it to be set again (its old
+  slot held the vault's key). It no longer needs a decoy, and no longer
+  goes when the decoy is removed.
+- **Erase everything on this phone**, in Settings, Erase: the same erase,
+  after the vault's PIN is typed again.
+- How the erase works: the hardware keys go first (after that nothing left
+  can be opened, on any phone); then the vault file is overwritten with
+  random bytes and kept at its size; then the rest is overwritten and
+  deleted. Interrupted at any point, it finishes at the next start. Flash
+  storage may keep old blocks, so the overwrite is a second layer; files
+  exported or shared, and a copy of the phone made before, are out of
+  reach. To use a vault on that phone again, clear the app's data or
+  reinstall it.
+- **security** Every PIN typed at the lock screen now costs the same work
+  whether it is the vault's, a decoy's, the duress PIN or wrong: the
+  duress slots are always tried (before, a PIN that opened a vault skipped
+  them; the difference was a few AES-GCM attempts, not hardware work).
+- New PINs (vault, decoy, duress) are 8 to 10 characters. Longer PINs and
+  passphrases set earlier keep working, are never asked to change, and are
+  kept when a vault moves to another phone.
+- Removed with the old duress behaviour: opening a decoy in the destroyed
+  vault's place and the destroyed vault's clean-up afterwards (shredding
+  recordings left for it), the rule that a session opened by the duress
+  PIN released nothing (no such session exists now), the duress PIN's need
+  for a decoy, and its removal with the decoy.
+
 ## Stage 4d (unreleased): what happens to the other phone after a restore
 
 - After a restore, the new phone lists the account's other phones (the

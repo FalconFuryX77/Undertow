@@ -52,7 +52,7 @@ void main() {
     auth = AuthService();
     ends = [];
     vault = VaultService(
-      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, maxPinLength: 64, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
     await vault.create(pin: pb(pin), initialChunks: 16);

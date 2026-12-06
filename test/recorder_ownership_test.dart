@@ -209,33 +209,15 @@ void main() {
     expect(item.tags, isNot(contains(VaultProvider.whileLockedTag)));
   });
 
-  test('after a duress PIN, what the destroyed vault left staged is shredded, and nothing is armed', () async {
-    final s = await open(realPin);
-    await armFromScreen(s);
-    rec.staged['evidence-1'] = rec.armedKey!;
-    rec.staged['evidence-2'] = rec.armedKey!;
-    await vault.lock();
-
-    final d = await open(duressPin);
-    expect(d.openedByDuress, isTrue);
-    expect(rec.armedKey, isNull);
-    expect(rec.staged, isEmpty, reason: 'sealed recordings nobody can open still point at the vault that is gone');
-    expect(await vault.unlockWithPin(pb(realPin)), isNull, reason: 'the duress PIN must have destroyed the real vault');
-  });
-
-  test('a plain decoy unlock never shreds; a duress unlock keeps what the surviving vault can read', () async {
+  test('a decoy unlock never shreds what another vault left staged', () async {
     final s = await open(realPin);
     rec.staged['real-1'] = await RecordingKeys.publicKey(s);
     await vault.lock();
-    var d = await open(decoyPin);
-    expect(d.openedByDuress, isFalse);
+    final d = await open(decoyPin);
     final decoyKey = await RecordingKeys.publicKey(d);
     rec.staged['decoy-1'] = decoyKey;
     await vault.lock();
     expect(rec.staged.keys, containsAll(['real-1', 'decoy-1']));
-
-    d = await open(duressPin);
-    expect(rec.staged.keys, ['decoy-1']);
   });
 
   test('a private key goes to Android only for the staged file it opens', () async {
