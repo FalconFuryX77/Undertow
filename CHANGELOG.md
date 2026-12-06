@@ -356,6 +356,11 @@ version.
   items left would also show what a decoy can't do (a decoy can't give
   back space above it, so it would not shrink where a lone vault would),
   which would tell them apart. Whether and how to give space back is open.
+- Checked on the emulator (`tool/release_test.sh`, a local server through
+  adb reverse): a photo and a video released with the real preview maker,
+  their kept copies opened in the viewer (the photo at 1600 px, the video
+  playing), the offline message, both fetched back byte for byte, and the
+  vault file the same size throughout. Not yet on a real phone.
 
 Fixes found while building it:
 

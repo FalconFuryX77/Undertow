@@ -80,9 +80,10 @@ class KeepSettings {
     required DateTime now,
     Map<String, dynamic> fetched = const {},
     Map<String, dynamic> noPreview = const {},
+    int atLeast = minBytes,
   }) {
     if (e.fileKey == null || e.isReleased || !e.isFile) return false;
-    if (!isMedia(e.item) || e.item.isFavorite || e.byteLength < minBytes) return false;
+    if (!isMedia(e.item) || e.item.isFavorite || e.byteLength < atLeast) return false;
     final f = DateTime.tryParse(fetched[e.item.id] as String? ?? '');
     if (f != null && now.difference(f) < const Duration(days: fetchedDays)) return false;
     if (noPreview[e.item.id] == e.item.updatedAt.toIso8601String()) return false;

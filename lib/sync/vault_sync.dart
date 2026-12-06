@@ -535,6 +535,10 @@ class VaultSync {
   /// release (see SyncEngine.verifyForRelease).
   List<int> Function(int n)? releasePick;
 
+  /// The smallest original released ([KeepSettings.minBytes]); lowered
+  /// only by the device test, whose video fixture is small.
+  int releaseMinBytes = KeepSettings.minBytes;
+
   /// The alarms that say something about what the server holds or shows:
   /// each sets the hold, and while one stands nothing is released.
   static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed'};
@@ -636,7 +640,9 @@ class VaultSync {
     final noPreview = Map<String, dynamic>.from((s.extras[KeepSettings.noPreviewKey] as Map?) ?? const {});
     final chosen = settings.choose(
       s.entries,
-      (e) => previews.wants(e) && KeepSettings.eligible(e, now: now, fetched: fetchedAt, noPreview: noPreview),
+      (e) =>
+          previews.wants(e) &&
+          KeepSettings.eligible(e, now: now, fetched: fetchedAt, noPreview: noPreview, atLeast: releaseMinBytes),
       now: now,
     );
     for (final c in chosen) {
