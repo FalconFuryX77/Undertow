@@ -24,7 +24,7 @@ import 'support/pins.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  const pin = 'device-test-pin-1';
+  const pin = 'device-p1';
   late Directory dir;
 
   VaultService newService() => VaultService(storageDir: () async => dir);
@@ -185,10 +185,10 @@ void main() {
     final realSrc = File('${dir.path}/real.bin')..writeAsBytesSync(List.generate(300000, (i) => (i * 7) % 256));
     await session.importFile(realSrc, meta('real', 'real.bin'));
     await session.upsertItem(meta('note', 'real note').copyWith(category: VaultCategory.note, content: 'evidence'));
-    await timed('create decoy (one Argon2id + index)', () => session.createDecoy(pin: pb('decoy-pin-22')));
+    await timed('create decoy (one Argon2id + index)', () => session.createDecoy(pin: pb('decoy-p22')));
     await svc.lock();
 
-    final d = (await newService().unlockWithPin(pb('decoy-pin-22')))!;
+    final d = (await newService().unlockWithPin(pb('decoy-p22')))!;
     expect(d.hasDecoy, isFalse);
     expect(d.entries, isEmpty);
     // Fill the decoy past its ceiling so it must grow the container on its own.

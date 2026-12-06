@@ -54,7 +54,7 @@ void main() {
     final tmp = await Directory('${(await getTemporaryDirectory()).path}/oldphone_${DateTime.now().microsecondsSinceEpoch}')
         .create();
     final old = VaultService(storageDir: () async => tmp);
-    final s = await old.create(pin: pb('old-phone-pin'), initialChunks: 256);
+    final s = await old.create(pin: pb('old-phone1'), initialChunks: 256);
     final outbox = MemoryOutbox();
     final oldSync = VaultSync(outbox: outbox);
     final rs = VaultSync.newRecoverySecret();
@@ -111,9 +111,9 @@ void main() {
     await t.enterText(find.byKey(const Key('restore-server')), syncServer);
     await t.enterText(find.byKey(const Key('restore-code')), code.toUpperCase());
     await tap(find.byKey(const Key('setup-pin')));
-    await typePin(t, 'new-phone-pin');
+    await typePin(t, 'new-phone1');
     await tap(find.byKey(const Key('setup-submit'))); // Next
-    await typePin(t, 'new-phone-pin');
+    await typePin(t, 'new-phone1');
     await tap(find.byKey(const Key('setup-submit'))); // Restore vault
 
     // Before the vault opens: the other phone, with its days, nothing chosen.

@@ -72,7 +72,7 @@ void main() {
     final staging = Directory(await VaultRecorder.stagingPath());
     final stagedBefore = staging.listSync().map((e) => e.path).toSet();
 
-    const pin = 'camera-test-1';
+    const pin = 'camera-t1';
     final svc = VaultService(storageDir: () async => dir);
     await svc.create(pin: pb(pin), initialChunks: 512);
     final vault = VaultProvider(vaultService: svc);

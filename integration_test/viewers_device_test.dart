@@ -137,7 +137,7 @@ void main() {
     final before = await appFiles(roots, dir);
 
     final svc = VaultService(storageDir: () async => dir);
-    final session = await svc.create(pin: pb('viewers-test-1'), initialChunks: 256);
+    final session = await svc.create(pin: pb('viewers-t1'), initialChunks: 256);
     VaultItem meta(String title) => VaultItem(
           id: title,
           title: title,

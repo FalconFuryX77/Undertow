@@ -84,9 +84,9 @@ void main() {
     }
 
     final file = File('${dir.path}/pin_${DateTime.now().microsecondsSinceEpoch}.bin');
-    final s = await VaultContainer.create(file, crypto, pin: pb('pinned-real-1'), initialChunks: 64);
+    final s = await VaultContainer.create(file, crypto, pin: pb('pinned-r1'), initialChunks: 64);
     final wrongFile = File('${dir.path}/pinw_${DateTime.now().microsecondsSinceEpoch}.bin');
-    final w = await VaultContainer.create(wrongFile, crypto, pin: pb('pinned-wrong-2'), initialChunks: 64);
+    final w = await VaultContainer.create(wrongFile, crypto, pin: pb('pinned-w2'), initialChunks: 64);
     try {
       // ── The app, with the right pin ──
       await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: invite);

@@ -36,7 +36,7 @@ void main() {
     final stagedBefore = staging.listSync().map((e) => e.path).toSet();
 
     final svc = VaultService(storageDir: () async => dir);
-    final session = await svc.create(pin: pb('capture-test-1'), initialChunks: 512);
+    final session = await svc.create(pin: pb('capture-t1'), initialChunks: 512);
     final vault = VaultProvider(vaultService: svc);
     final pub = await RecordingKeys.publicKey(session);
     const keys = TriggerSettings(capture: true);

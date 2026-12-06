@@ -65,7 +65,7 @@ void main() {
     final base = await getTemporaryDirectory();
     final dir = await Directory('${base.path}/release_it_${DateTime.now().microsecondsSinceEpoch}').create(recursive: true);
     final svc = VaultService(storageDir: () async => dir);
-    var s = await svc.create(pin: pb('release-device-1'), initialChunks: 512);
+    var s = await svc.create(pin: pb('release-d1'), initialChunks: 512);
     final container = await svc.containerFile();
 
     VaultItem item(String id, String title, String mime, VaultCategory c) => VaultItem(
@@ -106,7 +106,7 @@ void main() {
 
     // Lock, unlock: still released, kept copies there.
     await svc.lock();
-    s = (await svc.unlockWithPin(pb('release-device-1')))!;
+    s = (await svc.unlockWithPin(pb('release-d1')))!;
     for (final id in ['photo', 'clip']) {
       final rl = s.entryById(id)!.released!;
       say('kept copy of $id: ${rl.previewLength} B ${rl.previewMime}');

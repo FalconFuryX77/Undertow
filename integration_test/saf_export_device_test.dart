@@ -32,7 +32,7 @@ void main() {
     final base = await getTemporaryDirectory();
     final dir = await Directory('${base.path}/saf_${DateTime.now().microsecondsSinceEpoch}').create();
     final svc = VaultService(storageDir: () async => dir);
-    final s = await svc.create(pin: pb('saf-test-pin-1'), initialChunks: 400);
+    final s = await svc.create(pin: pb('saf-test-1'), initialChunks: 400);
     final now = DateTime.now();
     final data = Uint8List.fromList(List.generate(16 * 1024 * 1024, (i) => (i * 7) & 0xff));
     final entry = await s.importBytes(data, VaultItem(id: 'x', title: 'saf-test.bin', category: VaultCategory.document,
@@ -76,7 +76,7 @@ void main() {
     expect(opened, isTrue);
     expect(await export, isA<StateError>(), reason: 'stopped by the lock');
     expect(existsAfterLock, isFalse, reason: 'the half-written document was deleted before the lock completed');
-    final back = (await svc.unlockWithPin(pb('saf-test-pin-1')))!;
+    final back = (await svc.unlockWithPin(pb('saf-test-1')))!;
     expect(ExportLog.records(back).map((r) => r.id), ['one'], reason: 'the stopped export is not listed');
     await svc.lock();
     say('lock during export: document gone when the lock completed, not listed');

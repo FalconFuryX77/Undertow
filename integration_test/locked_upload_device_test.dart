@@ -56,7 +56,7 @@ void main() {
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/lu_${DateTime.now().microsecondsSinceEpoch}.bin');
     final crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
-    var s = await VaultContainer.create(file, crypto, pin: pb('locked-real-1'), initialChunks: 64);
+    var s = await VaultContainer.create(file, crypto, pin: pb('locked-r1'), initialChunks: 64);
     const fast = RetryPolicy(maxAttempts: 2, initialBackoff: Duration(milliseconds: 50), maxBackoff: Duration(milliseconds: 100));
     final sync = VaultSync(retry: fast);
     Future<void> until(Future<bool> Function() ok, String what, {int seconds = 120}) async {
@@ -112,7 +112,7 @@ void main() {
       expect(await c.unlockWithPin(pb('stop-code-77'), onNoMatch: outbox.stopIfMatches), isNull, reason: 'looks like a wrong PIN');
       expect((await outbox.status()).armed, isFalse);
       expect(rc.existsSync(), isFalse, reason: 'queue and state shredded');
-      s = (await c.unlockWithPin(pb('locked-real-1')))!;
+      s = (await c.unlockWithPin(pb('locked-r1')))!;
       expect(await sync.claimQueue(s), isTrue, reason: 'the vault finds its queue gone');
       await online(s);
       expect((await sync.backupAll(s)).uploaded, 1, reason: 'what the queue lost goes directly');
@@ -131,7 +131,7 @@ void main() {
 
       // ── Another vault is opened: nothing of this one's queue is left ──
       final otherFile = File('${dir.path}/lu_other_${DateTime.now().microsecondsSinceEpoch}.bin');
-      final other = await VaultContainer.create(otherFile, crypto, pin: pb('locked-other-2'), initialChunks: 64);
+      final other = await VaultContainer.create(otherFile, crypto, pin: pb('locked-o2'), initialChunks: 64);
       try {
         expect((await outbox.status()).armed, isTrue);
         await sync.claimQueue(other);

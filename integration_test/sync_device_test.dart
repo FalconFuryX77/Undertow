@@ -34,7 +34,7 @@ void main() {
     final base = await getTemporaryDirectory();
     final dir = await Directory('${base.path}/sync_it_${DateTime.now().microsecondsSinceEpoch}').create(recursive: true);
     final svc = VaultService(storageDir: () async => dir);
-    final session = await svc.create(pin: pb('sync-device-test-1'), initialChunks: 512);
+    final session = await svc.create(pin: pb('sync-dev-1'), initialChunks: 512);
 
     VaultItem meta(String id, String title, String mime, VaultCategory c) => VaultItem(
           id: id,
@@ -115,7 +115,7 @@ void main() {
 
     // The account survives a lock: it lives inside the encrypted vault.
     await svc.lock();
-    final again = (await svc.unlockWithPin(pb('sync-device-test-1')))!;
+    final again = (await svc.unlockWithPin(pb('sync-dev-1')))!;
     expect(sync.status(again).account, status.account);
     await svc.lock();
     await dir.delete(recursive: true);
