@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'dart:convert';
 
 import 'package:gesture_unlock/main.dart' as app;
+import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
@@ -33,9 +34,10 @@ const syncInvite = String.fromEnvironment('SYNC_INVITE', defaultValue: 'dev-invi
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  const realPin = 'flow-real-pin';
-  const decoyPin = 'flow-decoy-pin';
-  const duressPin = 'flow-duress-pin';
+  // New PINs are 8 to 10 characters (Stage 4d).
+  const realPin = 'flow-real';
+  const decoyPin = 'flow-decy';
+  const duressPin = 'flow-dure';
   const noteTitle = 'Checkpoint notes';
 
   Future<void> waitFor(
@@ -267,7 +269,8 @@ void main() {
     if (syncServer.isNotEmpty) {
       await tapWhenReady(t, find.byTooltip('Settings'));
       // The row, not the group label above it, which reads 'Backup' too.
-      await tapWhenReady(t, find.widgetWithText(UiRow, 'Backup'));
+      // Below the Erase group (Stage 4d): scrolled to.
+      await scrollToAndTap(t, find.widgetWithText(UiRow, 'Backup'));
       await waitFor(t, find.text('Connect'));
       await settle(t, 500);
       await t.enterText(find.widgetWithText(TextField, 'Server address'), syncServer);
@@ -320,7 +323,8 @@ void main() {
       await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
       await waitFor(t, find.text('Settings'));
       await vaultService.session!.putExtra('sync.alarm', BackupAlarm('junk', 2, DateTime.now()).toJson());
-      await tapWhenReady(t, find.widgetWithText(UiRow, 'Backup'));
+      // Below the Erase group (Stage 4d): scrolled to.
+      await scrollToAndTap(t, find.widgetWithText(UiRow, 'Backup'));
       await waitFor(t, find.byKey(const Key('backup-alarm')));
       expect(find.textContaining('sent the real pieces again'), findsOneWidget);
       await tapWhenReady(t, find.byKey(const Key('backup-alarm-dismiss')));
@@ -388,33 +392,37 @@ void main() {
       await waitFor(t, find.text('Add'));
     }
 
-    // ── A duress PIN, set from Settings: it opens the decoy and erases this
-    //    vault for good ──
+    // ── A duress PIN, set from Settings (Stage 4d: no decoy needed). Typed at
+    //    the lock screen it erases everything on the phone; nothing opens,
+    //    and the app is only the cover from then on ──
     await tapWhenReady(t, find.byTooltip('Settings'));
-    await tapWhenReady(t, find.text('Set up a duress PIN'));
+    await scrollToAndTap(t, find.text('Set up a duress PIN'));
     await confirmPin(t, realPin);
+    await waitFor(t, find.textContaining('Duress PIN: erases everything on this phone; nothing opens.'));
     await tapWhenReady(t, find.byKey(const Key('duress-understood')));
     await newPin(t, duressPin);
     await waitFor(t, find.text('Change duress PIN'), timeout: const Duration(seconds: 30));
     await tapWhenReady(t, find.byIcon(Icons.arrow_back_rounded));
     await waitFor(t, find.text('Add'));
     await lock(t);
+    final size = await container.length();
     await openLockScreen(t);
     await enterPin(t, duressPin);
-    await waitFor(t, find.text('Add'), timeout: const Duration(seconds: 30));
-    expect(find.text(noteTitle), findsNothing);
-    expect(find.text('evidence.png'), findsNothing);
-    await lock(t);
-    await openLockScreen(t);
-    await enterPin(t, realPin);
-    await waitFor(t, find.text('Not recognised.'), timeout: const Duration(seconds: 20));
+    await waitFor(t, find.text('Unlock'), gone: true, timeout: const Duration(seconds: 30));
+    await waitFor(t, find.text('Video Trimmer'));
+    expect(find.text('Not recognised.'), findsNothing);
+    for (var i = 0; i < 300 && await PhoneEraser.pending(); i++) {
+      await settle(t, 200);
+    }
+    expect(await container.length(), size, reason: 'the vault file stays, overwritten, at its size');
+    // The covert entrance does nothing now.
+    final title = find.byKey(const Key('cover-title'));
+    for (var i = 0; i < 3; i++) {
+      await t.tap(title, warnIfMissed: false);
+      await t.pump(const Duration(milliseconds: 120));
+    }
     await settle(t, 1500);
-    await enterPin(t, decoyPin);
-    await waitFor(t, find.text('Add'));
-    expect(find.text(noteTitle), findsNothing);
-
-    await lock(t);
-    // Back on the cover app: protection off once the lock screen is gone.
+    expect(find.text('Unlock'), findsNothing);
     await settle(t, 1500);
     expect(SecurityChannelService.isSecure, isFalse, reason: 'cover app must behave like a normal app');
 

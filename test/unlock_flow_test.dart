@@ -20,6 +20,8 @@ import 'support/pins.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // A passphrase longer than new PINs may be now (Stage 4d): set earlier, it
+  // keeps working (the test container allows it, as earlier versions did).
   const pin = 'correct horse';
 
   late Directory tmp;
@@ -50,7 +52,7 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('unlock_flow');
     auth = AuthService();
     vault = VaultService(
-      crypto: VaultCrypto(minPinLength: 1, 
+      crypto: VaultCrypto(minPinLength: 1, maxPinLength: 64, 
         binding: FixedDeviceBinding(),
         pinParams: KdfParams.testing,
         growChunks: 8,
@@ -281,7 +283,7 @@ void main() {
   test('a fresh install with no container reports not set up', () async {
     final empty = await Directory.systemTemp.createTemp('empty');
     final v = VaultService(
-      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding()),
+      crypto: VaultCrypto(minPinLength: 1, maxPinLength: 64, binding: FixedDeviceBinding()),
       storageDir: () async => empty,
     );
     expect(await v.isSetUp(), isFalse);
@@ -304,7 +306,7 @@ void main() {
 
   test('wrong-device binding means even the right PIN fails', () async {
     final other = VaultService(
-      crypto: VaultCrypto(minPinLength: 1, 
+      crypto: VaultCrypto(minPinLength: 1, maxPinLength: 64, 
         binding: FixedDeviceBinding(CryptoPrimitives.randomBytes(32)),
         pinParams: KdfParams.testing,
       ),

@@ -12,6 +12,7 @@ import 'package:gesture_unlock/sync/auto_backup.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
+import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'support/pins.dart';
@@ -73,12 +74,17 @@ void main() {
     expect(outbox.queue, isEmpty);
   });
 
-  test('a duress PIN leaves none either', () async {
+  test('a duress PIN opens nothing: the eraser takes the queue with everything else (Stage 4d)', () async {
     await leaveQueue();
-    final d = await vault.unlockWithPin(pb(duressPin));
-    expect(d!.openedByDuress, isTrue);
-    await eventually(() => outbox.state == null, 'the destroyed vault’s queue to be wiped');
-    expect(outbox.queue, isEmpty);
+    var erased = 0;
+    final before = PhoneEraser.erase;
+    PhoneEraser.erase = () async => erased++;
+    addTearDown(() => PhoneEraser.erase = before);
+    await expectLater(vault.unlockWithPin(pb(duressPin)), throwsA(isA<PhoneErasedException>()));
+    expect(erased, 1);
+    expect(vault.session, isNull, reason: 'no vault opened');
+    // On the phone the eraser shreds the queue (Eraser.kt, EraserTest);
+    // nothing in Dart opened a vault that could have touched it.
   });
 
   test('a wrong PIN touches nothing', () async {

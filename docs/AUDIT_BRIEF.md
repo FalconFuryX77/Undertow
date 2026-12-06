@@ -37,13 +37,15 @@ Who it's for and what they face: [THREAT_MODEL.md](THREAT_MODEL.md).
    can only add to the backup, never read or delete.
 8. **Crash safety.** A crash at any point leaves every vault openable with
    its previous or new state (including while hosting a decoy, which moves
-   files, and while a duress PIN destroys a vault).
+   files). Since Stage 4d a duress PIN opens nothing and the app erases
+   everything (`Eraser.kt`): every step can be interrupted and finishes at
+   the next start.
 
 ## Where to look first
 
 | Area | Code | Why |
 |---|---|---|
-| Container and allocation | `lib/vault/vault_container.dart`, `lib/vault/vault_index.dart` | Format 2's rule that no vault writes into another's space, the decoy chain, relocation, duress |
+| Container and allocation | `lib/vault/vault_container.dart`, `lib/vault/vault_index.dart` | Format 2's rule that no vault writes into another's space, the decoy chain, relocation, the duress slot |
 | Keys and device binding | `lib/vault/crypto_primitives.dart`, `lib/vault/platform_keys.dart`, `MainActivity.kt` (keystore, bulk AES-GCM) | Argon2id parameters, HMAC under a StrongBox key, nonce handling in the native batch path |
 | Recording while locked | `RecordingFormat.kt`, `RecorderService.kt`, `lib/recorder/vault_recorder.dart` | Hybrid encryption to the vault's public key, staging format v2, key rotation |
 | Camera and video export | `VaultCamera.kt`, `PlaceTracker.kt`, `Mp4Export.kt` | Metadata kept as evidence (EXIF, MP4 time/place/phone), two-pass MP4 writer over sealed staging |

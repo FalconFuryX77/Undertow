@@ -468,8 +468,8 @@ each: a backup connected, no alarm about the server standing, no alarm
 hold (rollback, junk, untrusted, unserved and changed stop releasing until
 the setting is chosen again, which survives a lock; a refused pin,
 certificate or Orbot doesn't, since nothing was sent), no
-"Start over" pending, not a session opened by the duress PIN, not a vault
-file found rolled back, `verifyForRelease` passed, and the container's own
+"Start over" pending, not a vault file found rolled back (until Stage 4d
+also: not a session opened by the duress PIN, which now opens nothing), `verifyForRelease` passed, and the container's own
 check of the content. A failed spot check raises its own alarm
 (`unserved`) and ends the run. At each online backup, released items are
 kept in step: a stale proof is moved on (`currentReleaseProof`); a rename,
@@ -563,8 +563,9 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
 - **It belongs to the vault that was open last** (v3.3). At every unlock,
   before anything else and without the network, a queue the opened vault
   didn't set up is wiped exactly as the emergency stop wipes it. So once a
-  vault has been opened, by its PIN or by a duress PIN, no queue, login or
-  stop code on the phone belongs to any other vault. The cost: after the
+  vault has been opened by its PIN, no queue, login or stop code on the
+  phone belongs to any other vault. (A duress PIN, since Stage 4d, opens
+  nothing and erases the queue with everything else.) The cost: after the
   decoy has been opened, the real vault uploads only while open until it is
   next unlocked, when it sends directly what its queue had held and sets the
   queue up again. (Until v3.3 the first vault to arm the queue kept it, a

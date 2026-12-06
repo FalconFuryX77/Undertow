@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
 import '../models/vault_state.dart';
+import '../navigation/vault_routes.dart' show clearVaultFromScreen;
 import '../services/auth_service.dart';
 import '../services/security_channel_service.dart';
 import '../services/shake_detector.dart';
@@ -31,8 +32,19 @@ class UnlockProvider extends ChangeNotifier {
 
   UnlockState state = UnlockState.locked;
 
-  bool _isSetupComplete = false;
-  bool get isSetupComplete => _isSetupComplete;
+  VaultState _vaultState = VaultState.none;
+
+  /// A container is there (set up, or erased: see [VaultState]).
+  bool get isSetupComplete => _vaultState != VaultState.none;
+
+  /// Everything on the phone was erased (Stage 4d): the app is only the
+  /// cover. Its hidden entrance does nothing, and setup is not offered.
+  bool get isErased => _vaultState == VaultState.erased;
+
+  /// Whether [isSetupComplete] and [isErased] have been read yet (just
+  /// after start they haven't: the hidden entrance waits for them).
+  bool get stateKnown => _stateKnown;
+  bool _stateKnown = false;
 
   /// A vault was unlocked from the lock screen. Which one is never said:
   /// every vault looks and behaves the same.
@@ -78,7 +90,8 @@ class UnlockProvider extends ChangeNotifier {
   }
 
   Future<void> _init() async {
-    _isSetupComplete = await _vault.isSetUp();
+    _vaultState = await _vault.state();
+    _stateKnown = true;
     await reloadSettings();
 
     _failedAttempts = await _authService.getFailedAttempts();
@@ -222,6 +235,13 @@ class UnlockProvider extends ChangeNotifier {
         await _onSuccessfulUnlock();
         return true;
       }
+    } on PhoneErasedException {
+      // The duress PIN (Stage 4d): everything was erased. No failed attempt
+      // is counted (nothing is written for the lock screen any more), no
+      // vibration: the app goes back to its cover the way it does at every
+      // lock, and its process ends.
+      _onErased();
+      return false;
     } on KeystoreUnavailableException {
       // Not a wrong PIN: the phone's keystore failed. Counting it would let
       // a flaky keystore lock the owner out of a vault it can't even test.
@@ -242,6 +262,34 @@ class UnlockProvider extends ChangeNotifier {
       }
     }
     return false;
+  }
+
+  // ─── Erasing (Stage 4d) ──────────────────────────────────
+
+  /// "Erase everything on this phone", from inside the vault (after its PIN
+  /// was typed again): the vault closes, everything is erased, and the app
+  /// goes back to its cover as at a lock.
+  Future<void> eraseEverything() async {
+    _inactivityTimer?.cancel();
+    _suppressedPauseTimer?.cancel();
+    _stopShakeWatch();
+    try {
+      await _vault.eraseEverything();
+    } catch (_) {
+      // See VaultService.unlockWithPin: the eraser's flag finishes it at
+      // the next start.
+    }
+    _onErased();
+  }
+
+  void _onErased() {
+    shortPinSuggested = false;
+    _vaultState = VaultState.erased;
+    state = UnlockState.locked;
+    _lockoutTimer?.cancel();
+    clearVaultFromScreen();
+    notifyListeners();
+    unawaited(_endAfterLock(Future.value()));
   }
 
   // ─── Unlock Success / Failure ────────────────────────────
@@ -423,7 +471,8 @@ class UnlockProvider extends ChangeNotifier {
   /// Called when setup has created the vault. The new vault is left
   /// unlocked; the setup screen navigates into it itself.
   Future<void> onSetupComplete() async {
-    _isSetupComplete = true;
+    _vaultState = VaultState.setUp;
+    _stateKnown = true;
     if (_vault.isUnlocked) {
       await _onSuccessfulUnlock(announce: false);
     } else {
