@@ -535,13 +535,17 @@ class VaultSync {
   /// release (see SyncEngine.verifyForRelease).
   List<int> Function(int n)? releasePick;
 
+  /// The alarms that say something about what the server holds or shows:
+  /// each sets the hold, and while one stands nothing is released.
+  static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed'};
+
   /// Whether a release may go ahead now, checked before every item.
   bool _mayRelease(VaultSession s) =>
       s.isOpen &&
       status(s).isConnected &&
       keepSettings(s).mode != KeepMode.everything &&
       !keepSettings(s).hold &&
-      alarms(s).isEmpty &&
+      !alarms(s).any((a) => holdKinds.contains(a.kind)) &&
       !startOverPending(s) &&
       !s.openedByDuress &&
       !s.rolledBack;
@@ -586,9 +590,15 @@ class VaultSync {
       try {
         final p = await engine.commitMetaOnly(e.item.id, meta);
         await s.replaceReleaseProof(e.item.id, manifestId: p.manifestId, version: p.version, mac: p.mac, size: p.size);
-      } on StateError {
-        if (!s.isOpen) rethrow;
-        changed.add(e.item.id);
+      } on MetaOnlyRefused catch (x) {
+        switch (x.reason) {
+          case MetaOnlyRefusal.moved:
+            changed.add(e.item.id); // another phone replaced or deleted it
+          case MetaOnlyRefusal.piecesMissing:
+            await _raise(s, 'unserved', 1); // the server lost what it held
+          case MetaOnlyRefusal.notCommitted:
+            break; // nothing to build on yet: a later backup
+        }
       }
     }
     // 1, continued: tell the user, and bring back what can still be.
@@ -808,12 +818,16 @@ class VaultSync {
     all
       ..removeWhere((a) => a.kind == kind)
       ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
-    // Any alarm stops releasing originals until the user chooses again
-    // (not merely until the alarm is read).
+    // An alarm about what the server holds or shows stops releasing
+    // originals until the user chooses again (not merely until the alarm
+    // is read). A refused pin or certificate, or the wrong Orbot, sent
+    // nothing, and a release only ever follows a verified backup over the
+    // right connection: those don't.
     final keep = keepSettings(s);
     await s.putExtras({
       _alarmKey: [for (final a in all) a.toJson()],
-      KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+      if (holdKinds.contains(kind))
+        KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
     });
   }
 

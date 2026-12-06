@@ -180,6 +180,28 @@ enum ReleaseRefusal {
   spotCheckFailed,
 }
 
+/// Why [SyncEngine.commitMetaOnly] would not record a new version.
+enum MetaOnlyRefusal {
+  /// The version this phone committed is no longer the only current one:
+  /// another phone replaced or deleted it.
+  moved,
+
+  /// The server lacks pieces of the version: it did not keep what it held.
+  piecesMissing,
+
+  /// This phone never committed the file (or not this version yet): there
+  /// is nothing to build on now; a later backup may.
+  notCommitted,
+}
+
+class MetaOnlyRefused implements Exception {
+  final MetaOnlyRefusal reason;
+  final String message;
+  const MetaOnlyRefused(this.reason, this.message);
+  @override
+  String toString() => 'MetaOnlyRefused($reason): $message';
+}
+
 /// What a released item must keep to fetch and check its original from
 /// the backup on its own (no log needed).
 class ReleaseProof {
@@ -1285,8 +1307,9 @@ class SyncEngine {
   /// content the phone no longer holds): a manifest with the same pieces,
   /// then the log record. Online with this device's full login only, never
   /// queued, and only while that version is still the current one and its
-  /// pieces are on the server ([StateError] otherwise). A run cut off is
-  /// finished by calling again with the same [meta].
+  /// pieces are on the server (otherwise [MetaOnlyRefused], saying which).
+  /// Without the full login: [StateError] (the caller's mistake). A run cut
+  /// off is finished by calling again with the same [meta].
   ///
   /// Returns the proof of the version now current (its manifest is new):
   /// a released item must keep that one, since the version it held is
@@ -1296,9 +1319,11 @@ class SyncEngine {
     final j = await journal.load();
     final jobs = (j['jobs'] as Map?)?.cast<String, dynamic>() ?? {};
     var job = (jobs[fileId] as Map?)?.cast<String, dynamic>();
-    if (job == null) throw StateError('$fileId was never backed up from this phone');
+    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId was never backed up from this phone');
     final resuming = job['state'] != 'committed' && job['metaOnly'] == true && jsonEncode(job['meta']) == jsonEncode(meta);
-    if (!resuming && job['state'] != 'committed') throw StateError('$fileId is not committed');
+    if (!resuming && job['state'] != 'committed') {
+      throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId is not committed');
+    }
     final unchanged = !resuming && jsonEncode(job['meta']) == jsonEncode(meta);
     final base = resuming ? job['parent'] as String : job['version'] as String;
     final versions = (await history())[fileId] ?? const <BackupVersion>[];
@@ -1317,11 +1342,13 @@ class SyncEngine {
         final m = await manifestOf(heads.single.manifestId);
         return ReleaseProof(heads.single.manifestId, heads.single.version, m.mac, m.size);
       }
-      throw StateError('$fileId changed in the backup since this phone committed it');
+      throw MetaOnlyRefused(MetaOnlyRefusal.moved, '$fileId changed in the backup since this phone committed it');
     }
     final old = await manifestOf(heads.single.manifestId);
     final missing = await _withRetry(() => api.missing([for (final p in old.pieces) p.$1]), () {});
-    if (missing.isNotEmpty) throw StateError('the server is missing ${missing.length} pieces of $fileId');
+    if (missing.isNotEmpty) {
+      throw MetaOnlyRefused(MetaOnlyRefusal.piecesMissing, 'the server is missing ${missing.length} pieces of $fileId');
+    }
     if (!resuming) {
       job = {
         'version': hex(randomBytes(16)),

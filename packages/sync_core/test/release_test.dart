@@ -312,12 +312,15 @@ void main() {
     final m = await engine.manifestOf((await engine.liveFiles()).single.manifestId);
     await sql('delete from pieces where account_id=? and id=?', [id.account, m.pieces.last.$1]);
     await expectLater(engine.commitMetaOnly('f', {...meta, 'title': 'y'}),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('missing'))));
+        throwsA(isA<MetaOnlyRefused>().having((e) => e.reason, 'reason', MetaOnlyRefusal.piecesMissing)));
     // The version moved on (deleted in the backup).
     final version = ((journal.data['jobs'] as Map)['f'] as Map)['version'] as String;
     await engine.deleteVersions('f', [version]);
     await expectLater(engine.commitMetaOnly('f', {...meta, 'title': 'z'}),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('changed in the backup'))));
+        throwsA(isA<MetaOnlyRefused>().having((e) => e.reason, 'reason', MetaOnlyRefusal.moved)));
+    // Never committed from this phone: neither.
+    await expectLater(engine.commitMetaOnly('nope', meta),
+        throwsA(isA<MetaOnlyRefused>().having((e) => e.reason, 'reason', MetaOnlyRefusal.notCommitted)));
   });
 
   test('the proof to hold now: the same; the new one after a rename this phone made; none after another phone', () async {

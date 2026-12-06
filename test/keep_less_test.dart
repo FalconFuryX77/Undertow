@@ -127,6 +127,17 @@ void main() {
     return (sync, s, rs);
   }
 
+  Future<void> serverSql(String sql, List<String> args) async {
+    final r = await Process.run('python', [
+      '-c',
+      'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(sys.argv[2], sys.argv[3:]); c.commit()',
+      '${serverData.path}/sync.db',
+      sql,
+      ...args,
+    ]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+  }
+
   Future<(SyncEngine, SyncApi)> engineOn(VaultSession s, {JournalStore? journal}) async {
     final identity = SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map));
     final api = SyncApi(serverUrl);
@@ -219,11 +230,28 @@ void main() {
       await s.close();
     });
 
-    test('an alarm standing', () async {
+    for (final kind in VaultSync.holdKinds) {
+      test('an alarm standing about what the server holds: $kind', () async {
+        final (sync, s) = await ready();
+        await s.putExtra('sync.alarm', [BackupAlarm(kind, 1, DateTime.now()).toJson()]);
+        await sync.backupAll(s);
+        expect(released(s), isEmpty);
+        await s.close();
+      });
+    }
+
+    test('a refused pin, certificate or Orbot neither blocks releasing nor sets the hold', () async {
       final (sync, s) = await ready();
-      await s.putExtra('sync.alarm', [BackupAlarm('cert', 1, DateTime.now()).toJson()]);
+      await s.putExtra('sync.alarm', [
+        BackupAlarm('pin', 1, DateTime.now()).toJson(),
+        BackupAlarm('orbot', 1, DateTime.now()).toJson(),
+      ]);
+      // The locked phone's sender met a Wi-Fi login page: raised by this backup.
+      (sync.outbox as MemoryOutbox).state!['refused'] = 'cert';
       await sync.backupAll(s);
-      expect(released(s), isEmpty);
+      expect(VaultSync.alarms(s).map((a) => a.kind).toSet(), {'pin', 'orbot', 'cert'});
+      expect(VaultSync.keepSettings(s).hold, isFalse);
+      expect(released(s), {'v'});
       await s.close();
     });
 
@@ -342,6 +370,63 @@ void main() {
     await sync.fetchBack(s, 'v');
     expect(await s.readAll(s.entryById('v')!), video);
     await s.close();
+  });
+
+  group('a released item renamed when the backup refuses a new version', () {
+    Future<(VaultSync, VaultSession, Uint8List)> releasedRenamed(int seed) async {
+      final (sync, s, _) = await connected();
+      final video = noise(2 * mb, seed);
+      await s.importBytes(video, media('v', 'video/mp4'));
+      await sync.backupAll(s);
+      await sync.setKeep(s, KeepMode.previewsOnly);
+      await sync.backupAll(s);
+      expect(released(s), {'v'});
+      await s.upsertItem(s.entryById('v')!.item.copyWith(title: 'renamed.mp4'));
+      return (sync, s, video);
+    }
+
+    Future<void> editJob(VaultSession s, void Function(Map<String, dynamic> jobs) f) async {
+      final store = VaultJournalStore(s);
+      final j = await store.load();
+      final jobs = Map<String, dynamic>.from((j['jobs'] as Map?) ?? const {});
+      f(jobs);
+      j['jobs'] = jobs;
+      await store.save(j);
+    }
+
+    test('the version moved on: a changed alarm, and the original fetched back', () async {
+      final (sync, s, video) = await releasedRenamed(101);
+      // This phone's journal says it committed a version the backup never had.
+      await editJob(s, (jobs) => (jobs['v'] as Map)['version'] = 'f' * 32);
+      final r = await sync.backupAll(s);
+      expect(VaultSync.alarms(s).map((a) => a.kind), ['changed']);
+      expect(r.fetchedBack, 1);
+      expect(await s.readAll(s.entryById('v')!), video);
+      await s.close();
+    });
+
+    test('pieces missing on the server: unserved, not changed, nothing fetched', () async {
+      final (sync, s, _) = await releasedRenamed(102);
+      final (engine, api) = await engineOn(s);
+      final m = await engine.manifestOf((await engine.liveFiles()).firstWhere((f) => f.fileId == 'v').manifestId);
+      api.close();
+      await serverSql('delete from pieces where account_id=? and id=?', [sync.status(s).account!, m.pieces.first.$1]);
+      final r = await sync.backupAll(s);
+      expect(VaultSync.alarms(s).map((a) => a.kind), ['unserved']);
+      expect(r.fetchedBack, 0);
+      expect(s.entryById('v')!.isReleased, isTrue);
+      await s.close();
+    });
+
+    test('never committed from this phone: no alarm, left for a later backup', () async {
+      final (sync, s, _) = await releasedRenamed(103);
+      await editJob(s, (jobs) => jobs.remove('v'));
+      final r = await sync.backupAll(s);
+      expect(VaultSync.alarms(s), isEmpty);
+      expect(r.fetchedBack, 0);
+      expect(s.entryById('v')!.isReleased, isTrue);
+      await s.close();
+    });
   });
 
   test('another phone deletes a released item: an alarm, the original fetched back and kept, said once', () async {
