@@ -179,6 +179,17 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        // An erase that was interrupted (Stage 4d) is finished before
+        // Flutter starts: the keys go now, before Dart could open the
+        // container; the rest (overwriting it) carries on in the background.
+        Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
+        super.onCreate(savedInstanceState)
+    }
+
+    /** Erasing (Stage 4d): one at a time, off the platform thread. */
+    private val erasing = Executors.newSingleThreadExecutor()
+
     // By default Flutter reads engine switches from the launching intent,
     // which any app on the phone can send. Some of them make the engine
     // write what it draws to disk. Take none.
@@ -385,6 +396,48 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // Stage 4d: erases everything (see Eraser). Answers once the keys are
+        // gone (after that nothing can be read); the rest goes on behind.
+        MethodChannel(messenger, "app.vault/erase").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "erase" -> erasing.execute {
+                    val target = Eraser.OnPhone(applicationContext)
+                    try {
+                        Eraser(target).runThroughKeys()
+                        mainHandler.post { result.success(true) }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("erase", e.javaClass.simpleName, null) }
+                        return@execute
+                    }
+                    try {
+                        Eraser(target).run()
+                    } catch (_: Throwable) {
+                        // Finished at the next start (the flag stays).
+                    }
+                }
+                // Device tests: whether an erase is still unfinished.
+                "pending" -> result.success(Eraser.pending(Eraser.OnPhone(applicationContext)))
+                // Device tests, debug builds only: an erase stopped right
+                // after the keys are gone (as if the phone went off then),
+                // and what the next start does about it (the same code as
+                // onCreate).
+                "eraseThroughKeys", "resumeAsAtStart" -> {
+                    if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+                        result.notImplemented()
+                    } else {
+                        val target = Eraser.OnPhone(applicationContext)
+                        if (call.method == "eraseThroughKeys") {
+                            Eraser(target).runThroughKeys()
+                        } else {
+                            Eraser.resumeAtStart(target, erasing)
+                        }
+                        result.success(true)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(messenger, KEYS_CHANNEL).setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -394,6 +447,12 @@ class MainActivity : FlutterActivity() {
                         HardwareKey.chain(keyStore, call.argument<ByteArray>("data")!!, call.argument<Int>("rounds")!!)
                     }
                     "hwMeasure" -> onKeyThread(result) { HardwareKey.measureRoundNanos(keyStore) }
+                    // Whether the hardware keys a vault needs exist (Stage
+                    // 4d: a container without them is an erased one). Makes
+                    // no key.
+                    "keysPresent" -> onKeyThread(result) {
+                        keyStore.containsAlias(DEVICE_HMAC_ALIAS) || keyStore.containsAlias(HardwareKey.ALIAS)
+                    }
                     "gcmSealChunks" -> inBackground(result) {
                         gcmSealChunks(
                             call.argument<ByteArray>("key")!!,
