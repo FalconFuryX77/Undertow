@@ -3,6 +3,23 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 4d (unreleased): erasing a phone remotely (in progress)
+
+- Server and protocol: erase orders signed with the recovery key (checked
+  by the server before it stores one), handed to a revoked phone at its
+  check-in; order-only logins; receipts; cancelling; an order not yet
+  handed out outlives a closed account ("Start over") for the logins that
+  can still ask for it. Every check-in answer has one size.
+- The phone keeps the recovery public key it checks orders against, taken
+  only while it holds the recovery code and the server accepted it; a
+  vault whose backup was set up earlier asks once, inside the vault, for
+  the code. It makes an erase-receipt key and writes its public half into
+  its own backup log records. Its remote-erase settings (check-in every 1,
+  3, 6, 12 or 24 hours; how long to keep trying to send the receipt; how
+  long to keep listening without the vault being opened online; "This
+  phone cannot be erased remotely") are kept in the vault and handed to
+  the locked queue. Nothing on the phone acts on an order yet.
+
 ## Stage 4d (unreleased): erasing everything on the phone
 
 - **security** The duress PIN now erases everything this app keeps on the

@@ -264,7 +264,10 @@ device key.
 | `POST /v1/devices` | Register a device. Authorised by a recovery-key signature or a one-time pairing code |
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
 | `POST …/devices/{id}/restrict` | Stage 4d, "revoke after it has sent what it holds" (recovery-key signature): no full login from then on (no reading, listing, deleting, or renewing the upload login); the device's upload-only logins keep working until the last of them expires, or until it reports its queue empty; then it is revoked. A device with no upload login is revoked at once |
-| `POST /v1/checkin` | Stage 4d: the locked phone's queue reports `{"queue": "empty"}` with its upload-only login after a pass that emptied it. A restricted device is revoked then and answered `410`. Unknown fields are ignored (the next stage adds to it) |
+| `POST /v1/checkin` | Stage 4d: the locked phone's check-in, `{"queue": "empty"}` or `{"queue": "waits"}` (one size), with any of its logins (full, upload-only, order-only). A restricted device that reports its queue empty is revoked then. A revoked device with an erase order waiting gets the order; without one, `410`. Every other answer is `{"order": ""}`. Every 200 answer is 256 bytes of JSON, with an order or without |
+| `POST /v1/auth/order-token` · `DELETE …` | Stage 4d: a login that can only check in and send a receipt, for the locked phone to listen for an erase order with; lasts the days the phone asks (its "listen" setting), at most `SYNC_ORDER_TOKEN_MAX_DAYS` (365) |
+| `POST /v1/accounts/{id}/devices/{d}/order` · `DELETE …` | Stage 4d: an erase order (recovery-key signature on the request, and the order itself signed with a recovery key, checked by the server before it stores anything): revokes the device now or once it has sent what it holds, and once revoked hands it the order at its next check-in. A newer order replaces one not yet handed out. `DELETE` cancels one not yet handed out (the revocation stays) |
+| `POST /v1/orders/{id}/receipt` | Stage 4d: the erased phone's receipt for an order it was handed, with any of its logins; kept as sent (the first), with its day. Only the new phone can check it |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
 | `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others. An upload-only login is told only which are missing (Stage 4b: and `GET /v1/uploads/{id}`, `PUT`, `PATCH` no longer tell it the size or digest of a stored piece) |
@@ -675,6 +678,34 @@ until the next unlock. What a 410 tells a network observer: nothing the
 status code itself shows (it is inside TLS); the size of the answer differs
 from a 401's by a few bytes, and the phone then stops connecting, which
 anyone watching its traffic could notice. The server learns nothing new.
+
+**Erase orders (Stage 4d, server and protocol).** Formats, in
+`server/app/orders.py` and `packages/sync_core/lib/src/orders.dart`:
+
+    order   = account(16) | device(16) | order id(16) | mode(1) | flags(1)
+              | valid until (u32 days since 1970, UTC) | Ed25519 signature(64)
+              signed over "undertow/erase-order/v1" | the first 54 bytes
+    receipt = account(16) | device(16) | order id(16) | steps(1) | Ed25519 signature(64)
+              signed over "undertow/erase-receipt/v1" | the first 49 bytes
+
+An order is signed with the account's recovery key: only the holder of the
+recovery code can make one, and the phone checks it against the recovery
+public key it was given while it held the code (at connect, at a restore,
+at Start over, or at any prompt for the code the server accepted; a vault
+set up earlier asks once for the code, inside the vault). It names the
+account, the device and the last day it may be carried out, so it can't be
+moved to another device or kept for later than that. A receipt is signed
+with the old phone's receipt key, whose public half that phone writes into
+its own (sealed) backup log records (`{"t": "rk", "f": "~receipt-key",
+"v": <hex>}`; engines before Stage 4d skip it, checked with
+`tool/old_engine_reads_new_log.sh`), so the server can neither forge a
+receipt nor swap the key. When the account is closed ("Start over") with
+an order not yet handed out, the server keeps that order, and nothing else,
+under the hashes of the device's remaining logins until they expire; a
+receipt sent then is taken and kept nowhere.
+
+The phone's side (the check-in, the check of the order, the erase and the
+receipt) is the next step; until then no phone acts on an order.
 
 **Released items (Stage 4c).** A phone that is revoked or being revoked can
 no longer fetch the full size of items it kept only as a preview. They stay

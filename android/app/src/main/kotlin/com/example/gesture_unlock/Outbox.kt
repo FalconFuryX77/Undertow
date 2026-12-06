@@ -166,6 +166,7 @@ class Outbox(context: Context) {
                                 call.argument<ByteArray>("stop"),
                                 call.argument<List<String>>("pins") ?: emptyList(),
                                 call.argument<String>("torSigner"),
+                                call.argument<Map<String, Any?>>("listen"),
                             )
                             null
                         }
@@ -226,6 +227,7 @@ class Outbox(context: Context) {
             "bytes" to pendingBytes(s),
             "cap" to cap(),
             "stop" to s.has("stop"),
+            "listening" to s.has("listen"),
             "tor" to s.optBoolean("tor"),
             // A refusal the background job met, for the vault to show: "pin"
             // (the server's key is not the pinned one), "cert" (a certificate
@@ -245,8 +247,14 @@ class Outbox(context: Context) {
         stop: ByteArray?,
         pins: List<String>,
         torSigner: String?,
+        listen: Map<String, Any?>?,
     ) {
         val s = load() ?: JSONObject()
+        // Stage 4d: what the queue listens for an erase order with (the
+        // account and device, the recovery public key, an order-only login,
+        // the receipt key's seed, the phone's check-in and retry settings).
+        // Sealed with the rest of the state under rc0. Not used yet.
+        if (listen != null) s.put("listen", JSONObject(listen)) else s.remove("listen")
         s.put("server", server.substringBefore('#').trimEnd('/'))
         s.put("tor", tor)
         s.put("pins", JSONArray(pins))

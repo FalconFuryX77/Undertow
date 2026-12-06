@@ -26,6 +26,9 @@ class OutboxStatus {
   /// `revoked` (Stage 4d): the server said this phone is revoked; the
   /// sender stopped for good (a revoked phone can't arm it again).
   final String? refused;
+
+  /// Stage 4d part 2: the queue also listens for an erase order.
+  final bool listening;
   const OutboxStatus({
     this.supported = true,
     this.armed = false,
@@ -37,6 +40,7 @@ class OutboxStatus {
     this.hasStopCode = false,
     this.tor = false,
     this.refused,
+    this.listening = false,
   });
 }
 
@@ -67,6 +71,7 @@ abstract class Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   });
 
   /// False when the queue is full: the rest waits for the next unlock.
@@ -114,6 +119,7 @@ class PlatformOutbox implements Outbox {
       hasStopCode: m['stop'] == true,
       tor: m['tor'] == true,
       refused: m['refused'] as String?,
+      listening: m['listening'] == true,
     );
   }
 
@@ -127,8 +133,10 @@ class PlatformOutbox implements Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   }) =>
       _ch.invokeMethod<void>('arm', {
+        'listen': listen,
         'server': server,
         'pins': pins,
         'torSigner': torSigner,
@@ -212,6 +220,7 @@ class MemoryOutbox implements Outbox {
       hasStopCode: s['stop'] != null,
       tor: s['tor'] == true,
       refused: s['refused'] as String?,
+      listening: s['listen'] != null,
     );
   }
 
@@ -225,9 +234,11 @@ class MemoryOutbox implements Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   }) async {
     state = {
       ...?state,
+      'listen': listen,
       'server': server,
       'pins': pins,
       'torSigner': torSigner,

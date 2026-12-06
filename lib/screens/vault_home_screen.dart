@@ -17,7 +17,10 @@ import '../providers/vault_provider.dart';
 import '../util/format.dart';
 import 'file_viewer_screen.dart';
 import 'note_editor_screen.dart';
+import 'backup_screen.dart' show askBackupRecoveryCode;
 import 'settings_screen.dart';
+import '../sync/vault_sync.dart';
+import '../vault/crypto_primitives.dart';
 import '../services/picked_copies.dart';
 import '../vault/pin_policy.dart';
 
@@ -25,7 +28,11 @@ import '../vault/pin_policy.dart';
 class _Suggestion extends StatelessWidget {
   final String text;
   final VoidCallback onDismiss;
-  const _Suggestion({super.key, required this.text, required this.onDismiss});
+
+  /// An optional action, as a text button under the line.
+  final String? action;
+  final VoidCallback? onAction;
+  const _Suggestion({super.key, required this.text, required this.onDismiss, this.action, this.onAction});
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -36,7 +43,18 @@ class _Suggestion extends StatelessWidget {
             child: Icon(Icons.info_outline_rounded, size: 16, color: Ui.ink3),
           ),
           const SizedBox(width: 8),
-          Expanded(child: Text(text, style: Ui.detail())),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(text, style: Ui.detail()),
+              if (action != null)
+                TextButton(
+                  key: const Key('suggestion-action'),
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+                  onPressed: onAction,
+                  child: Text(action!),
+                ),
+            ]),
+          ),
           IconButton(
             key: const Key('suggestion-dismiss'),
             visualDensity: VisualDensity.compact,
@@ -338,6 +356,35 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               text: 'Your PIN is shorter than ${PinPolicy.minLength} digits. A longer one is much harder to '
                   'guess: Settings, Change PIN.',
               onDismiss: unlockProvider.dismissShortPinSuggestion,
+            ),
+          // Stage 4d: once, the recovery code, so that this phone can be
+          // erased remotely (its backup was set up before, or never had the
+          // code typed on this phone).
+          if (context.read<VaultService>().session case final s? when VaultSync.recoveryKeyPromptDue(s))
+            _Suggestion(
+              key: const Key('recovery-key-hint'),
+              text: recoveryKeyNotice,
+              action: 'Type the recovery code',
+              onAction: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final code = await askBackupRecoveryCode(context, recoveryKeyWhy);
+                if (code == null || !mounted) return;
+                try {
+                  await VaultSync().captureRecoveryKey(s, code);
+                  messenger.showSnackBar(const SnackBar(content: Text(recoveryKeyDone)));
+                  if (mounted) setState(() {});
+                } on SyncSetupException catch (e) {
+                  messenger.showSnackBar(SnackBar(content: Text(e.message)));
+                } catch (_) {
+                  messenger.showSnackBar(const SnackBar(content: Text(recoveryKeyOffline)));
+                } finally {
+                  CryptoPrimitives.wipe(code);
+                }
+              },
+              onDismiss: () async {
+                await VaultSync().recoveryKeyPromptSeen(s);
+                if (mounted) setState(() {});
+              },
             ),
           // Stage 4d: a duress PIN set by an earlier version now erases
           // everything; said once, here, until read.
@@ -679,3 +726,12 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 const String duressMeaningNotice = 'Your duress PIN now erases everything on this phone, every vault and decoy '
     'included, and nothing opens. It no longer opens the decoy. Set it again in Settings, Erase, to finish the '
     'change.';
+
+/// Stage 4d: the once-prompt for the recovery code (see
+/// VaultSync.recoveryKeyPromptDue).
+const String recoveryKeyNotice = 'This phone can not be erased remotely yet: it needs your recovery code typed once. '
+    'Then, if the phone is lost, another phone with your recovery code can order it erased.';
+const String recoveryKeyWhy = 'Type your recovery code once. It is checked with your backup server, and only its public '
+    'part is kept on this phone, inside the vault, to check an erase order against.';
+const String recoveryKeyDone = 'Done: this phone can now be erased remotely. It starts listening at the next backup.';
+const String recoveryKeyOffline = 'The backup server could not be reached to check the code. Try again later.';

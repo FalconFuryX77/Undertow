@@ -1173,8 +1173,14 @@ class VaultSync {
       final (identity, secret) = await createAccount(api, invite: code, recoverySecret: recoverySecret);
       await session.putExtras({
         // The invite code is kept (inside the vault) for "start over", which
-        // makes a new account on the same server.
-        _configKey: {'server': uri.toString(), 'identity': identity.toJson(), 'invite': ?code},
+        // makes a new account on the same server. The recovery public key
+        // (Stage 4d) is what an erase order is checked against.
+        _configKey: {
+          'server': uri.toString(),
+          'identity': identity.toJson(),
+          'invite': ?code,
+          'rpk': hex(await recoveryPublicKey(secret)),
+        },
         _torKey: viaTor ? true : null,
       });
       return formatRecoverySecret(secret);
@@ -1254,7 +1260,7 @@ class VaultSync {
       }
       final identity = await recoverAccess(api, accounts.single, recoverySecret);
       await session.putExtras({
-        _configKey: {'server': uri.toString(), 'identity': identity.toJson()},
+        _configKey: {'server': uri.toString(), 'identity': identity.toJson(), 'rpk': hex(await recoveryPublicKey(recoverySecret))},
         _torKey: tor ? true : null,
       });
       return await _exclusive(session, () => _restore(api, identity, session, asOf: asOf, onProgress: onProgress));
@@ -1521,6 +1527,7 @@ class VaultSync {
       return await _exclusive(session, () async {
         final rk = await RecoveryKeys.fromSecret(recoverySecret);
         final slot = await recoverySlot(api, identity.account, rk);
+        await _noteRecoveryKey(session, rk.publicKey);
         final engine = await _engine(api, identity, session);
         return engine.prune(retention: Duration(days: retentionDays(session)), recovery: rk.signing, keyIndex: slot, now: now);
       });
@@ -1561,6 +1568,7 @@ class VaultSync {
       return await _exclusive(session, () async {
         final rk = await RecoveryKeys.fromSecret(recoverySecret);
         final slot = await recoverySlot(api, identity.account, rk);
+        await _noteRecoveryKey(session, rk.publicKey);
         final engine = await _engine(api, identity, session);
         var versions = 0, pieces = 0;
         for (final id in [file.fileId, if (_previewOf(file.fileId) == null) previewId(file.fileId)]) {
@@ -1617,6 +1625,85 @@ class VaultSync {
     }
   }
 
+  // ── Remote erase (Stage 4d) ──
+
+  static const String _eraseKey = 'sync.erase';
+  static const String _receiptKey = 'sync.receipt';
+
+  /// This phone's own remote-erase settings (kept in the vault, handed to
+  /// the locked queue when it is armed).
+  static EraseSettings eraseSettings(VaultSession s) => EraseSettings.fromJson(s.extras[_eraseKey]);
+  Future<void> setEraseSettings(VaultSession s, EraseSettings e) => s.putExtra(_eraseKey, e.toJson());
+
+  /// The recovery public key this phone checks erase orders against, or
+  /// null: it is only ever taken while the phone holds the recovery code
+  /// and the server has accepted it (connect, restore, start over, any
+  /// code prompt), never from the server.
+  static Uint8List? recoveryPublicKeyOf(VaultSession s) {
+    final v = (s.extras[_configKey] as Map?)?['rpk'] as String?;
+    return v == null ? null : unhex(v);
+  }
+
+  /// Whether this phone can be erased by an order: it holds the recovery
+  /// public key, and "This phone cannot be erased remotely" is off.
+  static bool erasable(VaultSession s) => recoveryPublicKeyOf(s) != null && !eraseSettings(s).notErasable;
+
+  /// Whether to ask, once, inside the vault, for the recovery code, so
+  /// that this phone can be erased remotely (backup set up before Stage
+  /// 4d, or on another phone's code path that never typed it here).
+  static bool recoveryKeyPromptDue(VaultSession s) =>
+      s.extras[_configKey] is Map && recoveryPublicKeyOf(s) == null && eraseSettings(s).promptSeen != true;
+
+  Future<void> recoveryKeyPromptSeen(VaultSession s) => setEraseSettings(s, eraseSettings(s).copyWith(promptSeen: true));
+
+  Future<void> _noteRecoveryKey(VaultSession s, Uint8List pub) async {
+    if (!s.isOpen) return;
+    final cfg = Map<String, dynamic>.from((s.extras[_configKey] as Map?) ?? const {});
+    if (cfg.isEmpty || cfg['rpk'] == hex(pub)) return;
+    cfg['rpk'] = hex(pub);
+    await s.putExtra(_configKey, cfg);
+  }
+
+  /// The "type your code once" prompt: checks [recoverySecret] against
+  /// this vault's backup account on the server, and keeps its public key.
+  Future<void> captureRecoveryKey(VaultSession session, Uint8List recoverySecret) async {
+    final identity = _identity(session);
+    await _prepareTor(session);
+    final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
+    try {
+      final rk = await RecoveryKeys.fromSecret(recoverySecret);
+      await recoverySlot(api, identity.account, rk);
+      await _noteRecoveryKey(session, rk.publicKey);
+    } on ApiException catch (e) {
+      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      rethrow;
+    } on IntegrityException catch (e) {
+      throw SyncSetupException("That recovery code doesn't match this backup.", e);
+    } finally {
+      api.close();
+    }
+  }
+
+  /// This phone's erase-receipt key: made once, kept in the vault; its
+  /// public key goes into the backup log once ([_publishReceiptKey]).
+  Future<(Uint8List seed, Uint8List pub)> _receiptKeyOf(VaultSession s) async {
+    final r = Map<String, dynamic>.from((s.extras[_receiptKey] as Map?) ?? const {});
+    final seed = r['seed'] as String?;
+    if (seed != null) return (unhex(seed), await ReceiptKey.publicKeyOf(unhex(seed)));
+    final (newSeed, pub) = await ReceiptKey.generate();
+    await s.putExtra(_receiptKey, {'seed': hex(newSeed)});
+    return (newSeed, pub);
+  }
+
+  Future<void> _publishReceiptKey(VaultSession s, SyncEngine engine) async {
+    if (!erasable(s)) return;
+    final (_, pub) = await _receiptKeyOf(s);
+    final r = Map<String, dynamic>.from((s.extras[_receiptKey] as Map?) ?? const {});
+    if (r['published'] == hex(pub)) return;
+    await engine.publishReceiptKey(pub);
+    await s.putExtra(_receiptKey, {...r, 'published': hex(pub)});
+  }
+
   /// Stage 4d: carries out [choices] for other phones of the backup
   /// account (never this one) with the recovery code: revoked at once, or
   /// once they have sent what they hold. Keep changes nothing. A server
@@ -1642,6 +1729,7 @@ class VaultSync {
         }
       }
       if (now.isNotEmpty) await revokeDevices(api, identity.account, recoverySecret, now);
+      await _noteRecoveryKey(session, await recoveryPublicKey(recoverySecret));
     } on ApiException catch (e) {
       if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
       rethrow;
@@ -1660,6 +1748,7 @@ class VaultSync {
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       await revokeDevices(api, identity.account, recoverySecret, others);
+      await _noteRecoveryKey(session, await recoveryPublicKey(recoverySecret));
     } on ApiException catch (e) {
       if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
       rethrow;
@@ -1951,6 +2040,12 @@ class VaultSync {
         try {
           await useIdentity(api, SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map)));
           await api.revokeUploadTokens();
+          // Stage 4d: and the order-only login it listened with.
+          try {
+            await api.revokeOrderTokens();
+          } on ApiException catch (_) {
+            // A server older than Stage 4d has none.
+          }
         } catch (_) {
           // No connection: see above.
         } finally {
@@ -1959,7 +2054,11 @@ class VaultSync {
       }
       c
         ..remove('arm')
-        ..remove('revoke');
+        ..remove('revoke')
+        ..remove('listen')
+        ..remove('listenUntil')
+        ..remove('listenUnsupported')
+        ..remove('upload');
       await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     }
     await session.putExtra(VaultJournalStore.key, null);
@@ -2040,6 +2139,11 @@ class VaultSync {
       // takes each phone's records in order).
       await _settleQueue(session, api, engine, journal);
       await _keepArmed(session, api, cfg['server'] as String);
+      try {
+        await _publishReceiptKey(session, engine);
+      } catch (e) {
+        if (!isTransient(e)) rethrow; // tried again at the next backup
+      }
       final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
       ({int released, int bytes, int fetched}) kept = (released: 0, bytes: 0, fetched: 0);
       try {
@@ -2412,18 +2516,55 @@ class VaultSync {
     // again (this backup got through, so the server is the right one now).
     final refused = mine ? st.refused : null;
     if (refused != null) await _raise(session, refused, 1);
-    if (!lockedUpload(session)) {
+    final listening = erasable(session) && c['listenUnsupported'] != true;
+    if (!lockedUpload(session) && !listening) {
       if (mine) await outbox.stop();
       if (arm != null) {
         await api.revokeUploadTokens();
         c.remove('arm');
+        c.remove('listen');
         await session.putExtra(_lockedKey, c);
       }
       return;
     }
     final tag = c['tag'] == null ? null : base64Decode(c['tag'] as String);
-    if (!mine || refused != null || st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))) {
-      final t = await api.uploadToken();
+    final settings = eraseSettings(session);
+    // The listener as last armed: armed again when it changes, or when its
+    // order-only login has used half its time.
+    final want = '${listening ? settings.signature : '-'}|${lockedUpload(session)}';
+    final listenUntil = DateTime.fromMillisecondsSinceEpoch((c['listenUntil'] as num?)?.toInt() ?? 0);
+    final listenStale = listening &&
+        listenUntil.isBefore(DateTime.now().add(Duration(days: (settings.listenDays / 2).ceil())));
+    if (!mine ||
+        refused != null ||
+        c['listen'] != want ||
+        listenStale ||
+        (lockedUpload(session) && (st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))))) {
+      Map<String, Object?>? listen;
+      if (listening) {
+        try {
+          final o = await api.orderToken(days: settings.listenDays);
+          final identity = _identity(session);
+          final (seed, _) = await _receiptKeyOf(session);
+          listen = {
+            'account': identity.account,
+            'device': identity.device,
+            'rpk': base64Encode(recoveryPublicKeyOf(session)!),
+            'token': o.token,
+            'expires': o.expires.millisecondsSinceEpoch,
+            'seed': base64Encode(seed),
+            'checkinMinutes': settings.checkinHours * 60,
+            'retryHours': settings.retryHours,
+          };
+          c['listenUntil'] = o.expires.millisecondsSinceEpoch;
+        } on ApiException catch (e) {
+          // A server older than Stage 4d: no listener, and the phone says so.
+          if (e.status != 404) rethrow;
+          c['listenUnsupported'] = true;
+        }
+      }
+      if (!lockedUpload(session) && arm != null && c['upload'] != false) await api.revokeUploadTokens();
+      final t = lockedUpload(session) ? await api.uploadToken() : (token: '', expires: DateTime.fromMillisecondsSinceEpoch(0));
       final id = arm ?? hex(randomBytes(16));
       final address = ServerAddress.parse(server);
       await outbox.arm(
@@ -2435,11 +2576,12 @@ class VaultSync {
         expires: t.expires,
         armId: id,
         stopTag: tag,
+        listen: listen,
       );
-      if (arm == null) {
-        c['arm'] = id;
-        await session.putExtra(_lockedKey, c);
-      }
+      c['arm'] = id;
+      c['listen'] = listen == null ? '-|${lockedUpload(session)}' : want;
+      c['upload'] = lockedUpload(session);
+      await session.putExtra(_lockedKey, c);
     } else if (tag != null && !st.hasStopCode) {
       await outbox.setStopTag(tag);
     }
@@ -2452,4 +2594,75 @@ class RestrictUnsupported extends SyncSetupException {
   RestrictUnsupported([Object? cause])
       : super('This backup server can only revoke a phone at once: it is older than the version that can let a '
             'phone finish sending first. Nothing was changed.', cause);
+}
+
+/// One phone's remote-erase settings (Stage 4d), kept in its vault and
+/// handed to its locked queue when that is armed.
+class EraseSettings {
+  /// How often the locked phone asks whether an erase order waits for it.
+  static const List<int> checkinChoices = [1, 3, 6, 12, 24];
+
+  final int checkinHours;
+
+  /// How long, after an erase, the phone keeps trying to send its receipt.
+  final int retryHours;
+
+  /// How long the locked phone keeps listening without its vault being
+  /// opened online (the order-only login's lifetime).
+  final int listenDays;
+
+  /// "This phone cannot be erased remotely".
+  final bool notErasable;
+
+  /// An Android notification when another phone of the account is ordered
+  /// erased (opt-in, not recommended); otherwise only a notice inside the
+  /// vault.
+  final bool notify;
+
+  /// The "type your code once" prompt was answered or put away.
+  final bool? promptSeen;
+
+  const EraseSettings({
+    this.checkinHours = 1,
+    this.retryHours = 30 * 24,
+    this.listenDays = 90,
+    this.notErasable = false,
+    this.notify = false,
+    this.promptSeen,
+  });
+
+  static EraseSettings fromJson(Object? j) {
+    if (j is! Map) return const EraseSettings();
+    final h = (j['checkin'] as num?)?.toInt() ?? 1;
+    return EraseSettings(
+      checkinHours: checkinChoices.contains(h) ? h : 1,
+      retryHours: ((j['retry'] as num?)?.toInt() ?? 720).clamp(1, 24 * 365),
+      listenDays: ((j['listen'] as num?)?.toInt() ?? 90).clamp(1, 3650),
+      notErasable: j['off'] == true,
+      notify: j['notify'] == true,
+      promptSeen: j['prompted'] == true ? true : null,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'checkin': checkinHours,
+        'retry': retryHours,
+        'listen': listenDays,
+        if (notErasable) 'off': true,
+        if (notify) 'notify': true,
+        if (promptSeen == true) 'prompted': true,
+      };
+
+  EraseSettings copyWith({int? checkinHours, int? retryHours, int? listenDays, bool? notErasable, bool? notify, bool? promptSeen}) =>
+      EraseSettings(
+        checkinHours: checkinHours ?? this.checkinHours,
+        retryHours: retryHours ?? this.retryHours,
+        listenDays: listenDays ?? this.listenDays,
+        notErasable: notErasable ?? this.notErasable,
+        notify: notify ?? this.notify,
+        promptSeen: promptSeen ?? this.promptSeen,
+      );
+
+  /// What the locked queue's listener depends on: armed again when it changes.
+  String get signature => '$checkinHours/$retryHours/$listenDays';
 }

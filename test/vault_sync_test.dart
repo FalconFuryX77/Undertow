@@ -976,6 +976,10 @@ void main() {
         await sync.backupAll(s);
       }
       final account = sync.status(s).account!;
+      final api0 = SyncApi(serverUrl);
+      await useIdentity(api0, SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map)));
+      final records = (await api0.readLog()).length; // the notes, and (Stage 4d) the receipt key
+      api0.close();
       // The server forgets the newest record.
       await serverSql('delete from log where account_id=? and seq=(select max(seq) from log where account_id=?)',
           [account, account]);
@@ -987,7 +991,7 @@ void main() {
       expect(VaultSync.alarm(s)?.kind, 'rollback');
       final api = SyncApi(serverUrl);
       await useIdentity(api, SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map)));
-      expect(await api.readLog(), hasLength(2), reason: 'nothing was appended on top of the rollback');
+      expect(await api.readLog(), hasLength(records - 1), reason: 'nothing was appended on top of the rollback');
       api.close();
       // Restoring and history refuse it too.
       await expectLater(sync.restoreMissing(s), throwsA(isA<SyncSetupException>()));
