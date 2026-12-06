@@ -8,11 +8,15 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * The eraser (Stage 4d): every step, interrupted right after it and run
  * again, ends in the same state; nothing is destroyed before the flag that
- * makes it finish; the keys go before anything else is touched.
+ * makes it finish; the keys go before anything else is touched; every
+ * folder is emptied by rule, so a file nobody named is erased too.
  */
 class EraserTest {
     private class Interrupted : RuntimeException()
@@ -22,30 +26,59 @@ class EraserTest {
         val root: File = Files.createTempDirectory("eraser").toFile()
         override val files = File(root, "files").apply { mkdirs() }
         override val noBackup = File(root, "no_backup").apply { mkdirs() }
-        override val cache = File(root, "cache").apply { mkdirs() }
-        override val prefs = File(root, "shared_prefs").apply { mkdirs() }
+        val cache = File(root, "cache").apply { mkdirs() }
+        val appFlutter = File(root, "app_flutter").apply { mkdirs() }
+        val prefs = File(root, "shared_prefs").apply { mkdirs() }
+        val databases = File(root, "databases").apply { mkdirs() }
+        val external = File(root, "external/files").apply { mkdirs() }
+        val externalCache = File(root, "external/cache").apply { mkdirs() }
+        override val roots = listOf(
+            Eraser.Root(files, keep = setOf(Eraser.CONTAINER)),
+            Eraser.Root(noBackup, keep = setOf(Eraser.FLAG, "${Eraser.FLAG}.t"), keepPrefix = listOf(Eraser.WORK_DB)),
+            Eraser.Root(cache),
+            Eraser.Root(appFlutter, keep = setOf("flutter_assets"), keepPrefix = listOf("res_timestamp-")),
+            Eraser.Root(prefs),
+            Eraser.Root(databases, keepPrefix = listOf(Eraser.WORK_DB)),
+            Eraser.Root(external),
+            Eraser.Root(externalCache),
+        )
         var keys = true
         var others = true
         var work = true
         val log = mutableListOf<String>()
         var failKeysOnce = false
         val original = ByteArray(3 * 1024 * 1024 + 123) { (it * 7).toByte() }
+        val outside = File(root, "outside.txt").apply { writeText("not the app's") }
 
         init {
             File(files, Eraser.CONTAINER).writeBytes(original)
-            File(files, Eraser.ROLLBACK).writeBytes(ByteArray(100) { 1 })
-            File(files, "${Eraser.ROLLBACK}.tmp").writeBytes(ByteArray(10))
+            File(files, "thumbnails.idx").writeBytes(ByteArray(100) { 1 })
+            File(files, "thumbnails.cache.move").writeBytes(ByteArray(4000) { 4 }) // a copy being moved in
             File(noBackup, "media_cache").mkdirs()
             File(noBackup, "media_cache/rec-1").writeBytes(ByteArray(5000) { 2 })
             File(noBackup, "pv").mkdirs()
-            File(noBackup, "pv/p1").writeBytes(ByteArray(10))
             File(noBackup, "rc/q").mkdirs()
             File(noBackup, "rc/s").writeBytes(ByteArray(40))
             File(noBackup, "rc/q/abc").writeBytes(ByteArray(400))
+            File(noBackup, "${Eraser.WORK_DB}-wal").writeBytes(ByteArray(10))
             File(cache, "file_picker").mkdirs()
             File(cache, "file_picker/secret.jpg").writeBytes(ByteArray(900) { 3 })
-            for (f in Eraser.PREFS) File(prefs, f).writeText("<map/>")
-            File(prefs, "other.xml").writeText("<map/>")
+            File(appFlutter, "flutter_assets").mkdirs()
+            File(appFlutter, "flutter_assets/kernel_blob.bin").writeBytes(ByteArray(10))
+            File(appFlutter, "res_timestamp-1-2").writeText("")
+            File(appFlutter, "Contacts.pdf").writeBytes(ByteArray(700) { 5 }) // an old export
+            File(prefs, "FlutterSecureStorage.xml").writeText("<map/>")
+            File(prefs, "FlutterSecureKeyStorage.xml").writeText("<map/>")
+            File(external, "Download").mkdirs()
+            File(external, "Download/Interview.mp4").writeBytes(ByteArray(800) { 6 }) // an old export
+            File(externalCache, "x").writeBytes(ByteArray(10))
+            // A file no version names, dropped into every folder.
+            for (r in roots) File(r.dir, "unknown-future-file").writeBytes(ByteArray(64) { 9 })
+            // A link out of the app's folders: deleted, never followed.
+            try {
+                Files.createSymbolicLink(File(cache, "link").toPath(), outside.toPath())
+            } catch (_: Exception) {
+            }
         }
 
         override fun stopOtherProcesses() {
@@ -77,17 +110,17 @@ class EraserTest {
             var same = 0
             for (i in now.indices) if (now[i] == original[i]) same++
             assertTrue("overwritten: $same of ${now.size} bytes unchanged", same < now.size / 100)
-            assertFalse(File(files, Eraser.ROLLBACK).exists())
-            assertFalse(File(files, "${Eraser.ROLLBACK}.tmp").exists())
-            for (d in Eraser.STAGING) assertFalse(d, File(noBackup, d).exists())
-            assertTrue("the cache is empty", cache.listFiles()!!.isEmpty())
-            for (f in Eraser.PREFS) assertFalse(f, File(prefs, f).exists())
-            assertTrue("other preferences are left alone", File(prefs, "other.xml").exists())
+            assertEquals(listOf(Eraser.CONTAINER), files.list()!!.toList())
+            assertEquals("only WorkManager's database is left in no_backup", listOf("${Eraser.WORK_DB}-wal"), noBackup.list()!!.toList())
+            for (d in listOf(cache, prefs, databases, external, externalCache)) {
+                assertTrue("${d.name} is empty: ${d.list()!!.toList()}", d.list()!!.isEmpty())
+            }
+            assertEquals("Flutter's own assets stay", setOf("flutter_assets", "res_timestamp-1-2"), appFlutter.list()!!.toSet())
+            assertTrue("a link's target is not touched", outside.exists() && outside.readText() == "not the app's")
             assertFalse(keys)
             assertFalse(others)
             assertFalse(work)
             assertFalse("the flag goes last", Eraser.pending(this))
-            assertFalse(File(noBackup, "${Eraser.FLAG}.t").exists())
         }
     }
 
@@ -140,7 +173,6 @@ class EraserTest {
         assertFalse(p.keys)
         assertTrue(Eraser.pending(p))
         assertArrayEquals("the container is overwritten later", p.original, File(p.files, Eraser.CONTAINER).readBytes())
-        // Run again (as at the next start): the keys are not asked for twice.
         Eraser(p).runThroughKeys()
         assertEquals(listOf("processes", "keys"), p.log)
         Eraser(p).run()
@@ -182,6 +214,39 @@ class EraserTest {
         Eraser.resumeAtStart(p) { later += it }
         assertTrue("still pending until the rest has run", Eraser.pending(p))
         later.forEach { it.run() }
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun twoErasesAtOnceRunOneAfterTheOther() {
+        // The upload job and the start-up can both find an erase pending.
+        val p = Phone()
+        Eraser(p).runThroughKeys()
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var overlapped = false
+        var active = 0
+        val lock = Any()
+        fun hook(step: Eraser.Step) {
+            synchronized(lock) {
+                active++
+                if (active > 1) overlapped = true
+            }
+            if (step == Eraser.Step.CONTAINER) {
+                inside.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            synchronized(lock) { active-- }
+        }
+        val a = thread { Eraser(p, ::hook).run() }
+        assertTrue(inside.await(5, TimeUnit.SECONDS))
+        val b = thread { Eraser(p, ::hook).run() }
+        Thread.sleep(300)
+        release.countDown()
+        a.join()
+        b.join()
+        assertFalse("never two at once", overlapped)
         p.checkErased()
         p.root.deleteRecursively()
     }

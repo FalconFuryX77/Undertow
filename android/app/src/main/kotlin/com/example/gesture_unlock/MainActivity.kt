@@ -183,8 +183,45 @@ class MainActivity : FlutterActivity() {
         // An erase that was interrupted (Stage 4d) is finished before
         // Flutter starts: the keys go now, before Dart could open the
         // container; the rest (overwriting it) carries on in the background.
+        // tool/erase_test hooks, debug builds only (run-as needs a debug build
+        // anyway): set up a phone to erase, or stop an erase right after the
+        // keys and end the process, as a phone switched off at that moment.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            when (intent?.getStringExtra("eraseTest")) {
+                "prepare" -> prepareEraseTest()
+                "stopAfterKeys" -> {
+                    Eraser(Eraser.OnPhone(applicationContext)).runThroughKeys()
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+        }
         Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
         super.onCreate(savedInstanceState)
+    }
+
+    /**
+     * Debug builds only (tool/erase_kill_test.sh): the hardware keys made, a
+     * container-sized file, a waiting recording, a preview, a queue, an old
+     * export and a file nobody names in the cache, so an erase has
+     * something of each kind to remove. Not a real vault: the eraser does
+     * not read what it erases.
+     */
+    private fun prepareEraseTest() {
+        deviceHmac(ByteArray(32))
+        HardwareKey.key(keyStore)
+        val c = java.io.File(filesDir, Eraser.CONTAINER)
+        java.io.RandomAccessFile(c, "rw").use { raf ->
+            val block = ByteArray(1 shl 20) { (it * 31).toByte() }
+            raf.setLength(0)
+            repeat(16) { raf.write(block) }
+        }
+        java.io.File(noBackupFilesDir, "media_cache").apply { mkdirs() }.resolve("rec-test").writeBytes(ByteArray(5000))
+        java.io.File(noBackupFilesDir, "pv").apply { mkdirs() }.resolve("p.bin").writeBytes(ByteArray(500))
+        java.io.File(noBackupFilesDir, "rc/q").apply { mkdirs() }.resolve("e1").writeBytes(ByteArray(400))
+        java.io.File(noBackupFilesDir, "rc").resolve("s").writeBytes(ByteArray(40))
+        getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
+            ?.resolve("Interview notes.pdf")?.writeBytes(ByteArray(4096) { 7 })
+        cacheDir.resolve("unknown-future-file").writeText("erased by rule")
     }
 
     /** Erasing (Stage 4d): one at a time, off the platform thread. */
