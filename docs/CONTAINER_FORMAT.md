@@ -441,7 +441,11 @@ throwaway key) and **keeps it at the same size**, so the app still finds a
 container; then every folder the app can write to is emptied **by rule**
 (each file overwritten, then deleted), keeping only what is listed below,
 so a file no version names is erased too; then background work is
-cancelled and pruned. A flag written
+cancelled and pruned. An erase ordered from another phone (Stage 4d)
+does the same, with one more file: before the flag, `no_backup/tr`, sealed
+under a keystore key of its own, `rc2`, which the key step and the sweep
+keep, so that a receipt can be signed and sent after everything else is
+gone (see SYNC_DESIGN.md §10, "The phone's side"); then both go. A flag written
 before anything is destroyed says which step was last done; an interrupted
 erase is finished at the next start (before Flutter runs) or by the upload
 job, and every step is safe to repeat.
@@ -480,6 +484,7 @@ into every folder and find it gone):
 | `no_backup/rc` | the upload queue and its login | since v3.1 | erased |
 | `no_backup/androidx.work.workdb*` | WorkManager's database (open while the app runs) | since v3.1 | kept, emptied: every job cancelled and pruned (on the emulator: no job and no name left) |
 | `no_backup/tc` | the eraser's own flag | Stage 4d | removed last |
+| `no_backup/tr` | after an erase by an order only: what the receipt needs (server, pins, the order-only login, account, device, order id, receipt seed, the last moment to try), sealed under `rc2` | Stage 4d | kept by the sweep; overwritten and deleted once the receipt is sent, refused, or its window is over |
 | `cache/` | file-picker copies; engine caches | all | erased |
 | `code_cache/` | the Android runtime's | all | not touched: the app writes nothing there (empty on the emulator) |
 | `app_flutter/` | Flutter's documents folder: decrypted exports fell back to it before v3.4; engine assets in debug builds | exports v3.0 to v3.3 | erased, but the engine's assets |
@@ -490,6 +495,7 @@ into every folder and find it gone):
 | Exports since v3.4 | decrypted copies in folders the user chose | since v3.4 | out of reach; the vault's list of them goes with the vault |
 | `Movies/Video Trimmer` | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
 | The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
+| The keystore | `rc2`, the waiting receipt's key (an erase by an order only) | Stage 4d | kept by the key step; deleted with `no_backup/tr` |
 | The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |
 
 **A container with no keys that the app did not erase** reads as erased.

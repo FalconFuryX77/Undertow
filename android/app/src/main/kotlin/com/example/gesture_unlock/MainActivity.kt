@@ -30,6 +30,11 @@ import javax.crypto.spec.SecretKeySpec
 
 class MainActivity : FlutterActivity() {
     companion object {
+        /** An activity of the app exists in this process (Stage 4d: an erase ends the process then). */
+        @Volatile var alive = false
+
+        /** Debug builds only: see "job" in [onCreate]. */
+        private var jobAfterFinish = false
         private const val SECURITY_CHANNEL = "com.example.secretvault/security"
         private const val KEYS_CHANNEL = "app.vault/keys"
         private const val PDF_CHANNEL = "app.vault/pdf"
@@ -171,6 +176,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        alive = false
+        // tool/remote_erase_test.py: the job, with no activity left (as on a
+        // locked phone whose app is in the background).
+        if (jobAfterFinish) Outbox.scheduleNow(applicationContext)
         camera?.shutdown()
         synchronized(exports) {
             exports.values.forEach { it.close() }
@@ -193,10 +202,27 @@ class MainActivity : FlutterActivity() {
                     Eraser(Eraser.OnPhone(applicationContext)).runThroughKeys()
                     android.os.Process.killProcess(android.os.Process.myPid())
                 }
+                // tool/remote_erase_test.py: the locked queue's state, as the
+                // vault would leave it (base64 JSON in "state"); the process
+                // ends before anything else runs (no check-in yet).
+                "arm" -> {
+                    Outbox(applicationContext).armForTest(
+                        org.json.JSONObject(String(android.util.Base64.decode(intent.getStringExtra("state"), 0))),
+                    )
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+                // The job runs once the activity is gone.
+                "job" -> jobAfterFinish = true
+                // The open app checks in now (the open-vault path).
+                "checkinNow" -> Thread { Outbox(applicationContext).listen(force = true) }.start()
+                // The emergency stop (what the stop code and a decoy's unlock do to the queue).
+                "stopQueue" -> Outbox(applicationContext).stop()
             }
         }
         Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
         super.onCreate(savedInstanceState)
+        alive = true
+        if (jobAfterFinish) finish()
     }
 
     /**

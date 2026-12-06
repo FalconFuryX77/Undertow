@@ -84,6 +84,61 @@ class Outbox(context: Context) {
          * name would go to the network's own lookup.
          */
         fun viaTor(switch: Boolean, host: String?) = switch || (host ?: "").lowercase().endsWith(".onion")
+
+        /** The check-in when something is still queued: the same size as [QueuePass.EMPTY_REPORT]. */
+        val WAITS_REPORT = """{"queue":"waits"}""".toByteArray()
+
+        private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+
+        /** The periodic job (every 15 minutes, with a network). */
+        fun scheduleJob(ctx: Context) {
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
+                WORK,
+                ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
+            )
+        }
+
+        /** The job, once, as soon as there is a network. */
+        fun scheduleNow(ctx: Context) {
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
+                "$WORK-now",
+                ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<OutboxWorker>().setConstraints(constraints()).build(),
+            )
+        }
+
+        /**
+         * One request to the server, as the job sends them: pinned, through
+         * Tor when that is on (and only through the Orbot seen before), with
+         * [token]. For the receipt, after the queue's own state is gone.
+         * Throws when there is no answer.
+         */
+        fun sendOnce(
+            ctx: Context,
+            server: String,
+            pins: List<String>,
+            tor: Boolean,
+            torSigner: String?,
+            token: String,
+            path: String,
+            body: ByteArray,
+        ): Pair<Int, String> {
+            val host = try {
+                URL(server).host
+            } catch (_: Exception) {
+                null
+            }
+            var proxy: Proxy? = null
+            if (viaTor(tor, host)) {
+                when (val d = TorProxy.decide(TorProxy.signer(ctx), torSigner, TorProxy.ask(ctx))) {
+                    is TorProxy.Decision.Use -> proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", d.port))
+                    else -> throw java.io.IOException("Tor is not usable now")
+                }
+            }
+            val headers = mapOf("User-Agent" to USER_AGENT, "Authorization" to "Bearer $token", "Content-Type" to "application/json")
+            return OutboxHttp.send(URL(server + path), proxy, "POST", body, headers, pins = Pins.decode(pins))
+        }
     }
 
     private val ctx = context.applicationContext
@@ -153,7 +208,14 @@ class Outbox(context: Context) {
             try {
                 // Asking Orbot waits up to seconds for its answer: not under
                 // the queue's lock, which the background job also takes.
-                val out: Any? = if (call.method == "orbot") TorProxy.query(ctx, call.argument<String>("signer")) else synchronized(lock) {
+                val out: Any? = if (call.method == "orbot") {
+                    TorProxy.query(ctx, call.argument<String>("signer"))
+                } else if (call.method == "checkin") {
+                    // Stage 4d: the open vault was told this phone is revoked:
+                    // check in now (an order is carried out at once, even with
+                    // the vault open; this process may end here).
+                    listen(force = true).name
+                } else synchronized(lock) {
                     when (call.method) {
                         "status" -> status()
                         "arm" -> {
@@ -228,6 +290,8 @@ class Outbox(context: Context) {
             "cap" to cap(),
             "stop" to s.has("stop"),
             "listening" to s.has("listen"),
+            // An order that did not pass the phone's check (Stage 4d).
+            "ignoredOrder" to s.optJSONObject("listen")?.optString("ignored", "")?.ifEmpty { null },
             "tor" to s.optBoolean("tor"),
             // A refusal the background job met, for the vault to show: "pin"
             // (the server's key is not the pinned one), "cert" (a certificate
@@ -253,7 +317,7 @@ class Outbox(context: Context) {
         // Stage 4d: what the queue listens for an erase order with (the
         // account and device, the recovery public key, an order-only login,
         // the receipt key's seed, the phone's check-in and retry settings).
-        // Sealed with the rest of the state under rc0. Not used yet.
+        // Sealed with the rest of the state under rc0.
         if (listen != null) s.put("listen", JSONObject(listen)) else s.remove("listen")
         s.put("server", server.substringBefore('#').trimEnd('/'))
         s.put("tor", tor)
@@ -267,6 +331,25 @@ class Outbox(context: Context) {
         entries(s)
         save(s)
         schedule()
+    }
+
+    /**
+     * Debug builds only (tool/remote_erase_test.py): the state as the vault
+     * arms it, from [j] (server, pins, token, expires, listen), without
+     * starting the job.
+     */
+    fun armForTest(j: JSONObject) {
+        check(ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        val s = JSONObject()
+        s.put("server", j.getString("server"))
+        s.put("tor", false)
+        s.put("pins", j.getJSONArray("pins"))
+        s.put("token", j.optString("token", ""))
+        s.put("expires", j.getLong("expires"))
+        s.put("arm", "test")
+        j.optJSONObject("listen")?.let { s.put("listen", it) }
+        entries(s)
+        save(s)
     }
 
     /** False if the queue is full (see [MAX_BYTES], [MIN_FREE]). */
@@ -330,13 +413,7 @@ class Outbox(context: Context) {
 
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 
-    private fun schedule() {
-        WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
-            WORK,
-            ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
-        )
-    }
+    private fun schedule() = scheduleJob(ctx)
 
     /** Send what's queued as soon as there's a network. */
     fun kick() {
@@ -364,10 +441,138 @@ class Outbox(context: Context) {
     fun upload(): Run {
         if (!stateFile.exists()) return Run.DONE
         return try {
-            UploadGate(File(dir, "l")).runIfFree(Run.RETRY) { uploadQueue() }
+            UploadGate(File(dir, "l")).runIfFree(Run.RETRY) {
+                val sent = uploadQueue()
+                val heard = listen(force = false)
+                if (sent == Run.RETRY || heard == Run.RETRY) Run.RETRY else Run.DONE
+            }
         } catch (_: java.io.IOException) {
-            Run.DONE // the queue was wiped meanwhile (the emergency stop)
+            Run.DONE // the queue was wiped meanwhile (the emergency stop, an erase)
         }
+    }
+
+    /**
+     * Stage 4d part 2: the check-in, when the queue listens for an erase
+     * order (its "listen" state, from the vault). At most once per the
+     * phone's interval (unless [force]: the server said this phone is
+     * revoked, or the open vault asks), only with a network (the job's
+     * constraint), also with nothing queued and after the upload login
+     * expired, for as long as the order-only login lasts.
+     *
+     * An order is carried out only once [Orders.check] passes; then the
+     * erase starts at once ([startErase]). An order that does not pass
+     * (another key, another device, past its day) is ignored and noted for
+     * the vault to show; the phone goes on as before.
+     */
+    fun listen(force: Boolean): Run {
+        val (s, l) = synchronized(lock) {
+            val s = load() ?: return Run.DONE
+            val l = s.optJSONObject("listen") ?: return Run.DONE
+            s to l
+        }
+        val now = System.currentTimeMillis()
+        if (l.optLong("expires") < now) return Run.DONE // renewed when the vault is next opened online
+        if (!force && now - l.optLong("last", 0) < l.optLong("checkinMinutes", 60).coerceAtLeast(15) * 60_000L) return Run.DONE
+        val proxy = try {
+            proxyFor(s)
+        } catch (_: TorNotUsable) {
+            return Run.RETRY
+        }
+        val body = if (entries(s).length() == 0) QueuePass.EMPTY_REPORT else WAITS_REPORT
+        val (code, text) = try {
+            sendWith(s, proxy, l.getString("token"), "POST", "/v1/checkin", body, "application/json")
+        } catch (e: Exception) {
+            OutboxHttp.refusal(e)?.let { refuse(it) }
+            return Run.RETRY
+        }
+        when {
+            code == 200 -> {
+                val order = try {
+                    JSONObject(text).optString("order", "")
+                } catch (_: Exception) {
+                    ""
+                }
+                if (order.isNotEmpty()) {
+                    val bytes = try {
+                        Base64.decode(order, Base64.NO_WRAP)
+                    } catch (_: Exception) {
+                        ByteArray(0)
+                    }
+                    val ok = Orders.check(
+                        bytes,
+                        Base64.decode(l.getString("rpk"), Base64.NO_WRAP),
+                        l.getString("account"),
+                        l.getString("device"),
+                        now / 86_400_000L,
+                    )
+                    if (ok != null) {
+                        startErase(s, l, ok)
+                        return Run.DONE
+                    }
+                    synchronized(lock) {
+                        val s2 = load() ?: return Run.DONE
+                        val l2 = s2.optJSONObject("listen") ?: return Run.DONE
+                        l2.put("ignored", Orders.parse(bytes)?.orderId ?: "unreadable")
+                        l2.put("last", now)
+                        save(s2)
+                    }
+                    return Run.DONE
+                }
+                synchronized(lock) {
+                    val s2 = load() ?: return Run.DONE
+                    s2.optJSONObject("listen")?.put("last", now)
+                    save(s2)
+                }
+                return Run.DONE
+            }
+            code == 410 -> stopForGood()
+            // The order-only login was turned off or has expired: stop
+            // listening until the vault arms it again.
+            code == 401 || code == 403 -> synchronized(lock) {
+                val s2 = load() ?: return Run.DONE
+                s2.remove("listen")
+                save(s2)
+            }
+            code >= 500 || code == 408 || code == 429 -> return Run.RETRY
+        }
+        return Run.DONE
+    }
+
+    /**
+     * A checked order: the erase, with the receipt. What the receipt needs
+     * is taken from this state now (it is sealed under rc0, which the erase
+     * deletes). If the app is on screen (a vault may be open), its process
+     * ends right after the keys are gone, and the job finishes the rest.
+     */
+    private fun startErase(s: JSONObject, l: JSONObject, o: Orders.Order) {
+        val pins = s.optJSONArray("pins")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        val p = Eraser.Pending(
+            server = s.getString("server"),
+            pins = pins,
+            tor = s.optBoolean("tor"),
+            torSigner = s.optString("torSigner", "").ifEmpty { null },
+            token = l.getString("token"),
+            account = o.account,
+            device = o.device,
+            orderId = o.orderId,
+            seed = Base64.decode(l.getString("seed"), Base64.NO_WRAP),
+            deadline = System.currentTimeMillis() + l.optLong("retryHours", 720) * 3_600_000L,
+        )
+        val t = Eraser.OnPhone(ctx)
+        // Debug builds only (tool/remote_erase_test.py): the phone switched
+        // off right after the keys went.
+        val testStop = l.optBoolean("testStopAfterKeys") &&
+            ctx.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        Eraser.startOrder(t, p) { step ->
+            if (testStop && step == Eraser.Step.KEYS) android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        if (MainActivity.alive) {
+            // A vault may be open in this very process: it ends now, keys
+            // already gone. The job (or the next start) finishes the erase.
+            scheduleNow(ctx)
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }
+        Eraser(t).run()
     }
 
     private fun uploadQueue(): Run {
@@ -477,6 +682,16 @@ class Outbox(context: Context) {
      * next unlock. It can't be armed again: a revoked phone gets no login.
      */
     private fun revoked() {
+        // Revoked with an erase order waiting: it is fetched before anything
+        // stops (the check-in's own 410 stops it for good if there is none).
+        if (synchronized(lock) { load()?.has("listen") == true }) {
+            listen(force = true)
+            return
+        }
+        stopForGood()
+    }
+
+    private fun stopForGood() {
         synchronized(lock) {
             val wm = WorkManager.getInstance(ctx)
             wm.cancelUniqueWork(WORK)
@@ -499,12 +714,24 @@ class Outbox(context: Context) {
         }
     }
 
-    private fun send(s: JSONObject, proxy: Proxy?, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> {
+    private fun send(s: JSONObject, proxy: Proxy?, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> =
+        sendWith(s, proxy, s.getString("token"), method, path, data, type, digest)
+
+    private fun sendWith(
+        s: JSONObject,
+        proxy: Proxy?,
+        token: String,
+        method: String,
+        path: String,
+        data: ByteArray,
+        type: String,
+        digest: String? = null,
+    ): Pair<Int, String> {
         val url = URL(s.getString("server") + path)
         val headers = mutableMapOf(
             // The default would name the phone's model and Android build.
             "User-Agent" to USER_AGENT,
-            "Authorization" to "Bearer ${s.getString("token")}",
+            "Authorization" to "Bearer $token",
             "Content-Type" to type,
         )
         if (digest != null) headers["Content-Digest"] = digest
@@ -766,6 +993,12 @@ class OutboxWorker(context: Context, params: WorkerParameters) : Worker(context,
             } catch (_: Exception) {
                 Result.retry()
             }
+        }
+        // After an erase by an order: the receipt not sent yet (Stage 4d).
+        if (Eraser.receiptPending(target)) {
+            if (!Eraser.retryReceipt(target)) return Result.retry()
+            target.cancelWork() // nothing left to do on this phone
+            return Result.success()
         }
         return when (Outbox(applicationContext).upload()) {
             Outbox.Run.DONE -> Result.success()

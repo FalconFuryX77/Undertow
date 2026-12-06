@@ -34,7 +34,7 @@ class EraserTest {
         val externalCache = File(root, "external/cache").apply { mkdirs() }
         override val roots = listOf(
             Eraser.Root(files, keep = setOf(Eraser.CONTAINER)),
-            Eraser.Root(noBackup, keep = setOf(Eraser.FLAG, "${Eraser.FLAG}.t"), keepPrefix = listOf(Eraser.WORK_DB)),
+            Eraser.Root(noBackup, keep = setOf(Eraser.FLAG, "${Eraser.FLAG}.t", Eraser.PENDING), keepPrefix = listOf(Eraser.WORK_DB)),
             Eraser.Root(cache),
             Eraser.Root(appFlutter, keep = setOf("flutter_assets"), keepPrefix = listOf("res_timestamp-")),
             Eraser.Root(prefs),
@@ -45,6 +45,15 @@ class EraserTest {
         var keys = true
         var others = true
         var work = true
+
+        // The receipt (Stage 4d part 2).
+        var pendingKey = false
+        var network = true
+        var answer = 204
+        var clock = 1_000L
+        var retries = 0
+        val receipts = mutableListOf<ByteArray>()
+        val atSigning = mutableListOf<String>()
         val log = mutableListOf<String>()
         var failKeysOnce = false
         val original = ByteArray(3 * 1024 * 1024 + 123) { (it * 7).toByte() }
@@ -102,6 +111,34 @@ class EraserTest {
             work = false
         }
 
+        // A stand-in for the keystore key: a fixed XOR, refused once the key is gone.
+        override fun sealPending(plain: ByteArray): ByteArray {
+            pendingKey = true
+            return plain.map { (it.toInt() xor 0x5a).toByte() }.toByteArray()
+        }
+
+        override fun openPending(sealed: ByteArray): ByteArray? =
+            if (!pendingKey) null else sealed.map { (it.toInt() xor 0x5a).toByte() }.toByteArray()
+
+        override fun deletePendingKey() {
+            pendingKey = false
+        }
+
+        override fun sendReceipt(p: Eraser.Pending, receipt: ByteArray): Int {
+            // What is true when the receipt is signed and sent.
+            atSigning += "keys=$keys container=${File(files, Eraser.CONTAINER).readBytes().contentEquals(original)} " +
+                "files=${File(noBackup, "media_cache").exists()}"
+            if (!network) throw java.io.IOException("no network")
+            receipts += receipt
+            return answer
+        }
+
+        override fun scheduleRetry() {
+            retries++
+        }
+
+        override fun now(): Long = clock
+
         fun checkErased() {
             val c = File(files, Eraser.CONTAINER)
             assertTrue("the container is kept", c.exists())
@@ -121,6 +158,8 @@ class EraserTest {
             assertFalse(others)
             assertFalse(work)
             assertFalse("the flag goes last", Eraser.pending(this))
+            assertFalse("no receipt waiting", Eraser.receiptPending(this))
+            assertFalse("and no key for it", pendingKey)
         }
     }
 
@@ -247,6 +286,110 @@ class EraserTest {
         a.join()
         b.join()
         assertFalse("never two at once", overlapped)
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    // ── The receipt (Stage 4d part 2) ──
+
+    private val seed = ByteArray(32) { (7 * it).toByte() }
+
+    private fun pending(deadline: Long = 10_000L) = Eraser.Pending(
+        "https://backup.invalid", listOf("pin"), false, null, "order-login",
+        "00112233445566778899aabbccddeeff", "ffeeddccbbaa99887766554433221100", "0123456789abcdef0123456789abcdef", seed, deadline,
+    )
+
+    private fun checkReceipt(r: ByteArray) {
+        assertEquals(113, r.size)
+        assertTrue("signed with the phone's receipt key", Ed25519.verify(Ed25519.publicKey(seed), Eraser.RECEIPT_TAG + r.copyOfRange(0, 49), r.copyOfRange(49, 113)))
+        assertEquals(Eraser.STEPS_ALL, r[48].toInt())
+    }
+
+    @Test
+    fun anOrderedEraseSendsTheReceiptOnlyAfterTheIrreversibleSteps() {
+        val p = Phone()
+        Eraser.startOrder(p, pending())
+        assertTrue(Eraser.receiptPending(p))
+        assertTrue("its key outlives the key step", p.pendingKey)
+        assertFalse(p.keys)
+        Eraser(p).run()
+        assertEquals(1, p.receipts.size)
+        checkReceipt(p.receipts.single())
+        assertEquals("signed with the keys gone, the container overwritten, the files gone", listOf("keys=false container=false files=false"), p.atSigning)
+        p.checkErased()
+        assertEquals("nothing to retry", 0, p.retries)
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun killedAfterTheKeysTheReceiptIsStillSentAtTheNextStart() {
+        val p = Phone()
+        try {
+            Eraser.startOrder(p, pending()) { if (it == Eraser.Step.KEYS) throw Interrupted() }
+        } catch (_: Interrupted) {
+        }
+        assertTrue(Eraser.pending(p))
+        assertTrue("nothing sent yet", p.receipts.isEmpty())
+        // The process ended: a new Eraser, as at the next start.
+        Eraser.resumeAtStart(p) { it.run() }
+        checkReceipt(p.receipts.single())
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun withNoNetworkTheReceiptWaitsAndIsSentLaterThenGone() {
+        val p = Phone()
+        p.network = false
+        Eraser.startOrder(p, pending())
+        Eraser(p).run()
+        assertTrue("waiting", Eraser.receiptPending(p))
+        assertTrue(p.pendingKey)
+        assertEquals("the job will try again", 1, p.retries)
+        assertFalse("the erase itself is done", Eraser.pending(p))
+        assertFalse(Eraser.retryReceipt(p))
+        assertTrue(Eraser.receiptPending(p))
+        p.network = true
+        assertTrue(Eraser.retryReceipt(p))
+        checkReceipt(p.receipts.single())
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun pastTheRetryWindowItIsRemovedWithoutBeingSent() {
+        val p = Phone()
+        p.network = false
+        Eraser.startOrder(p, pending(deadline = 5_000L))
+        Eraser(p).run()
+        p.network = true
+        p.clock = 5_001L
+        assertTrue(Eraser.retryReceipt(p))
+        assertTrue("not sent", p.receipts.isEmpty())
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun aReceiptTheServerRefusesForGoodIsDropped() {
+        val p = Phone()
+        p.answer = 404
+        Eraser.startOrder(p, pending())
+        Eraser(p).run()
+        assertEquals(1, p.receipts.size)
+        p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    @Test
+    fun serverTroubleKeepsItForLater() {
+        val p = Phone()
+        p.answer = 503
+        Eraser.startOrder(p, pending())
+        Eraser(p).run()
+        assertTrue(Eraser.receiptPending(p))
+        p.answer = 204
+        assertTrue(Eraser.retryReceipt(p))
         p.checkErased()
         p.root.deleteRecursively()
     }

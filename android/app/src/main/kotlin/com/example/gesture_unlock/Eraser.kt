@@ -64,6 +64,22 @@ import javax.crypto.spec.SecretKeySpec
  * no hardware keys). Clearing the app's data, or reinstalling it, gives a
  * fresh app.
  *
+ * **After an erase order (Stage 4d part 2)** the phone sends a signed
+ * receipt, after the irreversible steps and before the last clean-up. What
+ * it needs for that (the server address and pins, Tor, the order-only
+ * login, the account, device and order ids, the receipt key's seed, how
+ * long to keep trying) is written, before anything is destroyed, into one
+ * small file, [PENDING], sealed under a keystore key of its own, [PENDING_KEY],
+ * which the key step leaves alone and nothing else uses. The receipt is
+ * signed only at [Step.RECEIPT], once the keys, the container and every
+ * other file are gone. If it can't be sent then (no network), the file and
+ * its key stay, and the upload job tries again ([retryReceipt]) until it is
+ * sent or the retry window ends; then both go. To someone who copies the
+ * phone's files meanwhile, it is one small file of random-looking bytes;
+ * to someone who can run code as the app on this phone, it says that an
+ * erase was ordered and done, and gives the server address and the
+ * order-only login, which can do nothing but this receipt.
+ *
  * Interrupted at any step (the process ended, the phone turned off), it
  * finishes when started again: [FLAG] says which step was last done; it is
  * written before anything is destroyed and removed after the last step.
@@ -74,7 +90,66 @@ import javax.crypto.spec.SecretKeySpec
  */
 class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
     /** In order. A later stage adds the order check before [FLAG] and the receipt before [WORK]. */
-    enum class Step { FLAG, PROCESSES, KEYS, CONTAINER, FILES, WORK, DONE }
+    enum class Step { FLAG, PROCESSES, KEYS, CONTAINER, FILES, RECEIPT, WORK, DONE }
+
+    /** What the receipt needs once the keys are gone (see [PENDING]). */
+    class Pending(
+        val server: String,
+        val pins: List<String>,
+        val tor: Boolean,
+        val torSigner: String?,
+        val token: String,
+        val account: String,
+        val device: String,
+        val orderId: String,
+        val seed: ByteArray,
+        /** Until when to keep trying (ms since 1970). */
+        val deadline: Long,
+    ) {
+        fun encode(): ByteArray {
+            val b = java.io.ByteArrayOutputStream()
+            java.io.DataOutputStream(b).use { o ->
+                o.writeInt(1)
+                o.writeUTF(server)
+                o.writeInt(pins.size)
+                pins.forEach { o.writeUTF(it) }
+                o.writeBoolean(tor)
+                o.writeUTF(torSigner ?: "")
+                o.writeUTF(token)
+                o.writeUTF(account)
+                o.writeUTF(device)
+                o.writeUTF(orderId)
+                o.writeInt(seed.size)
+                o.write(seed)
+                o.writeLong(deadline)
+            }
+            return b.toByteArray()
+        }
+
+        /** The receipt: signed now, over everything it says. */
+        fun receipt(steps: Int): ByteArray {
+            val body = hex(account) + hex(device) + hex(orderId) + byteArrayOf(steps.toByte())
+            return body + Ed25519.sign(seed, RECEIPT_TAG + body)
+        }
+
+        companion object {
+            fun decode(b: ByteArray): Pending = java.io.DataInputStream(b.inputStream()).use { i ->
+                require(i.readInt() == 1)
+                val server = i.readUTF()
+                val pins = List(i.readInt()) { i.readUTF() }
+                val tor = i.readBoolean()
+                val signer = i.readUTF().ifEmpty { null }
+                val token = i.readUTF()
+                val account = i.readUTF()
+                val device = i.readUTF()
+                val order = i.readUTF()
+                val seed = ByteArray(i.readInt()).also { i.readFully(it) }
+                Pending(server, pins, tor, signer, token, account, device, order, seed, i.readLong())
+            }
+
+            private fun hex(h: String): ByteArray = ByteArray(h.length / 2) { h.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+        }
+    }
 
     /** A folder to empty, but for the top-level names in [keep] (or starting with one of [keepPrefix]). */
     class Root(val dir: File, val keep: Set<String> = emptySet(), val keepPrefix: List<String> = emptyList()) {
@@ -89,13 +164,39 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         /** Every folder the app can write to, with what each keeps. */
         val roots: List<Root>
         fun stopOtherProcesses()
+
+        /** Every key the app holds but [PENDING_KEY]. */
         fun deleteAllKeys()
         fun cancelWork()
+
+        /** Seals [plain] under [PENDING_KEY] (made if missing). */
+        fun sealPending(plain: ByteArray): ByteArray
+        fun openPending(sealed: ByteArray): ByteArray?
+        fun deletePendingKey()
+
+        /** Sends [receipt] for [p]: the HTTP status; throws when there is no answer. */
+        fun sendReceipt(p: Pending, receipt: ByteArray): Int
+
+        /** Makes the upload job try the receipt again later (WorkManager). */
+        fun scheduleRetry()
+        fun now(): Long = System.currentTimeMillis()
     }
 
     companion object {
         /** Under [Target.noBackup]: the last step done. */
         const val FLAG = "tc"
+
+        /** Under [Target.noBackup]: what the receipt needs (see the class comment). */
+        const val PENDING = "tr"
+
+        /** The keystore key [PENDING] is sealed under; the only one the key step keeps. */
+        const val PENDING_KEY = "rc2"
+
+        /** Domain separation, as packages/sync_core/lib/src/orders.dart. */
+        val RECEIPT_TAG = "undertow/erase-receipt/v1".toByteArray()
+
+        /** What the receipt reports done (EraseSteps in sync_core). */
+        const val STEPS_ALL = 1 or 2 or 4 or 8
 
         /** The keys the vault, the rollback state and the queue depend on. */
         val VAULT_KEYS = listOf("db0", "db1", "rc0")
@@ -111,6 +212,44 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         private val running = Any()
 
         fun pending(t: Target) = File(t.noBackup, FLAG).exists()
+
+        /** A receipt is waiting to be sent (after an erase by an order). */
+        fun receiptPending(t: Target) = File(t.noBackup, PENDING).exists()
+
+        /**
+         * Starts the erase for an order the caller has checked: writes what
+         * the receipt will need ([PENDING], sealed under [PENDING_KEY]), then
+         * the steps through the keys. The rest: [Eraser.run].
+         */
+        fun startOrder(t: Target, p: Pending, after: (Step) -> Unit = {}) = synchronized(running) {
+            if (!pending(t)) {
+                t.noBackup.mkdirs()
+                writeAtomically(File(t.noBackup, PENDING), t.sealPending(p.encode()))
+            }
+            Eraser(t, after).runThroughKeys()
+        }
+
+        /**
+         * The upload job, after the erase: tries the receipt again. Gone
+         * (file and key) once sent, refused for good, or past its window.
+         */
+        fun retryReceipt(t: Target): Boolean = synchronized(running) {
+            if (pending(t) || !receiptPending(t)) return@synchronized true
+            Eraser(t).sendReceipt()
+        }
+
+        private fun writeAtomically(f: File, bytes: ByteArray) {
+            val tmp = File(f.parentFile, f.name + ".t")
+            RandomAccessFile(tmp, "rw").use {
+                it.setLength(0)
+                it.write(bytes)
+                it.fd.sync()
+            }
+            if (!tmp.renameTo(f)) {
+                f.delete()
+                tmp.renameTo(f)
+            }
+        }
 
         /**
          * At every start, before Flutter (MainActivity.onCreate): an erase
@@ -190,6 +329,34 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
 
     private val flag = File(t.noBackup, FLAG)
 
+    /**
+     * Signs and sends the receipt. True when it is done with (sent,
+     * refused for good, unreadable, or past its window: [PENDING] and its key
+     * are gone); false to try again later.
+     */
+    private fun sendReceipt(): Boolean {
+        val file = File(t.noBackup, PENDING)
+        val p = try {
+            t.openPending(file.readBytes())?.let { Pending.decode(it) }
+        } catch (_: Exception) {
+            null
+        }
+        if (p != null && t.now() <= p.deadline) {
+            val code = try {
+                t.sendReceipt(p, p.receipt(STEPS_ALL))
+            } catch (_: Exception) {
+                return false // no answer: later
+            }
+            if (code >= 500 || code == 408 || code == 429) return false
+        }
+        // Sent (2xx), refused for good (4xx: the order is gone), unreadable,
+        // or too late: nothing more to do.
+        shredTree(file)
+        shredTree(File(t.noBackup, "$PENDING.t"))
+        t.deletePendingKey()
+        return true
+    }
+
     private fun lastDone(): Int = try {
         flag.readText().trim().toInt()
     } catch (_: Exception) {
@@ -238,7 +405,11 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             Step.KEYS -> t.deleteAllKeys()
             Step.CONTAINER -> overwrite(File(t.files, CONTAINER))
             Step.FILES -> t.roots.forEach { sweep(it) }
-            Step.WORK -> t.cancelWork()
+            Step.RECEIPT -> if (receiptPending(t)) sendReceipt()
+            Step.WORK -> {
+                t.cancelWork()
+                if (receiptPending(t)) t.scheduleRetry()
+            }
             Step.DONE -> {
                 flag.delete()
                 File(t.noBackup, "$FLAG.t").delete()
@@ -256,7 +427,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
                 val data = File(ctx.applicationInfo.dataDir)
                 val out = mutableListOf(
                     Root(ctx.filesDir, keep = setOf(CONTAINER)),
-                    Root(ctx.noBackupFilesDir, keep = setOf(FLAG, "$FLAG.t"), keepPrefix = listOf(WORK_DB)),
+                    Root(ctx.noBackupFilesDir, keep = setOf(FLAG, "$FLAG.t", PENDING), keepPrefix = listOf(WORK_DB)),
                     Root(ctx.cacheDir),
                     // Flutter's documents folder: decrypted exports before
                     // v3.4 fell back to it. Its engine assets (debug builds)
@@ -300,6 +471,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             // Every key this app holds: db0, db1, rc0, the legacy ones, and
             // flutter_secure_storage's. An app sees only its own keys.
             for (alias in ks.aliases().toList()) {
+                if (alias == PENDING_KEY) continue
                 try {
                     ks.deleteEntry(alias)
                 } catch (_: Exception) {
@@ -312,6 +484,55 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             val left = VAULT_KEYS.filter { ks2.containsAlias(it) }
             if (left.isNotEmpty()) throw IllegalStateException("keys left: $left")
         }
+
+        private fun pendingKey(create: Boolean): javax.crypto.SecretKey? {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (ks.getKey(PENDING_KEY, null) as? javax.crypto.SecretKey)?.let { return it }
+            if (!create) return null
+            val g = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            g.init(
+                android.security.keystore.KeyGenParameterSpec.Builder(
+                    PENDING_KEY,
+                    android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT,
+                )
+                    .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build(),
+            )
+            return g.generateKey()
+        }
+
+        override fun sealPending(plain: ByteArray): ByteArray {
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.ENCRYPT_MODE, pendingKey(true))
+            return c.iv + c.doFinal(plain)
+        }
+
+        override fun openPending(sealed: ByteArray): ByteArray? {
+            val k = pendingKey(false) ?: return null
+            return try {
+                val c = Cipher.getInstance("AES/GCM/NoPadding")
+                c.init(Cipher.DECRYPT_MODE, k, javax.crypto.spec.GCMParameterSpec(128, sealed, 0, 12))
+                c.doFinal(sealed, 12, sealed.size - 12)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        override fun deletePendingKey() {
+            try {
+                KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(PENDING_KEY)
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun sendReceipt(p: Pending, receipt: ByteArray): Int {
+            val body = org.json.JSONObject().put("receipt", android.util.Base64.encodeToString(receipt, android.util.Base64.NO_WRAP)).toString()
+            return Outbox.sendOnce(ctx, p.server, p.pins, p.tor, p.torSigner, p.token, "/v1/orders/${p.orderId}/receipt", body.toByteArray()).first
+        }
+
+        override fun scheduleRetry() = Outbox.scheduleJob(ctx)
 
         override fun cancelWork() {
             // Cancelled and pruned: no job, finished or not, is left in its
