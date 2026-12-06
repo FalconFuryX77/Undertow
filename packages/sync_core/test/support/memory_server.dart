@@ -69,6 +69,17 @@ class MemoryApi extends SyncApi {
   @override
   Future<List<String>> missing(List<String> ids) async => [for (final id in ids) if (!server.pieces.containsKey(id)) id];
 
+  /// How many existence checks were asked (one per [check] call).
+  int checks = 0;
+
+  @override
+  Future<({List<String> missing, Map<String, String>? digests})> check(List<String> ids) async {
+    checks++;
+    final m = await missing(ids);
+    final gone = m.toSet();
+    return (missing: m, digests: await stored([for (final id in ids) if (!gone.contains(id)) id]));
+  }
+
   @override
   Future<({String sha256, bool created})> putPiece(String id, Uint8List data) async {
     final had = server.pieces[id];

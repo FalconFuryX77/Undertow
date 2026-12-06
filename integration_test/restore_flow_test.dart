@@ -29,6 +29,13 @@ void main() {
       markTestSkipped('set SYNC_SERVER');
       return;
     }
+    // This is a first run only if the app holds no vault. One left by an
+    // earlier run (flutter test reinstalls with the data kept, and its own
+    // uninstall at the end does not always happen) opens the cover instead
+    // of setup: say so, instead of timing out on a missing setup button.
+    // tool/device_test.sh starts every run from a fresh install.
+    expect(await VaultService().isSetUp(), isFalse,
+        reason: 'not a first run: the app on this device already holds a vault, left by an earlier run');
     // The "old phone": a vault in a temp folder, backed up.
     final tmp = await Directory('${(await getTemporaryDirectory()).path}/oldphone_${DateTime.now().microsecondsSinceEpoch}')
         .create();
@@ -70,7 +77,17 @@ void main() {
     Future<void> waitFor(Finder f, {int seconds = 60}) async {
       final end = DateTime.now().add(Duration(seconds: seconds));
       while (f.evaluate().isEmpty) {
-        if (DateTime.now().isAfter(end)) fail('Timed out waiting for $f');
+        if (DateTime.now().isAfter(end)) {
+          final onScreen = find
+              .byType(Text)
+              .evaluate()
+              .map((e) => (e.widget as Text).data ?? (e.widget as Text).textSpan?.toPlainText())
+              .whereType<String>()
+              .where((s) => s.trim().isNotEmpty)
+              .toSet()
+              .join(' | ');
+          fail('Timed out waiting for $f. On screen: $onScreen');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 150));
         await t.pump();
       }

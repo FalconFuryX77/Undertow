@@ -26,6 +26,11 @@ PKG="${PKG:-com.videotrimmer.local}"
 ACT="$PKG/com.example.gesture_unlock.MainActivity"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 RELAY_PORT="${RELAY_PORT:-8081}"
+# The server behind the relay, and how the phone addresses it. For a pinned
+# TLS server: TARGET_PORT=8443 SERVER_SCHEME=https SERVER_PIN=<pin>.
+TARGET_PORT="${TARGET_PORT:-8080}"
+SERVER_SCHEME="${SERVER_SCHEME:-http}"
+SERVER_PIN="${SERVER_PIN:-}"
 RATE="${RATE:-400000}"
 FAIL=0
 
@@ -61,14 +66,14 @@ puts() {
 }
 [ -n "$SERVER_LOG" ] && LOG_FROM=$(( $(wc -l < "$SERVER_LOG") + 1 ))
 
-python tool/slow_proxy.py "$RELAY_PORT" 8080 "$RATE" > build/tmp/slow_proxy.log 2>&1 &
+python tool/slow_proxy.py "$RELAY_PORT" "$TARGET_PORT" "$RATE" > build/tmp/slow_proxy.log 2>&1 &
 RELAY=$!
 trap 'kill $RELAY 2>/dev/null || true' EXIT
 "$ADB" -s "$DEVICE" reverse "tcp:$RELAY_PORT" "tcp:$RELAY_PORT" >/dev/null
 
 say "building the device test as the app (normal build: process ends on lock)"
 flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
-  --dart-define=SYNC_SERVER="http://127.0.0.1:$RELAY_PORT" > build/tmp/lock_upload_build.log 2>&1 ||
+  --dart-define=SYNC_SERVER="$SERVER_SCHEME://127.0.0.1:$RELAY_PORT${SERVER_PIN:+#pin=$SERVER_PIN}" > build/tmp/lock_upload_build.log 2>&1 ||
   { tail -n 20 build/tmp/lock_upload_build.log; bad "build failed"; exit 1; }
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }

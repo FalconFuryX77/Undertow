@@ -72,22 +72,51 @@ void main() {
   });
 
   group('pieces', () {
-    test('round trip, with and without compression', () async {
+    test('round trip; text is no longer compressed (Stage 4b)', () async {
       final codec = PieceCodec(keys);
       final text = Uint8List.fromList(List.filled(100000, 65));
       final id = await codec.idFor(text);
-      final small = await codec.seal(id, text, compress: true);
-      final big = await codec.seal(id, text, compress: false);
-      expect(small.length, lessThan(big.length ~/ 10));
-      expect(await codec.open(id, small), text);
-      expect(await codec.open(id, big), text);
+      final sealed = await codec.seal(id, text);
+      // Compressed, this would be a few hundred bytes: its size would say
+      // "repetitive text". Now it is the size of any 100 kB piece.
+      expect(sealed.length, 5 + pieceBucket(text.length) + 28);
+      expect(sealed.length, 5 + pieceBucket(noise(100000, 9).length) + 28);
+      expect(await codec.open(id, sealed), text);
     });
 
-    test('incompressible data is sent as-is', () async {
+    test('pieces sealed before Stage 4b (deflate, Padme) still open', () async {
       final codec = PieceCodec(keys);
-      final data = noise(50000, 5);
-      final sealed = await codec.seal(await codec.idFor(data), data, compress: true);
-      expect(sealed.length, padme(5 + data.length) + 28);
+      final text = Uint8List.fromList(List.filled(100000, 65));
+      final id = await codec.idFor(text);
+      final packed = await codec.sealV1(id, text, compress: true);
+      final plain = await codec.sealV1(id, text);
+      expect(packed.length, lessThan(2000));
+      expect(plain.length, padme(5 + text.length) + 28);
+      expect(await codec.open(id, packed), text);
+      expect(await codec.open(id, plain), text);
+      final m = Uint8List.fromList(List.filled(3000, 66));
+      final mid = await codec.idFor(m);
+      expect(await codec.open(mid, await codec.sealV1(mid, m, compress: true, manifest: true), manifest: true), m);
+    });
+
+    test('padded sizes fall into few buckets', () {
+      final sizes = <int>{};
+      for (var l = 0; l <= 1024 * 1024; l += 97) {
+        final b = pieceBucket(l);
+        expect(b, greaterThanOrEqualTo(l));
+        if (l > 4096) expect(b / l, lessThanOrEqualTo(l <= 64 * 1024 ? 2.0 : 1.25), reason: 'overhead for $l');
+        sizes.add(b);
+      }
+      sizes.add(pieceBucket(1024 * 1024));
+      expect(sizes, hasLength(21));
+      expect(pieceBucket(0), 4096);
+      expect(pieceBucket(4097), 8192);
+      expect(pieceBucket(64 * 1024 + 1), 80 * 1024);
+      expect(pieceBucket(1024 * 1024), 1024 * 1024, reason: 'the largest piece is not padded past the server limit');
+      // Padme gave a quarter-megabyte piece one of 32 sizes per doubling:
+      // its size to about 3%. Here, one of 4.
+      final quarter = {for (var l = 262145; l <= 524288; l++) pieceBucket(l)};
+      expect(quarter, hasLength(4));
     });
 
     test('tampering, wrong name and swapped pieces are refused', () async {
@@ -107,10 +136,12 @@ void main() {
       final text = Uint8List.fromList(List.filled(20000, 66));
       final id = await codec.idFor(text);
       expect(await codec.seal(id, text), await codec.seal(id, text));
-      final plain = await codec.seal(id, text, compress: false);
-      final packed = await codec.seal(id, text, compress: true);
-      // Same content, different encoding → must not share a nonce.
+      final now = await codec.seal(id, text);
+      final plain = await codec.sealV1(id, text);
+      final packed = await codec.sealV1(id, text, compress: true);
+      // Same content, different encoding: must not share a nonce.
       expect(plain.sublist(0, 12), isNot(packed.sublist(0, 12)));
+      expect(now.sublist(0, 12), isNot(plain.sublist(0, 12)));
     });
 
     test('names are keyed: another account cannot compute them', () async {

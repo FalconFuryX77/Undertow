@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import 'package:sync_core/sync_core.dart';
 import 'package:uuid/uuid.dart';
 
@@ -223,6 +223,10 @@ class BackupAlarm {
   /// `junk`: it held something else than this phone sent under some piece
   /// names; those were sent again. `untrusted`: it held something else and
   /// would not take the real piece, so a file is not backed up.
+  /// `pin`: the server answered with a key that is not the pinned one.
+  /// `cert`: the locked phone's sender refused the server's certificate.
+  /// `orbot`: Tor was not used, because the Orbot app is not the one seen
+  /// when Tor was turned on.
   final String kind;
   final int count;
   final DateTime at;
@@ -236,10 +240,27 @@ class BackupAlarm {
             '${count == 1 ? 'piece' : 'pieces'} of the backup. Someone with the upload login (or the server '
             'itself) put it there. This phone sent the real ${count == 1 ? 'piece' : 'pieces'} again, and the '
             'backup is complete.',
+        'pin' => pinMessage,
+        'cert' => 'While the phone was locked, a server answered with a certificate the phone does not accept '
+            '(not valid, or not for this address), as a Wi-Fi login page does. Nothing was sent to it. The phone '
+            'kept trying, and sends only to the real server.',
+        'orbot' => orbotMessage,
         _ => 'The server holds something other than what this phone sent for $count '
             '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '
             'backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.',
       };
+
+  static const String pinMessage = 'The backup server answered with a key that is not the one this vault was '
+      'given. Nothing was sent to it. Someone may be intercepting the connection, or whoever runs the server '
+      'changed its key: ask them. If they did, disconnect and connect again with the new address.';
+
+  static const String certMessage = 'The backup server presented a certificate this phone does not accept: '
+      'it is not valid, or not for this address. Nothing was sent. This is not a network problem: check the '
+      'address, or ask whoever runs the server.';
+
+  static const String orbotMessage = 'Nothing was sent through Tor: the Orbot app on this phone is not the one '
+      'that was there when Tor was turned on for this vault. If you reinstalled Orbot from another source, '
+      'turn Tor off and on again here.';
 
   Map<String, dynamic> toJson() => {'kind': kind, 'n': count, 'at': at.toIso8601String()};
   static BackupAlarm? fromJson(Object? j) => j is Map
@@ -247,9 +268,79 @@ class BackupAlarm {
       : null;
 }
 
-/// True for "the network isn't working" errors, as opposed to bugs.
+/// True for "the network isn't working" errors, as opposed to bugs, and to
+/// a certificate refused ([isCertificateError]), which is not a network
+/// problem and must never look like one.
 bool _isNetworkError(Object e) =>
-    e is SocketException || e is TimeoutException || e is HandshakeException || e is HttpException || e is http.ClientException;
+    !isCertificateError(e) &&
+    (e is SocketException || e is TimeoutException || e is HandshakeException || e is HttpException || e is http.ClientException);
+
+/// The words for a certificate that was refused, or null if [e] isn't one.
+SyncSetupException? _certificateProblem(Object e) {
+  if (e is PinMismatchException) return SyncSetupException(BackupAlarm.pinMessage, e);
+  if (isCertificateError(e)) return SyncSetupException(BackupAlarm.certMessage, e);
+  return null;
+}
+
+/// What Orbot says about itself (see TorProxy.kt).
+class OrbotInfo {
+  final bool installed;
+
+  /// SHA-256 of its signing certificate, hex.
+  final String? signer;
+
+  /// `use`, `notInstalled`, `notRunning` or `otherApp`.
+  final String decision;
+  final int? httpPort;
+
+  /// Whether Orbot itself named [httpPort]. Current Orbot never answers
+  /// other apps: then it is Orbot's default port, 8118, not confirmed.
+  final bool confirmed;
+  const OrbotInfo({
+    this.installed = false,
+    this.signer,
+    this.decision = 'notInstalled',
+    this.httpPort,
+    this.confirmed = false,
+  });
+}
+
+/// Asks Orbot where its tunnel is. The app's is [PlatformOrbotProbe];
+/// tests use a stand-in.
+abstract class OrbotProbe {
+  /// [expectedSigner]: the signing certificate seen when Tor was turned on.
+  Future<OrbotInfo> query({String? expectedSigner});
+}
+
+class PlatformOrbotProbe implements OrbotProbe {
+  static const MethodChannel _ch = MethodChannel('app.vault/outbox');
+  const PlatformOrbotProbe();
+
+  @override
+  Future<OrbotInfo> query({String? expectedSigner}) async {
+    try {
+      final m = await _ch.invokeMapMethod<String, Object?>('orbot', {'signer': expectedSigner}) ?? const {};
+      return OrbotInfo(
+        installed: m['installed'] == true,
+        signer: m['signer'] as String?,
+        decision: (m['decision'] as String?) ?? 'notRunning',
+        httpPort: (m['httpPort'] as num?)?.toInt(),
+        confirmed: m['confirmed'] == true,
+      );
+    } catch (_) {
+      return const OrbotInfo(); // not an Android phone
+    }
+  }
+}
+
+/// A client for when Tor is on but Orbot's proxy isn't there: every request fails
+/// as "no network" does, so nothing goes out directly, and what would have
+/// been sent waits in the queue.
+class _NoTorClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      throw const SocketException('Tor is not running: nothing listens on the proxy port');
+}
 
 /// Backs a vault up to a sync server the user chooses.
 ///
@@ -399,9 +490,25 @@ class VaultSync {
 
   /// Orbot's HTTP proxy (CONNECT for https, absolute URLs for http). With
   /// it the server never sees the phone's address, and `.onion` servers work.
+  ///
+  /// Set by [findTor]: Orbot's fixed 8118 (current Orbot tells other apps
+  /// nothing), or the port an older Orbot names; null while nothing listens
+  /// there or the Orbot app is not the one seen before (Stage 4b).
   static String torProxyHost = '127.0.0.1';
-  static int torProxyPort = 8118;
+  static int? torProxyPort;
+
+  /// Whether Orbot itself named [torProxyPort] (only an older Orbot that
+  /// answers does); otherwise it is the default 8118, as before Stage 4b.
+  static bool torPortConfirmed = false;
+
+  /// Asks Orbot where its tunnel is (tests replace it).
+  static OrbotProbe orbot = const PlatformOrbotProbe();
   static const String _torKey = 'sync.tor';
+
+  /// The signing certificate of the Orbot seen when Tor was turned on for
+  /// this vault (SHA-256, hex): later, another app under Orbot's name is
+  /// refused.
+  static const String _torSignerKey = 'sync.torSigner';
 
   /// Whether this vault's backup goes through Tor: when the switch is on,
   /// and always for an onion address, which exists only inside Tor. Sent
@@ -423,25 +530,95 @@ class VaultSync {
   /// sending directly after the switch was turned on.
   Future<void> setTor(VaultSession s, bool on) async {
     await s.putExtra(_torKey, on ? true : null);
-    if (await _queueIsMine(s)) await outbox.setTor(usesTor(s));
+    if (on && s.extras[_torSignerKey] == null) {
+      final info = await orbot.query();
+      if (info.signer != null) await s.putExtra(_torSignerKey, info.signer);
+    }
+    if (await _queueIsMine(s)) await outbox.setTor(usesTor(s), torSigner: s.extras[_torSignerKey] as String?);
   }
 
-  /// Whether Orbot's proxy is up.
-  static Future<bool> torAvailable() async {
+  /// Asks Orbot whether it is running and where its tunnel is, and takes
+  /// that port. Null if Tor can be used; otherwise what is wrong, in words.
+  /// [expectedSigner]: Orbot's signing certificate as seen before (see
+  /// [_torSignerKey]).
+  static Future<String?> findTor({String? expectedSigner}) async {
+    final info = await orbot.query(expectedSigner: expectedSigner);
+    final port = info.httpPort;
+    if (info.decision == 'use' && port != null) {
+      // Orbot named it, or it is Orbot's default: something must also be
+      // listening there.
+      try {
+        final socket = await Socket.connect(torProxyHost, port, timeout: const Duration(seconds: 2));
+        socket.destroy();
+        torProxyPort = port;
+        torPortConfirmed = info.confirmed;
+        return null;
+      } catch (_) {
+        // below
+      }
+    }
+    torProxyPort = null;
+    torPortConfirmed = false;
+    return switch (info.decision) {
+      'notInstalled' => "Orbot (the Tor app) isn't installed. Install it from a source you trust, start it, then try again.",
+      'otherApp' => BackupAlarm.orbotMessage,
+      _ => "Orbot isn't running. Start Orbot (the Tor app), then try again.",
+    };
+  }
+
+  /// Whether Orbot's proxy is up (see [findTor]).
+  static Future<bool> torAvailable() async => await findTor() == null;
+
+  /// Before talking to the server: if this vault goes through Tor ([tor],
+  /// or its switch), finds Orbot's port. Orbot not running: the requests
+  /// then fail as with no network (and wait in the queue). Another app
+  /// under Orbot's name: refused, with an alarm.
+  Future<void> _prepareTor(VaultSession session, {bool? tor, Uri? server}) async {
+    final target = server ?? (session.extras[_configKey] == null ? null : _server(session));
+    final via = tor ?? usesTor(session);
+    if (!(via || (target != null && isOnion(target)))) return;
+    final expected = session.extras[_torSignerKey] as String?;
+    final problem = await findTor(expectedSigner: expected);
+    if (problem == BackupAlarm.orbotMessage) {
+      await _raise(session, 'orbot', 1);
+      throw SyncSetupException(problem!);
+    }
+    if (problem == null && expected == null && session.isOpen) {
+      final info = await orbot.query();
+      if (info.signer != null) await session.putExtra(_torSignerKey, info.signer);
+    }
+  }
+
+  /// An API client for [server] (an address, maybe with its pins), through
+  /// Tor if [tor]; Tor is slower, so it waits longer.
+  static SyncApi _api(Uri server, {required bool tor, Duration timeout = const Duration(seconds: 30)}) {
+    final address = ServerAddress.fromUri(server);
+    if (!goesThroughTor(address.uri, tor)) return SyncApi.forAddress(address, timeout: timeout);
+    final port = torProxyPort;
+    if (port == null) return SyncApi(address.uri, client: _NoTorClient(), timeout: timeout);
+    return SyncApi.forAddress(address, proxyHost: torProxyHost, proxyPort: port, timeout: timeout * 3);
+  }
+
+  /// Whether this vault's server address carries the server's key (a pin):
+  /// then a server with any other key is refused, whatever certificate it
+  /// shows. Without one, any valid certificate for the address is accepted.
+  static bool isPinned(VaultSession s) {
+    final server = (s.extras[_configKey] as Map?)?['server'];
+    if (server is! String) return false;
     try {
-      final socket = await Socket.connect(torProxyHost, torProxyPort, timeout: const Duration(seconds: 2));
-      socket.destroy();
-      return true;
-    } catch (_) {
+      return ServerAddress.parse(server).pinned;
+    } on FormatException {
       return false;
     }
   }
 
-  /// An API client, through Tor if [tor]; Tor is slower, so it waits longer.
-  static SyncApi _api(Uri server, {required bool tor, Duration timeout = const Duration(seconds: 30)}) {
-    if (!goesThroughTor(server, tor)) return SyncApi(server, timeout: timeout);
-    final client = HttpClient()..findProxy = (_) => 'PROXY $torProxyHost:$torProxyPort';
-    return SyncApi(server, client: IOClient(client), timeout: timeout * 3);
+  /// The server address as shown: without its pins.
+  static String displayAddress(String server) {
+    try {
+      return ServerAddress.parse(server).uri.toString();
+    } on FormatException {
+      return server.split('#').first;
+    }
   }
 
   /// One backup operation at a time per vault (automatic and manual runs,
@@ -481,12 +658,29 @@ class VaultSync {
     );
   }
 
+  /// Checks and tidies an address as the user pasted it. A pin after it
+  /// (`#pin=...`, see [ServerAddress]) is kept, in one form: the vault
+  /// then holds the server to that key. A pin on a plain http:// address
+  /// is refused: there is no certificate to check, so it would only look
+  /// safer than it is (this includes http to 127.0.0.1, which tests use).
   static Uri normalizeServer(String input, {bool allowHttp = _allowHttp}) {
     var text = input.trim();
     if (text.isEmpty) throw SyncSetupException('Enter the server address.');
     if (!text.contains('://')) text = 'https://$text';
-    final uri = Uri.tryParse(text);
-    if (uri == null || uri.host.isEmpty) throw SyncSetupException('That address is not valid.');
+    final parsed = Uri.tryParse(text);
+    if (parsed == null || parsed.host.isEmpty) throw SyncSetupException('That address is not valid.');
+    final ServerAddress address;
+    try {
+      address = ServerAddress.fromUri(parsed);
+    } on FormatException catch (e) {
+      if (parsed.scheme == 'http' && parsed.fragment.startsWith('pin')) {
+        throw SyncSetupException('A server key (#pin=...) needs an https:// address.');
+      }
+      throw SyncSetupException(parsed.fragment.startsWith('pin')
+          ? 'The server key after #pin= is not valid. Copy the whole address again.'
+          : 'That address is not valid (${e.message}).');
+    }
+    final uri = address.uri;
     // An onion service is end-to-end encrypted by Tor itself.
     if (uri.scheme == 'http' && !allowHttp && !_isLoopback(uri.host) && !uri.host.endsWith('.onion')) {
       throw SyncSetupException('Use an https:// address. Plain http:// would expose who you are talking to.');
@@ -494,7 +688,8 @@ class VaultSync {
     if (uri.scheme != 'https' && uri.scheme != 'http') {
       throw SyncSetupException('The address must start with https://');
     }
-    return uri.replace(path: uri.path.isEmpty ? '/' : uri.path);
+    final tidy = uri.replace(path: uri.path.isEmpty ? '/' : uri.path);
+    return Uri.parse(ServerAddress(tidy, address.pins).toString());
   }
 
   /// Shows a 32-byte recovery secret as 16 groups of four characters.
@@ -520,6 +715,7 @@ class VaultSync {
   }) async {
     final uri = normalizeServer(server);
     final viaTor = tor ?? usesTor(session);
+    await _prepareTor(session, tor: viaTor, server: uri);
     final api = _api(uri, tor: viaTor, timeout: const Duration(seconds: 20));
     final code = (invite ?? '').trim().isEmpty ? null : invite!.trim();
     try {
@@ -537,6 +733,8 @@ class VaultSync {
     } on SyncSetupException {
       rethrow;
     } catch (e) {
+      final cert = _certificateProblem(e);
+      if (cert != null) throw cert;
       if (_isNetworkError(e)) {
         throw SyncSetupException('Could not reach the server. Check the address and your connection.', e);
       }
@@ -586,6 +784,7 @@ class VaultSync {
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final uri = normalizeServer(server);
+    await _prepareTor(session, tor: tor, server: uri);
     final api = _api(uri, tor: tor);
     try {
       final accounts = await findAccounts(api, recoverySecret);
@@ -613,6 +812,8 @@ class VaultSync {
     } on SyncSetupException {
       rethrow;
     } catch (e) {
+      final cert = _certificateProblem(e);
+      if (cert != null) throw cert;
       if (_isNetworkError(e)) throw SyncSetupException('Could not reach the server. Check the address and your connection.', e);
       rethrow;
     } finally {
@@ -634,6 +835,7 @@ class VaultSync {
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
@@ -765,6 +967,7 @@ class VaultSync {
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
@@ -813,6 +1016,7 @@ class VaultSync {
   /// whatever is there, titled with the version's date. Returns that title.
   Future<String> restoreVersion(VaultSession session, BackupFileHistory file, BackupVersionInfo version) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
@@ -854,15 +1058,20 @@ class VaultSync {
   /// Deletes from the server what only versions replaced or deleted more
   /// than [retentionDays] ago needed. Needs the recovery code: the server
   /// keeps everything otherwise, so a taken phone can't erase the backup.
-  Future<PruneReport> freeUpSpace(VaultSession session, Uint8List recoverySecret) async {
+  ///
+  /// [now]: for tests. The server dates pieces and changes to the day
+  /// boundary after they happened (Stage 4b), so a version replaced today
+  /// can go only from the next day (UTC), whatever the retention.
+  Future<PruneReport> freeUpSpace(VaultSession session, Uint8List recoverySecret, {DateTime? now}) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
         final rk = await RecoveryKeys.fromSecret(recoverySecret);
         final slot = await recoverySlot(api, identity.account, rk);
         final engine = await _engine(api, identity, session);
-        return engine.prune(retention: Duration(days: retentionDays(session)), recovery: rk.signing, keyIndex: slot);
+        return engine.prune(retention: Duration(days: retentionDays(session)), recovery: rk.signing, keyIndex: slot, now: now);
       });
     } on ApiException catch (e) {
       if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
@@ -895,6 +1104,7 @@ class VaultSync {
       throw SyncSetupException('This file is still in the vault. Delete it there first.');
     }
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
@@ -934,6 +1144,7 @@ class VaultSync {
   /// The backup account's devices, this phone marked.
   Future<List<BackupDevice>> devices(VaultSession session) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       await useIdentity(api, identity);
@@ -949,6 +1160,7 @@ class VaultSync {
   Future<void> revoke(VaultSession session, Uint8List recoverySecret, Iterable<String> deviceIds) async {
     final identity = _identity(session);
     final others = deviceIds.where((d) => d != identity.device).toList();
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       await revokeDevices(api, identity.account, recoverySecret, others);
@@ -1006,6 +1218,7 @@ class VaultSync {
     void Function(int done, int total, String title)? onProgress,
   }) async {
     final server = _server(session);
+    await _prepareTor(session);
     final api = _api(server, tor: usesTor(session), timeout: const Duration(seconds: 20));
     try {
       var old = (session.extras[_retireKey] as Map?)?['account'] as String?;
@@ -1145,6 +1358,7 @@ class VaultSync {
   /// such item is marked to be sent again by the next backup.
   Future<int> _incomplete(VaultSession session) async {
     final identity = _identity(session);
+    await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
       return await _exclusive(session, () async {
@@ -1224,6 +1438,11 @@ class VaultSync {
     if (hadQueue) {
       final cfg = session.extras[_configKey] as Map?;
       if (cfg != null) {
+        try {
+          await _prepareTor(session);
+        } catch (_) {
+          // Not through another app: the login just stays until it expires.
+        }
         final api = _api(Uri.parse(cfg['server'] as String), tor: usesTor(session), timeout: const Duration(seconds: 8));
         try {
           await useIdentity(api, SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map)));
@@ -1297,6 +1516,7 @@ class VaultSync {
     final cfg = session.extras[_configKey] as Map?;
     if (cfg == null) throw SyncSetupException('Backup is not set up for this vault.');
     final identity = SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map));
+    if (!offline) await _prepareTor(session);
     final api = _api(Uri.parse(cfg['server'] as String), tor: usesTor(session));
     final clock = Stopwatch()..start();
     final journal = VaultJournalStore(session);
@@ -1314,6 +1534,11 @@ class VaultSync {
       if (engine.junkPieces.isNotEmpty) await _raise(session, 'junk', engine.junkPieces.length);
       return summary;
     } catch (e) {
+      // A certificate refused is not "no connection": nothing goes into the
+      // queue (it would be sent to the same server), and the user is told.
+      if (e is PinMismatchException) await _raise(session, 'pin', 1);
+      final cert = _certificateProblem(e);
+      if (cert != null) throw cert;
       if (!session.isOpen || !isTransient(e) || !lockedUpload(session) || !await _queueIsMine(session)) rethrow;
       // No connection: seal what's left into the queue for the phone to
       // send when a network appears, even while locked.
@@ -1630,6 +1855,10 @@ class VaultSync {
     final st = await outbox.status();
     final arm = c['arm'] as String?;
     final mine = arm != null && st.armed && st.armId == arm;
+    // The locked phone's sender stopped on a refusal: say so, and arm it
+    // again (this backup got through, so the server is the right one now).
+    final refused = mine ? st.refused : null;
+    if (refused != null) await _raise(session, refused, 1);
     if (!lockedUpload(session)) {
       if (mine) await outbox.stop();
       if (arm != null) {
@@ -1640,10 +1869,20 @@ class VaultSync {
       return;
     }
     final tag = c['tag'] == null ? null : base64Decode(c['tag'] as String);
-    if (!mine || st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))) {
+    if (!mine || refused != null || st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))) {
       final t = await api.uploadToken();
       final id = arm ?? hex(randomBytes(16));
-      await outbox.arm(server: server, tor: usesTor(session), token: t.token, expires: t.expires, armId: id, stopTag: tag);
+      final address = ServerAddress.parse(server);
+      await outbox.arm(
+        server: address.uri.toString(),
+        pins: [for (final p in address.pins) ServerAddress.encodePin(p)],
+        tor: usesTor(session),
+        torSigner: session.extras[_torSignerKey] as String?,
+        token: t.token,
+        expires: t.expires,
+        armId: id,
+        stopTag: tag,
+      );
       if (arm == null) {
         c['arm'] = id;
         await session.putExtra(_lockedKey, c);

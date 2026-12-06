@@ -25,12 +25,18 @@ import java.net.URL
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.X509TrustManager
 
 /**
  * Uploading while the vault is locked (SYNC_DESIGN §9, option B).
@@ -136,9 +142,12 @@ class Outbox(context: Context) {
     // ── Calls from the vault ──
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
+        // Flutter calls this on the main thread: everything runs on [calls].
         calls.execute {
             try {
-                val out: Any? = synchronized(lock) {
+                // Asking Orbot waits up to seconds for its answer: not under
+                // the queue's lock, which the background job also takes.
+                val out: Any? = if (call.method == "orbot") TorProxy.query(ctx, call.argument<String>("signer")) else synchronized(lock) {
                     when (call.method) {
                         "status" -> status()
                         "arm" -> {
@@ -149,6 +158,8 @@ class Outbox(context: Context) {
                                 (call.argument<Number>("expires")!!).toLong(),
                                 call.argument<String>("arm")!!,
                                 call.argument<ByteArray>("stop"),
+                                call.argument<List<String>>("pins") ?: emptyList(),
+                                call.argument<String>("torSigner"),
                             )
                             null
                         }
@@ -174,6 +185,7 @@ class Outbox(context: Context) {
                         "setTor" -> {
                             val s = load() ?: throw IllegalStateException("not armed")
                             s.put("tor", call.argument<Boolean>("tor") == true)
+                            call.argument<String>("torSigner")?.let { s.put("torSigner", it) }
                             save(s)
                             null
                         }
@@ -209,13 +221,31 @@ class Outbox(context: Context) {
             "cap" to cap(),
             "stop" to s.has("stop"),
             "tor" to s.optBoolean("tor"),
+            // A refusal the background job met, for the vault to show: "pin"
+            // (the server's key is not the pinned one), "cert" (a certificate
+            // it refused), "orbot" (not the Orbot seen before). Kept until the
+            // vault re-arms the queue (after showing it); the job goes on
+            // trying meanwhile.
+            "refused" to s.optString("refused", "").ifEmpty { null },
         )
     }
 
-    private fun arm(server: String, tor: Boolean, token: String, expires: Long, arm: String, stop: ByteArray?) {
+    private fun arm(
+        server: String,
+        tor: Boolean,
+        token: String,
+        expires: Long,
+        arm: String,
+        stop: ByteArray?,
+        pins: List<String>,
+        torSigner: String?,
+    ) {
         val s = load() ?: JSONObject()
-        s.put("server", server.trimEnd('/'))
+        s.put("server", server.substringBefore('#').trimEnd('/'))
         s.put("tor", tor)
+        s.put("pins", JSONArray(pins))
+        if (torSigner != null) s.put("torSigner", torSigner) else s.remove("torSigner")
+        s.remove("refused")
         s.put("token", token)
         s.put("expires", expires)
         s.put("arm", arm)
@@ -327,6 +357,8 @@ class Outbox(context: Context) {
     }
 
     private fun uploadQueue(): Run {
+        var proxy: Proxy? = null
+        var proxyKnown = false
         while (true) {
             val (s, entry) = synchronized(lock) {
                 val s = load() ?: return Run.DONE
@@ -335,6 +367,27 @@ class Outbox(context: Context) {
                 s to e.getJSONObject(0)
             }
             if (s.optLong("expires") < System.currentTimeMillis()) return Run.DONE // renewed at the next unlock
+            if (!proxyKnown) {
+                val host = try {
+                    URL(s.getString("server")).host
+                } catch (_: Exception) {
+                    null
+                }
+                if (viaTor(s.optBoolean("tor"), host)) {
+                    when (val d = TorProxy.decide(TorProxy.signer(ctx), s.optString("torSigner", "").ifEmpty { null }, TorProxy.ask(ctx))) {
+                        is TorProxy.Decision.Use -> proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", d.port))
+                        // Nothing goes through it; noted for the vault, tried
+                        // again later (as a refused certificate, below).
+                        TorProxy.Decision.OtherApp -> {
+                            refuse("orbot")
+                            return Run.RETRY
+                        }
+                        // Not installed or not running: as with no network, later.
+                        else -> return Run.RETRY
+                    }
+                }
+                proxyKnown = true
+            }
             val name = entry.getString("n")
             val file = File(qdir, name)
             if (!file.exists()) {
@@ -346,14 +399,26 @@ class Outbox(context: Context) {
             val body: String
             try {
                 val (c, b) = if (entry.getString("k") == "p") {
-                    send(s, "PUT", "/v1/pieces/${entry.getString("id")}", data, "application/octet-stream", sha256Header(data))
+                    send(s, proxy, "PUT", "/v1/pieces/${entry.getString("id")}", data, "application/octet-stream", sha256Header(data))
                 } else {
                     val json = JSONObject().put("counter", entry.getInt("c")).put("record", b64(data)).toString()
-                    send(s, "POST", "/v1/log", json.toByteArray(), "application/json", null)
+                    send(s, proxy, "POST", "/v1/log", json.toByteArray(), "application/json", null)
                 }
                 code = c
                 body = b
             } catch (e: Exception) {
+                // A certificate refused: nothing was sent (the check is in the
+                // handshake). It is noted for the vault to show at its next
+                // unlock, and the job tries again later, with WorkManager's
+                // backoff, on this network or the next: a Wi-Fi login page
+                // answers with its own certificate, and stopping for good
+                // there would end uploading from a phone that may never be
+                // unlocked again. A later success keeps the note.
+                val refusal = OutboxHttp.refusal(e)
+                if (refusal != null) {
+                    refuse(refusal)
+                    return Run.RETRY
+                }
                 return Run.RETRY // no network, a drop, or Tor not running
             }
             when {
@@ -372,9 +437,16 @@ class Outbox(context: Context) {
         }
     }
 
-    private fun send(s: JSONObject, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> {
+    private fun refuse(kind: String) {
+        synchronized(lock) {
+            val s = load() ?: return
+            s.put("refused", kind)
+            save(s)
+        }
+    }
+
+    private fun send(s: JSONObject, proxy: Proxy?, method: String, path: String, data: ByteArray, type: String, digest: String?): Pair<Int, String> {
         val url = URL(s.getString("server") + path)
-        val proxy = if (viaTor(s.optBoolean("tor"), url.host)) Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 8118)) else null
         val headers = mutableMapOf(
             // The default would name the phone's model and Android build.
             "User-Agent" to USER_AGENT,
@@ -382,7 +454,8 @@ class Outbox(context: Context) {
             "Content-Type" to type,
         )
         if (digest != null) headers["Content-Digest"] = digest
-        return OutboxHttp.send(url, proxy, method, data, headers)
+        val pins = s.optJSONArray("pins")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+        return OutboxHttp.send(url, proxy, method, data, headers, pins = Pins.decode(pins))
     }
 
     private fun sha256Header(data: ByteArray) = "sha-256=:${b64(MessageDigest.getInstance("SHA-256").digest(data))}:"
@@ -419,6 +492,33 @@ object OutboxHttp {
 
     fun deadlineFor(bytes: Int, base: Long = BASE_DEADLINE_MS) = base + (bytes / 1024L) * MS_PER_KIB
 
+    /**
+     * Whether [e] is a certificate being refused, and which kind: "pin" (the
+     * server's key is not one of the pins), "cert" (a certificate the phone
+     * doesn't trust, or not for this name), or null (anything else: a
+     * network problem).
+     */
+    fun refusal(e: Throwable): String? {
+        var c: Throwable? = e
+        var cert = false
+        var depth = 0
+        while (c != null && depth++ < 12) {
+            if (c is Pins.Mismatch) return "pin"
+            if (c is CertificateException || c is java.security.cert.CertPathValidatorException ||
+                c is java.security.cert.CertPathBuilderException || c is SSLPeerUnverifiedException
+            ) cert = true
+            c = c.cause
+        }
+        return if (cert) "cert" else null
+    }
+
+    /**
+     * [pins]: SHA-256s of the server's public key (see [Pins]). With any,
+     * an https connection is accepted only from a server presenting one of
+     * them, checked during the handshake, before a byte of the request
+     * (headers, login) is written; a certificate the phone doesn't
+     * otherwise trust is fine then (the pin is the stronger check).
+     */
     fun send(
         url: URL,
         proxy: Proxy?,
@@ -426,8 +526,14 @@ object OutboxHttp {
         data: ByteArray,
         headers: Map<String, String>,
         deadlineMs: Long = deadlineFor(data.size),
+        pins: List<ByteArray> = emptyList(),
     ): Pair<Int, String> {
         val conn = (if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection
+        if (pins.isNotEmpty()) {
+            val tls = conn as? HttpsURLConnection ?: throw java.io.IOException("a pinned address must be https")
+            tls.sslSocketFactory = Pins.socketFactory(pins)
+            tls.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
+        }
         val call = requests.submit(
             java.util.concurrent.Callable {
                 conn.requestMethod = method
@@ -491,4 +597,59 @@ class OutboxWorker(context: Context, params: WorkerParameters) : Worker(context,
         Outbox.Run.DONE -> Result.success()
         Outbox.Run.RETRY -> Result.retry()
     }
+}
+
+/**
+ * Certificate pinning for the background job (Stage 4b, N3): the same pins,
+ * in the same form, as the vault's own connections (sync_core net.dart).
+ */
+object Pins {
+    /** The server's key is not one of the pins. */
+    class Mismatch : CertificateException("the server key is not the one this vault was given")
+
+    /** base64 or base64url, padding optional; anything else is dropped. */
+    fun decode(pins: List<String>): List<ByteArray> = pins.mapNotNull { p ->
+        val b = base64(p.trim().replace('-', '+').replace('_', '/').trimEnd('='))
+        if (b != null && b.size == 32) b else null
+    }
+
+    private const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    /** Unpadded standard base64; null if it isn't. (java.util.Base64 needs Android 8.) */
+    fun base64(t: String): ByteArray? {
+        if (t.length % 4 == 1) return null
+        val out = java.io.ByteArrayOutputStream()
+        var acc = 0
+        var bits = 0
+        for (ch in t) {
+            val v = ALPHABET.indexOf(ch)
+            if (v < 0) return null
+            acc = (acc shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.write((acc shr bits) and 0xff)
+            }
+        }
+        return out.toByteArray()
+    }
+
+    /** SHA-256 of the certificate's SubjectPublicKeyInfo. */
+    fun of(cert: X509Certificate): ByteArray = MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
+
+    fun trustManager(pins: List<ByteArray>) = object : X509TrustManager {
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+            val leaf = chain?.firstOrNull() ?: throw Mismatch()
+            val h = of(leaf)
+            if (pins.none { MessageDigest.isEqual(it, h) }) throw Mismatch()
+        }
+
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) =
+            throw CertificateException("not a server")
+
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    fun socketFactory(pins: List<ByteArray>): javax.net.ssl.SSLSocketFactory =
+        SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager(pins)), null) }.socketFactory
 }

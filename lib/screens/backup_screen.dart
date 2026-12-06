@@ -69,9 +69,12 @@ class _BackupScreenState extends State<BackupScreen> {
     // account exists. Nothing is created if the user backs out, and the
     // code is never stored on the phone.
     final vault = context.read<VaultService>();
-    if (_tor && !await VaultSync.torAvailable()) {
-      if (mounted) setState(() => _error = "Orbot isn't running. Start Orbot (the Tor app), then connect again.");
-      return;
+    if (_tor) {
+      final problem = await VaultSync.findTor();
+      if (problem != null) {
+        if (mounted) setState(() => _error = problem);
+        return;
+      }
     }
     if (!mounted) return;
     var secret = _confirmedSecret;
@@ -671,6 +674,12 @@ class _BackupScreenState extends State<BackupScreen> {
             ),
             const SizedBox(height: 28),
             _field(_server, 'Server address', 'https://backup.example.org', TextInputType.url),
+            const SizedBox(height: 6),
+            Text(
+              'If you were given an address with #pin= at the end, paste all of it: '
+              'then this phone talks only to that server.',
+              style: Ui.detail(color: Ui.ink3),
+            ),
             const SizedBox(height: 12),
             _field(_invite, 'Invite code (if the server needs one)', '', TextInputType.text),
             const SizedBox(height: 8),
@@ -699,7 +708,18 @@ class _BackupScreenState extends State<BackupScreen> {
       Padding(
         padding: const EdgeInsets.fromLTRB(Ui.gutter, 4, Ui.gutter, 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(status.server ?? '', style: Ui.data(), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(VaultSync.displayAddress(status.server ?? ''),
+              style: Ui.data(), maxLines: 1, overflow: TextOverflow.ellipsis),
+          if (s != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              VaultSync.isPinned(s)
+                  ? 'Pinned: only this server can answer.'
+                  : 'Not pinned: any valid certificate for this address is accepted.',
+              key: const Key('backup-pin-state'),
+              style: Ui.detail(color: VaultSync.isPinned(s) ? Ui.ink3 : Ui.alert),
+            ),
+          ],
           const SizedBox(height: 8),
           Text(
             status.lastBackup == null
@@ -748,9 +768,12 @@ class _BackupScreenState extends State<BackupScreen> {
           ),
           _lockedCard(s),
           _torSwitch(VaultSync.usesTor(s), (v) async {
-            if (v && !await VaultSync.torAvailable()) {
-              if (mounted) setState(() => _error = "Orbot isn't running. Start Orbot (the Tor app) first.");
-              return;
+            if (v) {
+              final problem = await VaultSync.findTor();
+              if (problem != null) {
+                if (mounted) setState(() => _error = problem);
+                return;
+              }
             }
             await _sync.setTor(s, v);
             if (mounted) setState(() => _error = null);

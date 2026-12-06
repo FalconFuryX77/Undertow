@@ -254,6 +254,69 @@ version.
   locked queue sent, when it is settled; and "Free up server space" removes
   no replaced or deleted version, only pieces no version mentions.
 
+### The traffic and the server say less; a wrong key is refused (Stage 4b)
+
+- **security** The server's own key can be pinned. The address the user
+  pastes may end in `#pin=` and the SHA-256 of the server's public key (a
+  second pin lets the operator change keys); `server/tools/print_pin.py`,
+  or an openssl line in the server README, prints it. The app and the
+  locked phone's background sender then accept only a server holding that
+  key, through Tor too, checked in the TLS handshake before any request,
+  login or token goes out. Before, anyone able to get a valid certificate
+  for the server's name could sit in the middle and take a login token.
+  A wrong key is its own error and an alarm, never "no network": it is not
+  retried and nothing goes into the locked queue. The locked phone's
+  sender sends nothing to such a server either, notes it for the vault
+  to show at the next unlock, and keeps trying later, on this network or
+  the next (a Wi-Fi login page answers with its own certificate; stopping
+  there would end uploading from a phone that may never be unlocked). A pin on a plain
+  `http://` address is refused (there is no certificate to check). Without
+  a pin, the Backup screen says "Not pinned". Tested against real TLS
+  servers with test-only certificates (a certificate from the same CA for
+  the same name, with another key, is refused; without a pin it was
+  accepted), in Dart, in Kotlin, and on the emulator.
+- **security** A certificate the phone refuses (expired, self-made, for
+  another name) was reported as "could not reach the server" and retried
+  for hours, by the app and by the locked queue. It is now reported as a
+  refused certificate, and not retried.
+- **security** Pieces are no longer compressed: a compressed piece's size
+  told text from media, and more. They are padded to one of 21 sizes up to
+  1 MiB (4 KiB at least; Padme before, about 3% steps). Measured cost:
+  11.4% more bytes for media (Padme: 1.3%); small files and manifests take
+  at least 4 KiB each. Fewer separate requests: one question per round
+  tells what is missing and what is stored (two before).
+- **security** The server keeps dates to the day, not the second (pieces,
+  log records, devices, revocations, the expiry of long-lived upload
+  logins), so a seized database is no longer a log of when each phone was
+  used. Dates that pruning goes by are rounded up, so nothing is ever
+  deleted early; versions replaced today can be freed from tomorrow. An
+  existing database is converted once when the server starts; nothing is
+  deleted. Piece files on disk get day-only modification times.
+- **security** A recovery lookup can't be replayed: it is signed over a
+  single-use challenge from the server. Older apps still sign over the
+  time; the server now takes each such lookup once.
+- **security** An upload-only login (the locked phone's) is no longer told
+  the size or digest of pieces already stored.
+- **security** Tor: traffic goes to Orbot's proxy only when the Orbot app
+  is the one seen when Tor was turned on (its signing certificate); another
+  app installed under Orbot's name is refused, and nothing is sent. The
+  port: Orbot 17.9.6 and later (September 2026) no longer tell other apps
+  anything (their status answer was removed), so with them the port is
+  Orbot's fixed 8118, as before, used only if something listens there.
+  Only an older Orbot with "Allow background starts" on still names its
+  port, and then that port is used. What remains: another app on the phone
+  could listen on 8118 in Orbot's place (Android doesn't tell an app who
+  owns a port); with a pinned address it sees the server's name and can
+  block, nothing more. Orbot is not on the test emulator: this is
+  unit-tested with stand-ins, not run against Orbot.
+- Backups made before keep working: their pieces (compressed, Padme)
+  still open, count as genuine and are not sent or fetched again (tested
+  with a backup made by the code of b0d3bff). No format change.
+- Update the server and the app together. An older app with this server:
+  backs up and restores as before, but is not told the stored digest when
+  its locked queue re-sends a piece (it doesn't use it). This app with an
+  older server: lookups fall back to the old way.
+
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
 Every item marked **security** was a flaw in all earlier versions.

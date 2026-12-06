@@ -14,6 +14,13 @@ ADB="${ADB:-adb}"
 
 source "$(dirname "$0")/phone_guard.sh"
 phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
+# Every run starts from a fresh install. `flutter test` reinstalls keeping
+# the app's data and uninstalls when it ends, but that uninstall does not
+# always happen (from a second checkout, a git worktree, it named the wrong
+# package and failed; a run that is killed never gets to it), and the next
+# test then found a vault and opened the cover instead of setup. The guard
+# above has made sure nothing here belongs to the phone's owner.
+"$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 
 (
   for _ in $(seq 1 600); do
