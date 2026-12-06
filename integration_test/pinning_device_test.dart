@@ -1,16 +1,13 @@
 // Certificate pinning on a real phone or emulator (Stage 4b): the app's own
-// connections and the background sender (Outbox.kt), against a TLS server
-// on the PC with a TEST-ONLY certificate (packages/sync_core/test/tls).
-//
-//   python -m uvicorn app.main:create_app --factory --port 8443 \
-//     --ssl-keyfile ../packages/sync_core/test/tls/right.key \
-//     --ssl-certfile ../packages/sync_core/test/tls/right.pem      (in server/)
-//   adb reverse tcp:8443 tcp:8443
-//   bash tool/device_test.sh integration_test/pinning_device_test.dart <device> \
-//     --dart-define=SYNC_SERVER='https://127.0.0.1:8443#pin=<right>' \
-//     --dart-define=SYNC_WRONG_PIN=<impostor>  --dart-define=SYNC_INVITE=dev-invite
-import 'dart:math';
+// connections and the background sender (Outbox.kt), against TLS servers on
+// the PC with TEST-ONLY certificates (packages/sync_core/test/tls): the
+// server, and an impostor with a certificate for the same name from the
+// same CA. A switch (tool/tls_switch.py) decides which one answers on the
+// address the vault was given. Run it with tool/pinning_test.sh <device>,
+// which starts all of that and checks the impostor received no request.
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +25,21 @@ import 'support/pins.dart';
 const server = String.fromEnvironment('SYNC_SERVER');
 const wrongPin = String.fromEnvironment('SYNC_WRONG_PIN');
 const invite = String.fromEnvironment('SYNC_INVITE');
+
+/// The switch's control address (tool/tls_switch.py).
+const switchUrl = String.fromEnvironment('SYNC_SWITCH');
+
+Future<Map<String, dynamic>> _switch(String path) async {
+  final c = HttpClient();
+  try {
+    final r = await (await c.getUrl(Uri.parse('$switchUrl$path'))).close();
+    return jsonDecode(await r.transform(utf8.decoder).join()) as Map<String, dynamic>;
+  } finally {
+    c.close();
+  }
+}
+
+Future<int> _impostorConnections() async => ((await _switch('/stats'))['connections'] as Map)['impostor'] as int;
 
 VaultItem _item(String id, String title, String mime, VaultCategory c) => VaultItem(
       id: id,
@@ -48,14 +60,17 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('a pinned server: the app and the background sender, the right key and a wrong one', (t) async {
-    if (server.isEmpty || wrongPin.isEmpty) {
-      markTestSkipped('needs --dart-define=SYNC_SERVER (pinned https) and SYNC_WRONG_PIN');
+    if (server.isEmpty || wrongPin.isEmpty || switchUrl.isEmpty) {
+      markTestSkipped('run through tool/pinning_test.sh');
       return;
     }
     expect(ServerAddress.parse(server).pinned, isTrue);
+    // Asking Orbot runs off the main thread (TorProxy.query refuses to run
+    // on it). Orbot is not on the test emulator.
+    final orbot = await const MethodChannel('app.vault/outbox').invokeMapMethod<String, Object?>('orbot', {'signer': null});
+    expect(orbot?['decision'], 'notInstalled');
     const outbox = PlatformOutbox();
     await outbox.stop();
-    const ch = MethodChannel('app.vault/outbox');
     final dir = await getTemporaryDirectory();
     final crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
     const fast = RetryPolicy(maxAttempts: 2, initialBackoff: Duration(milliseconds: 50), maxBackoff: Duration(milliseconds: 100));
@@ -97,31 +112,34 @@ void main() {
       expect(VaultSync.alarm(s), isNull);
       say('sender, right pin: queue emptied, nothing left to send');
 
-      // ── The background sender, with a key that is not the server's ──
-      final armId = (s.extras['sync.locked'] as Map)['arm'] as String;
-      final st0 = await outbox.status();
-      await ch.invokeMethod<void>('arm', {
-        'server': ServerAddress.parse(server).uri.toString(),
-        'pins': [wrongPin],
-        'tor': false,
-        'token': 'not-a-real-token',
-        'expires': st0.expires!.millisecondsSinceEpoch,
-        'arm': armId,
-        'stop': null,
-      });
-      expect(await outbox.enqueue(log: false, id: 'ab' * 32, data: Uint8List.fromList(List.filled(100, 1))), isTrue);
+      // ── The background sender meets a server with another key ──
+      // (as on a network that intercepts, or a Wi-Fi login page): it sends
+      // nothing there, notes it, and keeps trying; once the real server
+      // answers again, the queue goes, with no unlock.
+      await _switch('/to/impostor');
+      await s.putExtra('sync.config', {...real, 'server': 'http://127.0.0.1:1'});
+      await s.upsertItem(_item('n2', 'Later', 'text/plain', VaultCategory.note).copyWith(content: 'while away'));
+      expect((await sync.backupAll(s)).queued, 1);
+      await s.putExtra('sync.config', real);
+      final waiting = (await outbox.status()).count;
+      expect(waiting, greaterThan(0));
+      final before = await _impostorConnections();
       await outbox.kick();
       await until(() async => (await outbox.status()).refused != null, 'the background sender to refuse the key');
-      final st1 = await outbox.status();
-      expect(st1.refused, 'pin');
-      expect(st1.count, 1, reason: 'nothing was sent');
-      say('sender, wrong pin: refused (${st1.refused}), ${st1.count} entry kept');
-      for (final e in await outbox.entries()) {
-        await outbox.remove(e.name);
-      }
-      // The vault, open, sees it and says so; this backup gets through
-      // (right pin), so the sender is armed again.
-      await sync.backupAll(s);
+      expect((await outbox.status()).refused, 'pin');
+      expect((await outbox.status()).count, waiting, reason: 'nothing was sent');
+      // Tried again later (WorkManager's backoff), still sending nothing.
+      await until(() async => await _impostorConnections() >= before + 2, 'the background sender to try again', seconds: 240);
+      expect((await outbox.status()).count, waiting);
+      say('sender, wrong key: refused (pin), ${await _impostorConnections() - before} connections reached the impostor, no request; ${(await outbox.status()).count} entries kept');
+      // The real server is back: the queue goes by itself.
+      await _switch('/to/right');
+      await until(() async => (await outbox.status()).count == 0, 'the queue to empty once the right server answers', seconds: 420);
+      expect((await outbox.status()).refused, 'pin', reason: 'kept until the vault has shown it');
+      say('sender, right server back: queue emptied without an unlock; refusal still noted');
+      // The vault, open, shows it, and arms the sender again.
+      final after = await sync.backupAll(s);
+      expect(after.uploaded, 0, reason: 'the background sender delivered it');
       expect(VaultSync.alarm(s)?.kind, 'pin');
       expect((await outbox.status()).refused, isNull, reason: 'armed again');
       say('vault: alarm ${VaultSync.alarm(s)?.kind}, sender armed again');

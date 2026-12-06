@@ -98,6 +98,7 @@ object TorProxy {
 
     /** Asks Orbot for its status; waits up to [timeoutMs]. Null if no answer. Not on the main thread. */
     fun ask(ctx: Context, timeoutMs: Long = 5000): Reply? {
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "TorProxy.ask on the main thread" }
         val app = ctx.applicationContext
         val reply = java.util.concurrent.atomic.AtomicReference<Reply?>(null)
         val done = CountDownLatch(1)
@@ -135,6 +136,8 @@ object TorProxy {
 
     /** For the vault (Dart): what Orbot is, and where its tunnel is. */
     fun query(ctx: Context, expectedSigner: String?): Map<String, Any?> {
+        // It may wait seconds for Orbot: never on the main thread.
+        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "TorProxy.query on the main thread" }
         val signer = signer(ctx)
         val reply = if (signer == null) null else ask(ctx)
         val d = decide(signer, expectedSigner, reply)

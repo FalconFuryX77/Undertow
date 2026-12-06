@@ -315,8 +315,14 @@ certificate isn't checked either. Through Tor the app opens the CONNECT
 tunnel itself so the same check holds. A refusal is its own error ("the
 server's key is not the one this vault was given"), never "no network": it
 is not retried, nothing goes into the locked queue, and the app raises an
-alarm. The background sender stops on it and waits for the vault, which
-shows it at its next unlock.
+alarm. The background sender (§9), which works while the vault is locked,
+sends nothing to such a server either, notes the refusal for the vault to
+show at its next unlock, and keeps trying later with WorkManager's backoff,
+on this network or the next: a Wi-Fi login page in a hotel or an airport
+answers with its own certificate, and stopping for good there would end
+uploading from a phone that may never be unlocked again. A later success
+does not erase the note. The same holds for an app answering in Orbot's
+place.
 
 A pin on a plain `http://` address (including `http://127.0.0.1`, which the
 tests and a USB tunnel use) is refused: there is no certificate to check,
@@ -506,7 +512,7 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   address. Since Stage 4b both the vault and the sender take Orbot's port
   from Orbot itself (its status broadcast), only from the Orbot app seen
   when Tor was turned on (by its signing certificate), and send nothing if
-  Orbot doesn't answer. See THREAT_MODEL A6 for what Android can't check. Disconnecting the backup wipes the queue and turns its login off
+  Orbot doesn't answer. See THREAT_MODEL A6 for what Android can't check. Orbot 17.9.6 and later (September 2026) no longer answer other apps (Orbot commit 3ae39bc55 removed that receiver), and older ones answer only with "Allow background starts" turned on, which is off by default: with those, Tor mode sends nothing and says Orbot isn't running. Not decided yet; see the Stage 4b review. Disconnecting the backup wipes the queue and turns its login off
   on the server if it can be reached; if not, the login stays valid there
   until it expires (14 days), but the phone no longer holds it.
 

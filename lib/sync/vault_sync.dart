@@ -241,9 +241,9 @@ class BackupAlarm {
             'itself) put it there. This phone sent the real ${count == 1 ? 'piece' : 'pieces'} again, and the '
             'backup is complete.',
         'pin' => pinMessage,
-        'cert' => 'While the phone was locked, the backup server presented a certificate the phone does not '
-            'accept (not valid, or not for this address). Nothing was sent to it. The waiting uploads go when '
-            'a backup with the vault open gets through.',
+        'cert' => 'While the phone was locked, a server answered with a certificate the phone does not accept '
+            '(not valid, or not for this address), as a Wi-Fi login page does. Nothing was sent to it. The phone '
+            'kept trying, and sends only to the real server.',
         'orbot' => orbotMessage,
         _ => 'The server holds something other than what this phone sent for $count '
             '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '

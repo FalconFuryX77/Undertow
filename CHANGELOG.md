@@ -265,7 +265,11 @@ version.
   login or token goes out. Before, anyone able to get a valid certificate
   for the server's name could sit in the middle and take a login token.
   A wrong key is its own error and an alarm, never "no network": it is not
-  retried and nothing goes into the locked queue. A pin on a plain
+  retried and nothing goes into the locked queue. The locked phone's
+  sender sends nothing to such a server either, notes it for the vault
+  to show at the next unlock, and keeps trying later, on this network or
+  the next (a Wi-Fi login page answers with its own certificate; stopping
+  there would end uploading from a phone that may never be unlocked). A pin on a plain
   `http://` address is refused (there is no certificate to check). Without
   a pin, the Backup screen says "Not pinned". Tested against real TLS
   servers with test-only certificates (a certificate from the same CA for
@@ -296,6 +300,7 @@ version.
 - **security** Tor: the proxy port comes from Orbot itself (its status
   broadcast), only from the Orbot app seen when Tor was turned on (its
   signing certificate), and nothing is sent if Orbot doesn't answer.
+  **Limit, found in review:** Orbot 17.9.6 and later (September 2026) no longer answer other apps (Orbot commit 3ae39bc55 removed that receiver), and older ones answer only with "Allow background starts" turned on, which is off by default: with those, Tor mode sends nothing and says Orbot isn't running. Not decided yet; see the Stage 4b review.
   Before, the app sent Tor traffic to port 8118, whoever listened there.
   Android can't tell an app who sent a broadcast or who listens on a port,
   so another app could still stand in for Orbot; with a pinned address it

@@ -142,9 +142,12 @@ class Outbox(context: Context) {
     // ── Calls from the vault ──
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
+        // Flutter calls this on the main thread: everything runs on [calls].
         calls.execute {
             try {
-                val out: Any? = synchronized(lock) {
+                // Asking Orbot waits up to seconds for its answer: not under
+                // the queue's lock, which the background job also takes.
+                val out: Any? = if (call.method == "orbot") TorProxy.query(ctx, call.argument<String>("signer")) else synchronized(lock) {
                     when (call.method) {
                         "status" -> status()
                         "arm" -> {
@@ -186,8 +189,6 @@ class Outbox(context: Context) {
                             save(s)
                             null
                         }
-                        // Where Orbot's tunnel is, from Orbot itself (TorProxy).
-                        "orbot" -> TorProxy.query(ctx, call.argument<String>("signer"))
                         "stopIfMatches" -> stopIfMatches(call.argument<ByteArray>("tag")!!)
                         "stop" -> {
                             stop()
@@ -220,9 +221,11 @@ class Outbox(context: Context) {
             "cap" to cap(),
             "stop" to s.has("stop"),
             "tor" to s.optBoolean("tor"),
-            // Why the background job stopped sending, if it did: "pin" (the
-            // server's key is not the pinned one), "cert" (a certificate it
-            // refused), "orbot" (not the Orbot seen before). Until re-armed.
+            // A refusal the background job met, for the vault to show: "pin"
+            // (the server's key is not the pinned one), "cert" (a certificate
+            // it refused), "orbot" (not the Orbot seen before). Kept until the
+            // vault re-arms the queue (after showing it); the job goes on
+            // trying meanwhile.
             "refused" to s.optString("refused", "").ifEmpty { null },
         )
     }
@@ -364,8 +367,6 @@ class Outbox(context: Context) {
                 s to e.getJSONObject(0)
             }
             if (s.optLong("expires") < System.currentTimeMillis()) return Run.DONE // renewed at the next unlock
-            // A refusal waits for the vault: it shows it, and re-arming clears it.
-            if (s.optString("refused", "").isNotEmpty()) return Run.DONE
             if (!proxyKnown) {
                 val host = try {
                     URL(s.getString("server")).host
@@ -375,9 +376,11 @@ class Outbox(context: Context) {
                 if (viaTor(s.optBoolean("tor"), host)) {
                     when (val d = TorProxy.decide(TorProxy.signer(ctx), s.optString("torSigner", "").ifEmpty { null }, TorProxy.ask(ctx))) {
                         is TorProxy.Decision.Use -> proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", d.port))
+                        // Nothing goes through it; noted for the vault, tried
+                        // again later (as a refused certificate, below).
                         TorProxy.Decision.OtherApp -> {
                             refuse("orbot")
-                            return Run.DONE
+                            return Run.RETRY
                         }
                         // Not installed or not running: as with no network, later.
                         else -> return Run.RETRY
@@ -404,14 +407,17 @@ class Outbox(context: Context) {
                 code = c
                 body = b
             } catch (e: Exception) {
-                // A certificate refused is not a network problem: retried, it
-                // would go on knocking on whoever answered. Nothing was sent
-                // (the check is in the handshake); the vault says so at its
-                // next unlock, and sends again only once it got through.
+                // A certificate refused: nothing was sent (the check is in the
+                // handshake). It is noted for the vault to show at its next
+                // unlock, and the job tries again later, with WorkManager's
+                // backoff, on this network or the next: a Wi-Fi login page
+                // answers with its own certificate, and stopping for good
+                // there would end uploading from a phone that may never be
+                // unlocked again. A later success keeps the note.
                 val refusal = OutboxHttp.refusal(e)
                 if (refusal != null) {
                     refuse(refusal)
-                    return Run.DONE
+                    return Run.RETRY
                 }
                 return Run.RETRY // no network, a drop, or Tor not running
             }
