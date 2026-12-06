@@ -73,8 +73,10 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 cryptography can't prove that a second vault *doesn't* exist, but it also
 can't prove that it does. Whether to rely on that is the user's call. If the
 coercer demands the real PIN and gets it, everything in the real vault is
-exposed. Nothing on the device can prevent that, which is why sync with
-optional "delete after upload" matters (A5).
+exposed. Nothing on the device can prevent that. Backup (A5) keeps a copy
+off the phone, so the material isn't lost with it, but it doesn't take
+anything off the phone: the app has no "delete after upload" (designed,
+not built: [SYNC_DESIGN.md §8.2](SYNC_DESIGN.md#82-offload-delete-from-this-phone-once-its-safe)).
 
 ### A3. Forensic examiner with the device
 Full file-system extraction (e.g. a commercial phone-forensics tool), possibly

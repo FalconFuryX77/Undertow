@@ -352,8 +352,13 @@ the guarantee rests on the key being gone.
   decrypts its index: a ceiling below the file's end with nothing grown
   (space above that belongs to someone else), and fewer than three spare
   records (a vault set up alone has three; each level of decoy has one
-  fewer). Hiding these would mean giving up the safety rules that keep
-  vaults from overwriting each other; we chose safety.
+  fewer). The gap also gives a size: the decoy's ceiling is the lowest
+  chunk the vault above it uses (§8), and that vault's files were moved to
+  the top of the file when the decoy was set up (§8.1), so the file's size
+  minus the ceiling is roughly how much the hidden vault holds (more, if it
+  has deleted files since, or grown the file). Hiding these would mean
+  giving up the safety rules that keep vaults from overwriting each other;
+  we chose safety.
 - **Versioning:** the format version lives only inside encrypted structures
   (`v` in the index). A future format must be detectable by trial decryption.
 

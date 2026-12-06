@@ -317,6 +317,35 @@ version.
   its locked queue re-sends a piece (it doesn't use it). This app with an
   older server: lookups fall back to the old way.
 
+### Groundwork for keeping less on the phone (Stage 4c)
+
+Fixes found while designing "keep less on the phone" (not built yet:
+nothing is released from the phone because it was backed up).
+
+- **security** A file whose content can't be read on this phone (an entry
+  in the vault's index with no key, from a damaged index or from a future
+  version) was read as empty. Backup would have sent it as an empty file,
+  the newest version of that file on the server, and "Start over" would
+  have carried that empty file to the new account, found the backup
+  complete and closed the old account, which held the real content. Now
+  reading such an entry fails: backup leaves it out and says how many it
+  left out, the server keeps what it had, "Start over" stops and keeps the
+  old account, and export refuses it before listing or writing anything.
+  Such entries don't arise in this version.
+- A video playing, an export or a preview being made while the vault's
+  files moved inside the vault file (setting up a decoy moves them) read
+  the old place, already overwritten, and failed partway. Each read now
+  looks up where the file is at that moment. A file edited or deleted
+  meanwhile still stops the read.
+- **security** The Backup screen kept one alarm: a newer one of another
+  kind replaced the one there before the user saw it (a server rolling
+  back history, then a Wi-Fi login page refused by the locked phone's
+  sender, left only the second). Every alarm not yet read is now kept and
+  shown, each with its own "I have read this"; one raised again counts up.
+  An alarm stored by an earlier version is still read. Nothing clears an
+  alarm except reading it (a code comment had said a rollback alarm went
+  once a backup got through; no code did that).
+
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
 Every item marked **security** was a flaw in all earlier versions.

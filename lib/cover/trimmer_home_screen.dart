@@ -80,8 +80,10 @@ class _TrimmerHomeScreenState extends State<TrimmerHomeScreen> {
 
   /// An ordinary "Clear cache": the thumbnails, decoded images, and (the
   /// quiet part) the queue that uploads while the vault is locked, with
-  /// its login. Nothing in the vault or on the server is touched; locked
-  /// upload stays off until it's turned on again inside the vault.
+  /// its login. Nothing in the vault or on the server is touched. The
+  /// vault notices at its next unlock, and its next backup with a
+  /// connection turns the old login off on the server and sets the queue
+  /// up again by itself (since v3.3; see SYNC_DESIGN §9.1).
   Future<void> _clearCache() async {
     setState(_thumbs.clear);
     PaintingBinding.instance.imageCache.clear();
