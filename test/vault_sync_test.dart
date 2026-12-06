@@ -12,6 +12,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -362,6 +363,39 @@ void main() {
         await s.close();
       } finally {
         await front.close();
+      }
+    });
+
+    test('P4: a silent Orbot (17.9.6 and later): the default port 8118, if something listens there', () async {
+      final defaultProbe = VaultSync.orbot;
+      HttpServer? tunnel;
+      try {
+        // What the phone reports for an Orbot that never answers.
+        VaultSync.orbot = const StandInOrbot(signer: 'aa', silent: true);
+        // Nothing on 8118: Orbot isn't running, nothing is used.
+        HttpServer probe;
+        try {
+          probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+        } on SocketException {
+          markTestSkipped('port 8118 is taken on this PC');
+          return;
+        }
+        await probe.close(force: true);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), contains("isn't running"));
+        expect(VaultSync.torProxyPort, isNull);
+        // Orbot's tunnel up on 8118: used, marked as not confirmed by Orbot.
+        tunnel = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), isNull);
+        expect(VaultSync.torProxyPort, 8118);
+        expect(VaultSync.torPortConfirmed, isFalse);
+        // Another app under Orbot's name: refused, even with a listener.
+        VaultSync.orbot = const StandInOrbot(signer: 'bb', silent: true);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), BackupAlarm.orbotMessage);
+        expect(VaultSync.torProxyPort, isNull);
+      } finally {
+        VaultSync.orbot = defaultProbe;
+        VaultSync.torProxyPort = null;
+        await tunnel?.close(force: true);
       }
     });
 
@@ -1428,7 +1462,11 @@ class StandInOrbot implements OrbotProbe {
   final int? port;
   final String? signer;
   final String decision;
-  const StandInOrbot({this.port, this.signer, this.decision = 'use'});
+
+  /// Like Orbot 17.9.6 and later: it never answers, so the phone's side
+  /// (TorProxy.query) reports Orbot's default port, not confirmed.
+  final bool silent;
+  const StandInOrbot({this.port, this.signer, this.decision = 'use', this.silent = false});
 
   @override
   Future<OrbotInfo> query({String? expectedSigner}) async {
@@ -1436,7 +1474,8 @@ class StandInOrbot implements OrbotProbe {
     if (expectedSigner != null && signer != null && expectedSigner != signer) {
       return OrbotInfo(installed: true, signer: signer, decision: 'otherApp');
     }
-    return OrbotInfo(installed: true, signer: signer, decision: 'use', httpPort: port);
+    if (silent) return OrbotInfo(installed: true, signer: signer, decision: 'use', httpPort: 8118, confirmed: false);
+    return OrbotInfo(installed: true, signer: signer, decision: 'use', httpPort: port, confirmed: true);
   }
 }
 

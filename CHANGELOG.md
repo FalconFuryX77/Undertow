@@ -297,15 +297,18 @@ version.
   time; the server now takes each such lookup once.
 - **security** An upload-only login (the locked phone's) is no longer told
   the size or digest of pieces already stored.
-- **security** Tor: the proxy port comes from Orbot itself (its status
-  broadcast), only from the Orbot app seen when Tor was turned on (its
-  signing certificate), and nothing is sent if Orbot doesn't answer.
-  **Limit, found in review:** Orbot 17.9.6 and later (September 2026) no longer answer other apps (Orbot commit 3ae39bc55 removed that receiver), and older ones answer only with "Allow background starts" turned on, which is off by default: with those, Tor mode sends nothing and says Orbot isn't running. Not decided yet; see the Stage 4b review.
-  Before, the app sent Tor traffic to port 8118, whoever listened there.
-  Android can't tell an app who sent a broadcast or who listens on a port,
-  so another app could still stand in for Orbot; with a pinned address it
-  can't read or change the backup. Orbot is not on the test emulator: this
-  is unit-tested with stand-ins, not run against Orbot.
+- **security** Tor: traffic goes to Orbot's proxy only when the Orbot app
+  is the one seen when Tor was turned on (its signing certificate); another
+  app installed under Orbot's name is refused, and nothing is sent. The
+  port: Orbot 17.9.6 and later (September 2026) no longer tell other apps
+  anything (their status answer was removed), so with them the port is
+  Orbot's fixed 8118, as before, used only if something listens there.
+  Only an older Orbot with "Allow background starts" on still names its
+  port, and then that port is used. What remains: another app on the phone
+  could listen on 8118 in Orbot's place (Android doesn't tell an app who
+  owns a port); with a pinned address it sees the server's name and can
+  block, nothing more. Orbot is not on the test emulator: this is
+  unit-tested with stand-ins, not run against Orbot.
 - Backups made before keep working: their pieces (compressed, Padme)
   still open, count as genuine and are not sent or fetched again (tested
   with a backup made by the code of b0d3bff). No format change.

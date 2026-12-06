@@ -52,7 +52,7 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * **Phones with access:** see them, revoke a lost one, restore without what a revoked phone did, or start over on a fresh account with new keys and a new recovery code (the new backup is checked complete before the old one is closed).
 * **A server that misbehaves is caught:** if it shows an older or altered history than the vault saw before, reorders changes between phones, or holds something other than what the phone sent, the app notices, says so, and doesn't build on it (since v3.4).
 * **Every vault can back up**, each to its own account with its own recovery code, so a decoy's code can never reach the real vault's backup.
-* **Over Tor**, through the Orbot app, if you choose. The app asks Orbot where its proxy is, and sends nothing if Orbot does not answer. Current Orbot versions no longer answer other apps, so for now Tor mode sends nothing with them (see the changelog).
+* **Over Tor**, through the Orbot app, if you choose. Only through the Orbot app that was there when you turned Tor on, and nothing is sent if its proxy is not running.
 * **Pinned to your server's key:** paste the address with `#pin=...` that whoever runs the server gives you, and the phone talks only to the server holding that key, even through Tor and while locked. Without a pin, the Backup screen says the connection is not pinned.
 * **Says less on the wire and on the server:** pieces are padded to a few sizes and no longer compressed, and the server keeps dates to the day, not the second (since v3.4).
 

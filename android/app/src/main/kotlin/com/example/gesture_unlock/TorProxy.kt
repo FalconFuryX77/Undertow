@@ -13,26 +13,28 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Where Orbot's HTTP tunnel is, asked of Orbot itself (P4, Stage 4b).
+ * Where Orbot's HTTP tunnel is (P4, Stage 4b).
  *
- * Before, the app sent Tor traffic to 127.0.0.1:8118 and trusted whatever
- * listened there. Now the port comes from Orbot's status broadcast (its
- * documented intent API: ACTION_START with our package name; Orbot answers
- * with ACTION_STATUS, its state and its proxy ports), and only when:
+ * Tor traffic goes to Orbot's HTTP tunnel on 127.0.0.1, and only when the
+ * app `org.torproject.android` is installed with the signing certificate
+ * seen when Tor was turned on for this vault ([decide]'s expectedSigner,
+ * kept by the vault and the upload queue). Another app under Orbot's name
+ * is refused.
  *
- * - the app `org.torproject.android` is installed, and its signing
- *   certificate is the one seen when Tor was turned on for this vault
- *   ([decide]'s expectedSigner, kept by the vault and the upload queue);
- * - it says it is ON and gives a port;
- * - on Android 14 and later, the answer doesn't say it came from another
- *   app (Android names the sender only if the sender agreed to it).
+ * The port: Orbot 17.9.6 and later (September 2026) no longer answer other
+ * apps (they removed the receiver for ACTION_START), and older ones answer
+ * only with "Allow background starts" on, which is off by default. So in
+ * almost every case the port is Orbot's fixed default, 8118, as before
+ * Stage 4b ([Decision.Use] with confirmed = false). Only an older Orbot
+ * that answers ON with a port is taken at its word (confirmed = true).
  *
  * What Android does not allow an app to check: which app sent a broadcast
- * (unless it opted in), or which app owns a port on 127.0.0.1. So another
- * app could still answer in Orbot's place, or listen on the port Orbot
- * named. With a pinned server address it can't read or change the backup
- * (the TLS key is checked end to end); it can see the server's name and
- * block. See docs/THREAT_MODEL.md, A6.
+ * (unless it opted in; on Android 14 and later an answer naming another
+ * app is refused), or which app listens on a port of 127.0.0.1. So another
+ * app could listen on 8118 (or answer in Orbot's place). With a pinned
+ * server address it can't read or change the backup (the TLS key is
+ * checked end to end); it sees the server's name and can block. See
+ * docs/THREAT_MODEL.md, A6.
  */
 object TorProxy {
     const val PACKAGE = "org.torproject.android"
@@ -44,13 +46,20 @@ object TorProxy {
     const val EXTRA_HTTP_PROXY = "org.torproject.android.intent.extra.HTTP_PROXY"
     const val STATUS_ON = "ON"
 
+    /** Orbot's HTTP tunnel port unless it says otherwise (OrbotConstants.HTTP_PROXY_PORT_DEFAULT). */
+    const val DEFAULT_HTTP_PORT = 8118
+
+    /** How long to wait for an answer: current Orbot never answers, so keep it short. */
+    const val ASK_TIMEOUT_MS = 1500L
+
     /** What came back to ACTION_START. [sender]: the sending app, if Android said. */
     data class Reply(val status: String?, val httpPort: Int?, val httpProxy: String?, val sender: String?)
 
     sealed class Decision {
-        data class Use(val port: Int) : Decision()
+        /** [confirmed]: Orbot itself named the port; otherwise it is the default. */
+        data class Use(val port: Int, val confirmed: Boolean = true) : Decision()
         object NotInstalled : Decision()
-        /** Not running, not answering, or no port given. */
+        /** Orbot said it runs without an HTTP tunnel. */
         object NotRunning : Decision()
         /** An app other than the Orbot seen before, or an answer from another app. */
         object OtherApp : Decision()
@@ -60,12 +69,20 @@ object TorProxy {
     fun decide(installedSigner: String?, expectedSigner: String?, reply: Reply?): Decision {
         if (installedSigner == null) return Decision.NotInstalled
         if (expectedSigner != null && !installedSigner.equals(expectedSigner, ignoreCase = true)) return Decision.OtherApp
-        if (reply == null) return Decision.NotRunning
+        // No answer: current Orbot never answers other apps. The default port,
+        // not confirmed; the caller checks something listens there.
+        if (reply == null) return Decision.Use(DEFAULT_HTTP_PORT, confirmed = false)
         if (reply.sender != null && reply.sender != PACKAGE) return Decision.OtherApp
-        if (reply.status != STATUS_ON) return Decision.NotRunning
-        val port = reply.httpPort ?: portOf(reply.httpProxy) ?: return Decision.NotRunning
-        if (port !in 1..65535) return Decision.NotRunning
-        return Decision.Use(port)
+        // Not ON (OFF, STARTING, STARTS_DISABLED from an older Orbot with
+        // background starts off): says nothing reliable about whether Tor is
+        // up by now. The default port, not confirmed.
+        if (reply.status != STATUS_ON) return Decision.Use(DEFAULT_HTTP_PORT, confirmed = false)
+        val named = reply.httpPort ?: portOf(reply.httpProxy)
+        if (named == null) return Decision.Use(DEFAULT_HTTP_PORT, confirmed = false)
+        // ON, and the port it names is no port (its HTTP tunnel is off):
+        // whatever listens on 8118 then is not Orbot.
+        if (named !in 1..65535) return Decision.NotRunning
+        return Decision.Use(named, confirmed = true)
     }
 
     /** "http://127.0.0.1:8118" → 8118, for an Orbot that names the proxy instead. */
@@ -97,7 +114,7 @@ object TorProxy {
     }
 
     /** Asks Orbot for its status; waits up to [timeoutMs]. Null if no answer. Not on the main thread. */
-    fun ask(ctx: Context, timeoutMs: Long = 5000): Reply? {
+    fun ask(ctx: Context, timeoutMs: Long = ASK_TIMEOUT_MS): Reply? {
         check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) { "TorProxy.ask on the main thread" }
         val app = ctx.applicationContext
         val reply = java.util.concurrent.atomic.AtomicReference<Reply?>(null)
@@ -151,6 +168,7 @@ object TorProxy {
                 Decision.OtherApp -> "otherApp"
             },
             "httpPort" to (d as? Decision.Use)?.port,
+            "confirmed" to ((d as? Decision.Use)?.confirmed == true),
         )
     }
 }

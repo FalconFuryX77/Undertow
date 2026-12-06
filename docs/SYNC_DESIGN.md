@@ -509,10 +509,12 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   pointed at the vault that had just been destroyed.)
 - **Tor and Disconnect** (v3.3). Changing the vault's Tor switch changes the
   queue's route at once, and the sender always uses Tor for an onion
-  address. Since Stage 4b both the vault and the sender take Orbot's port
-  from Orbot itself (its status broadcast), only from the Orbot app seen
-  when Tor was turned on (by its signing certificate), and send nothing if
-  Orbot doesn't answer. See THREAT_MODEL A6 for what Android can't check. Orbot 17.9.6 and later (September 2026) no longer answer other apps (Orbot commit 3ae39bc55 removed that receiver), and older ones answer only with "Allow background starts" turned on, which is off by default: with those, Tor mode sends nothing and says Orbot isn't running. Not decided yet; see the Stage 4b review. Disconnecting the backup wipes the queue and turns its login off
+  address. Since Stage 4b both the vault and the sender use Tor only
+  through the Orbot app seen when Tor was turned on (by its signing
+  certificate). The port is Orbot's fixed 8118 as before (Orbot 17.9.6 and
+  later no longer answer other apps); an older Orbot that answers names its
+  own. Nothing is sent if nothing listens there. See THREAT_MODEL A6 for
+  what Android can't check. Disconnecting the backup wipes the queue and turns its login off
   on the server if it can be reached; if not, the login stays valid there
   until it expires (14 days), but the phone no longer holds it.
 
@@ -725,7 +727,7 @@ real phone network, and the previews' effect on it.
 1. Piece size: measure 128 / 256 / 512 KiB averages on each profile before fixing a default.
 2. ~~Below ~50 kbit/s, do drops inside a piece dominate?~~ **Answered: yes.** Short pockets never fit a whole piece; resume within a piece was added (§7, §8.1).
 3. Is HTTP/3 (QUIC) worth it on lossy links? Measure before adopting.
-4. ~~Tor / onion-service support for the server connection.~~ Built (through Orbot; Stage 4b takes Orbot's port from Orbot).
+4. ~~Tor / onion-service support for the server connection.~~ Built (through Orbot; Stage 4b checks it is the same Orbot app).
 5. How to show offloaded items: a placeholder reveals they existed, while showing nothing is cleaner for deniability. Probably a setting.
 6. ~~zstd in Flutter~~ Moot: pieces are no longer compressed (Stage 4b, §4).
 7. Recovery-phrase wordlists beyond English (Arabic, Ukrainian, Pashto, …) for the people this is for.

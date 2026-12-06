@@ -292,7 +292,17 @@ class OrbotInfo {
   /// `use`, `notInstalled`, `notRunning` or `otherApp`.
   final String decision;
   final int? httpPort;
-  const OrbotInfo({this.installed = false, this.signer, this.decision = 'notInstalled', this.httpPort});
+
+  /// Whether Orbot itself named [httpPort]. Current Orbot never answers
+  /// other apps: then it is Orbot's default port, 8118, not confirmed.
+  final bool confirmed;
+  const OrbotInfo({
+    this.installed = false,
+    this.signer,
+    this.decision = 'notInstalled',
+    this.httpPort,
+    this.confirmed = false,
+  });
 }
 
 /// Asks Orbot where its tunnel is. The app's is [PlatformOrbotProbe];
@@ -315,6 +325,7 @@ class PlatformOrbotProbe implements OrbotProbe {
         signer: m['signer'] as String?,
         decision: (m['decision'] as String?) ?? 'notRunning',
         httpPort: (m['httpPort'] as num?)?.toInt(),
+        confirmed: m['confirmed'] == true,
       );
     } catch (_) {
       return const OrbotInfo(); // not an Android phone
@@ -322,13 +333,13 @@ class PlatformOrbotProbe implements OrbotProbe {
   }
 }
 
-/// A client for when Tor is on but Orbot gave no port: every request fails
+/// A client for when Tor is on but Orbot's proxy isn't there: every request fails
 /// as "no network" does, so nothing goes out directly, and what would have
 /// been sent waits in the queue.
 class _NoTorClient extends http.BaseClient {
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async =>
-      throw const SocketException('Tor is not running: Orbot gave no proxy port');
+      throw const SocketException('Tor is not running: nothing listens on the proxy port');
 }
 
 /// Backs a vault up to a sync server the user chooses.
@@ -480,11 +491,15 @@ class VaultSync {
   /// Orbot's HTTP proxy (CONNECT for https, absolute URLs for http). With
   /// it the server never sees the phone's address, and `.onion` servers work.
   ///
-  /// The port is the one Orbot itself reports ([findTor], Stage 4b); null
-  /// until it has. Before, the app used 8118 and trusted whatever listened
-  /// there.
+  /// Set by [findTor]: Orbot's fixed 8118 (current Orbot tells other apps
+  /// nothing), or the port an older Orbot names; null while nothing listens
+  /// there or the Orbot app is not the one seen before (Stage 4b).
   static String torProxyHost = '127.0.0.1';
   static int? torProxyPort;
+
+  /// Whether Orbot itself named [torProxyPort] (only an older Orbot that
+  /// answers does); otherwise it is the default 8118, as before Stage 4b.
+  static bool torPortConfirmed = false;
 
   /// Asks Orbot where its tunnel is (tests replace it).
   static OrbotProbe orbot = const PlatformOrbotProbe();
@@ -530,17 +545,20 @@ class VaultSync {
     final info = await orbot.query(expectedSigner: expectedSigner);
     final port = info.httpPort;
     if (info.decision == 'use' && port != null) {
-      // Orbot named it: something must also be listening there.
+      // Orbot named it, or it is Orbot's default: something must also be
+      // listening there.
       try {
         final socket = await Socket.connect(torProxyHost, port, timeout: const Duration(seconds: 2));
         socket.destroy();
         torProxyPort = port;
+        torPortConfirmed = info.confirmed;
         return null;
       } catch (_) {
         // below
       }
     }
     torProxyPort = null;
+    torPortConfirmed = false;
     return switch (info.decision) {
       'notInstalled' => "Orbot (the Tor app) isn't installed. Install it from a source you trust, start it, then try again.",
       'otherApp' => BackupAlarm.orbotMessage,
