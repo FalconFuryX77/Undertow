@@ -523,6 +523,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               Text(item.title, style: Ui.body(size: 14), maxLines: 2, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 4),
               Text(_meta(item), style: Ui.data(size: 11), maxLines: 1),
+              if (context.read<VaultProvider>().isReleased(item)) _releasedMark(item),
             ],
           ),
         ),
@@ -551,6 +552,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                       overflow: TextOverflow.ellipsis,
                     )
                   : Text(_meta(item), style: Ui.data(), maxLines: 1),
+              if (!isNote && context.read<VaultProvider>().isReleased(item)) _releasedMark(item),
             ]),
           ),
           _menu(item),
@@ -558,6 +560,19 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       ),
     );
   }
+
+  /// A quiet mark on an item whose full size is only in the backup.
+  static Widget _releasedMark(VaultItem item) => Padding(
+        key: Key('released-mark-${item.id}'),
+        padding: const EdgeInsets.only(top: 3),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.cloud_done_outlined, size: 13, color: Ui.ink3),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text('Full size is in the backup', style: Ui.data(size: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        ]),
+      );
 
   static IconData _icon(VaultItem item) {
     final m = item.mimeType.toLowerCase();
@@ -635,7 +650,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         await context.read<VaultProvider>().renameItem(item, newName);
       }
     } else if (action == 'delete') {
-      if (!mounted || !await confirmShred(context, item.title) || !mounted) return;
+      final released = context.read<VaultProvider>().isReleased(item);
+      if (!mounted || !await confirmShred(context, item.title, releasedOnly: released) || !mounted) return;
       await context.read<VaultProvider>().deleteItem(item);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

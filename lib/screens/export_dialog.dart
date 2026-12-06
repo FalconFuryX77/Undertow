@@ -8,6 +8,7 @@ import '../services/export_store.dart';
 import '../vault/vault_container.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
+import 'fetch_dialog.dart';
 
 /// Picks where an export goes (Android's "save as"); null if cancelled.
 /// Replaced in device tests, which can't drive the system picker.
@@ -21,6 +22,24 @@ ExportSink Function(String location) exportSinkFor = SafExportSink.new;
 /// where it goes. The vault lists the copy (Settings, What I exported) so
 /// it can be deleted from there later.
 Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async {
+  // An export is of the full size: an item whose full size is only in the
+  // backup is fetched first.
+  if (context.read<VaultProvider>().isReleased(item)) {
+    final fetch = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const Key('fetch-first'),
+        content: Text('Export needs the full size, which is in the backup. Fetch it first?',
+            style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(key: const Key('fetch-first-ok'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Fetch')),
+        ],
+      ),
+    );
+    if (fetch != true || !context.mounted) return;
+    if (!await fetchFullSize(context, item) || !context.mounted) return;
+  }
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
@@ -69,9 +88,16 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
 
 /// Deleting from the vault shreds the file: it has to be held, the same way
 /// from everywhere, so a mis-tap under pressure can't destroy material.
-Future<bool> confirmShred(BuildContext context, String title) => confirmByHolding(
+///
+/// [releasedOnly]: its full size is only in the backup (the phone has a
+/// small copy), which the warning says, with what that means.
+Future<bool> confirmShred(BuildContext context, String title, {bool releasedOnly = false}) => confirmByHolding(
       context,
       title: 'Shred "$title"?',
-      message: 'Its key is destroyed and its data overwritten. It cannot be recovered from this phone.',
+      message: releasedOnly
+          ? 'Its full size is only in the backup. Shredding it here deletes it in the backup too, at the next '
+              'backup, and the full size goes from the server when the backup is next freed up. The copy on '
+              'this phone is overwritten. It cannot be recovered from this phone.'
+          : 'Its key is destroyed and its data overwritten. It cannot be recovered from this phone.',
       action: 'Hold to shred',
     );

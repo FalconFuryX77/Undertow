@@ -361,6 +361,13 @@ class VaultProvider extends ChangeNotifier {
     return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}.${two(t.minute)}.${two(t.second)}';
   }
 
+  /// Whether [item]'s full size is only in the backup (a small copy is
+  /// what the phone has).
+  bool isReleased(VaultItem item) => _vault.session?.entryById(item.id)?.isReleased ?? false;
+
+  /// After something changed the vault outside this provider (a fetch).
+  void refresh() => _refreshFromSession();
+
   void _refreshFromSession() {
     final s = _vault.session;
     _allItems = s == null ? [] : s.entries.map((e) => e.item).toList();
@@ -432,7 +439,17 @@ class VaultProvider extends ChangeNotifier {
   /// `TamperedDataException` if the ciphertext was modified.
   Future<Uint8List?> readDecryptedBytes(VaultItem item) async {
     final entry = _session.entryById(item.id);
-    if (entry == null || entry.fileKey == null) return null;
+    if (entry == null) return null;
+    if (entry.isReleased) {
+      // Only the kept copy is on the phone: that is what is shown.
+      if (entry.released!.previewKey == null) return null;
+      final out = BytesBuilder(copy: false);
+      await for (final part in _session.readPreview(entry)) {
+        out.add(part);
+      }
+      return out.takeBytes();
+    }
+    if (entry.fileKey == null) return null;
     if (entry.byteLength > maxPreviewBytes) {
       throw PreviewTooLargeException(entry.byteLength);
     }
@@ -448,7 +465,20 @@ class VaultProvider extends ChangeNotifier {
   }) async {
     final session = _session;
     final entry = session.entryById(item.id);
-    if (entry == null || entry.fileKey == null) return null;
+    if (entry == null) return null;
+    final rl = entry.released;
+    if (rl != null) {
+      // Only the kept copy is on the phone: it plays in its place.
+      if (rl.previewKey == null) return null;
+      return VaultMediaServer.start(
+        length: rl.previewLength,
+        contentType: rl.previewMime ?? item.mimeType,
+        extension: (rl.previewMime ?? '').startsWith('audio/') ? 'm4a' : 'mp4',
+        read: (offset, length) => session.readPreviewRange(entry, offset, length),
+        onReadError: onReadError,
+      );
+    }
+    if (entry.fileKey == null) return null;
     final dot = item.title.lastIndexOf('.');
     // Items imported by older versions were often stored as octet-stream.
     final mime = item.mimeType.startsWith('audio/') || item.mimeType.startsWith('video/')
