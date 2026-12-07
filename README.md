@@ -117,7 +117,7 @@ flutter run
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.
 
-Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start), which process each part of the app runs in, finding a waiting recording's owner from public keys alone, and that a background upload whose connection goes quiet ends by its deadline. They are run by hand too; CI does not run them.
+Android unit tests (JVM, no device): `cd android && ./gradlew :app:testDebugUnitTest` checks the capture keys' rules (`CaptureKeys.kt`: what each press does, a held button, a video that fails to start), which process each part of the app runs in, finding a waiting recording's owner from public keys alone, and that a background upload whose connection goes quiet ends by its deadline. A job for them is in the workflow (`android-unit`: `flutter build apk --debug --config-only`, then that Gradle task); it has not run on GitHub yet.
 
 `flutter test` uninstalls the app when a device run ends, which erases its data. The `tool/` scripts therefore refuse to run if the app on the phone holds a vault (`tool/phone_guard.sh`).
 
