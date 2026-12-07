@@ -23,7 +23,8 @@ DEVICE="${1:?device id}"
 SERVER_LOG="${2:-}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.videotrimmer.local.MainActivity"
+# ACT can be set for a build from before the classes moved package.
+ACT="${ACT:-$PKG/com.videotrimmer.local.MainActivity}"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 RELAY_PORT="${RELAY_PORT:-8081}"
 # The server behind the relay, and how the phone addresses it. For a pinned
@@ -38,6 +39,23 @@ source "$(dirname "$0")/phone_guard.sh"
 phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
 
 say() { echo "[lock-upload] $*"; }
+type grant_media >/dev/null 2>&1 || grant_media() { :; } # older checkouts
+
+# Android's own view of the background job and of the phone's state: why a
+# job is or is not runnable (constraints, standby bucket, Doze, battery
+# saver, network). Written to build/tmp/lock_upload_diag_<label>.txt.
+diag() {
+  local f="build/tmp/lock_upload_diag_$1.txt"
+  {
+    echo "== $(date) $1"
+    echo "== standby bucket"; sh am get-standby-bucket "$PKG"
+    echo "== deviceidle"; sh dumpsys deviceidle | grep -E "mState|mLightState|mScreenOn|mCharging|mForceIdle" || true
+    echo "== battery saver"; sh settings get global low_power
+    echo "== battery"; sh dumpsys battery | grep -E "AC powered|USB powered|level|status" || true
+    echo "== network"; sh dumpsys connectivity | grep -E "Active default network|NetworkAgentInfo" | head -n 5 || true
+    echo "== jobscheduler ($PKG)"; sh dumpsys jobscheduler "$PKG"
+  } > "$f" 2>&1
+}
 bad() { say "FAIL: $*"; FAIL=1; }
 sh() { "$ADB" -s "$DEVICE" shell "$@" | tr -d '\r'; }
 main_pid() { sh pidof "$PKG" || true; }
@@ -87,6 +105,7 @@ flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
 grant_media "$ADB" "$DEVICE" "$PKG"
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
+"$ADB" -s "$DEVICE" logcat -G 16M >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c
 sh am start -n "$ACT" >/dev/null
 
@@ -94,8 +113,7 @@ l="$(wait_line "phase0 queued" 300)" || {
   fails_in_log
   # What the app got to, and the whole log, to find where it stopped.
   "$ADB" -s "$DEVICE" logcat -d > build/tmp/lock_upload_logcat.txt 2>/dev/null || true
-  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '
-' | grep -F "[lockup]" | tail -n 5 || true
+  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[lockup]" | tail -n 5 || true
   bad "nothing was queued (log: build/tmp/lock_upload_logcat.txt)"
   exit 1
 }
@@ -121,7 +139,16 @@ while :; do
   N="$(queue_files)"
   if [ "$N" = "gone" ]; then bad "the app is no longer installed"; exit 1; fi
   [ "$N" = "0" ] && break
-  if [ $(( $(date +%s) - START )) -gt 1200 ]; then bad "the queue still holds $N files after 20 minutes"; break; fi
+  T=$(( $(date +%s) - START ))
+  # A look at the job a minute and five minutes after the lock, whatever happens.
+  if [ "$T" -ge 60 ] && [ -z "${D60:-}" ]; then D60=1; diag 60s; fi
+  if [ "$T" -ge 300 ] && [ -z "${D300:-}" ]; then D300=1; diag 300s; fi
+  if [ "$T" -gt 1200 ]; then
+    diag 20min
+    "$ADB" -s "$DEVICE" logcat -d > build/tmp/lock_upload_logcat.txt 2>/dev/null || true
+    bad "the queue still holds $N files after 20 minutes (Android's view: build/tmp/lock_upload_diag_*.txt, log: build/tmp/lock_upload_logcat.txt)"
+    break
+  fi
   sleep 2
 done
 ELAPSED=$(( $(date +%s) - START ))
@@ -132,8 +159,10 @@ sh am start -n "$ACT" >/dev/null
 l="$(wait_line "phase1 backup" 240)" || {
   fails_in_log
   "$ADB" -s "$DEVICE" logcat -d > build/tmp/lock_upload_logcat.txt 2>/dev/null || true
-  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '' | grep -F "[lockup]" | tail -n 5 || true
+  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[lockup]" | tail -n 5 || true
   "$ADB" -s "$DEVICE" exec-out screencap -p > build/tmp/lock_upload_phase1.png 2>/dev/null || true
+  diag phase1
+  sh dumpsys activity activities > build/tmp/lock_upload_activities.txt 2>&1 || true
   bad "phase 1 never backed up (log: build/tmp/lock_upload_logcat.txt)"
 }
 say "$l"
