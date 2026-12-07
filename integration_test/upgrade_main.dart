@@ -10,7 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:path_provider/path_provider.dart';
 
-const pin = 'Upgrade-2026';
+const pin = 'Upgr-2026x'; // 8 to 10 characters
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();

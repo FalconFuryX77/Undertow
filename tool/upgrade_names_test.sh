@@ -57,7 +57,7 @@ wait_for() { # text, seconds
 if [ -z "${SKIP_BUILD:-}" ]; then
   echo "== build the app from $OLD"
   rm -rf "$OLD_DIR" && mkdir -p "$OLD_DIR"
-  git -C "$ROOT" archive "$OLD" | tar -x -C "$OLD_DIR" || fail "export $OLD"
+  ( cd "$ROOT" && git archive "$OLD" ) | tar -x -C "$OLD_DIR" || fail "export $OLD"
   cp "$ROOT/integration_test/upgrade_main.dart" "$OLD_DIR/integration_test/"
   cp "$ROOT/android/local.properties" "$OLD_DIR/android/" 2>/dev/null || true
   [ -f "$ROOT/android/key.properties" ] && cp "$ROOT/android/key.properties" "$OLD_DIR/android/"
