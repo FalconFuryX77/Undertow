@@ -5,11 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
 import '../theme/app_fonts.dart';
+import 'cover_settings.dart';
+import 'cover_theme.dart';
 import 'video_trimmer.dart';
 
-const _accent = Color(0xFF22D3EE);
-
 /// Trims one video: a preview, a range to keep, sound on or off, Save.
+/// The clip is saved as a new video in Movies/Clips; the original stays.
 class TrimEditorScreen extends StatefulWidget {
   final String uri;
   const TrimEditorScreen({super.key, required this.uri});
@@ -108,7 +109,7 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Saved to Movies/Video Trimmer', style: AppFonts.ui())),
+        const SnackBar(content: Text('Saved to Movies/Clips')),
       );
       Navigator.pop(context, true);
     } catch (e) {
@@ -122,7 +123,17 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: CoverSettings.instance,
+        builder: (context, _) => Theme(
+          data: CoverSettings.instance.theme.palette.themeData(),
+          child: Builder(builder: _screen),
+        ),
+      );
+
+  Widget _screen(BuildContext context) {
+    final p = CoverPalette.of(context);
+    final accent = p.accent;
     final c = _c;
     final total = _length.inMilliseconds.toDouble().clamp(1, double.infinity).toDouble();
     return Scaffold(
@@ -134,14 +145,14 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
           TextButton(
             key: const Key('trim-save'),
             onPressed: c == null || _saving ? null : _save,
-            child: Text('Save', style: AppFonts.ui(color: _accent, fontWeight: FontWeight.bold, fontSize: 15)),
+            child: Text('Save', style: AppFonts.ui(color: accent, fontWeight: FontWeight.bold, fontSize: 15)),
           ),
         ],
       ),
       body: _error != null && c == null
           ? Center(child: Text(_error!, style: AppFonts.ui(color: Colors.white60)))
           : c == null
-              ? const Center(child: CircularProgressIndicator(color: _accent))
+              ? Center(child: CircularProgressIndicator(color: accent))
               : Column(
                   children: [
                     Expanded(
@@ -163,7 +174,7 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
                       ),
                     ),
                     Container(
-                      color: const Color(0xFF0B0F17),
+                      color: p.surface,
                       padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
                       child: SafeArea(
                         top: false,
@@ -178,7 +189,7 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
                                     Expanded(
                                       child: Container(
                                         margin: const EdgeInsets.symmetric(horizontal: 1),
-                                        color: Colors.white10,
+                                        color: p.empty,
                                         child: i < _strip.length && _strip[i] != null
                                             ? Image.memory(_strip[i]!, fit: BoxFit.cover, gaplessPlayback: true)
                                             : null,
@@ -192,7 +203,7 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
                               values: _range,
                               min: 0,
                               max: total,
-                              activeColor: _accent,
+                              activeColor: accent,
                               onChanged: _saving
                                   ? null
                                   : (v) {
@@ -205,22 +216,22 @@ class _TrimEditorScreenState extends State<TrimEditorScreen> {
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
                                 Text(formatClock(Duration(milliseconds: _range.start.round())),
-                                    style: AppFonts.firaCode(fontSize: 12, color: Colors.white70)),
+                                    style: AppFonts.firaCode(fontSize: 12, color: p.ink2)),
                                 Text('Clip ${formatClock(Duration(milliseconds: (_range.end - _range.start).round()))}',
                                     key: const Key('trim-length'),
-                                    style: AppFonts.ui(fontSize: 12, color: _accent)),
+                                    style: AppFonts.ui(fontSize: 12, color: accent)),
                                 Text(formatClock(Duration(milliseconds: _range.end.round())),
-                                    style: AppFonts.firaCode(fontSize: 12, color: Colors.white70)),
+                                    style: AppFonts.firaCode(fontSize: 12, color: p.ink2)),
                               ],
                             ),
                             SwitchListTile(
                               contentPadding: EdgeInsets.zero,
                               value: _mute,
                               onChanged: _saving ? null : (v) => setState(() => _mute = v),
-                              activeThumbColor: _accent,
-                              title: Text('Remove sound', style: AppFonts.ui(fontSize: 14, color: Colors.white)),
+                              activeThumbColor: accent,
+                              title: Text('Remove sound', style: AppFonts.ui(fontSize: 14, color: p.ink)),
                             ),
-                            if (_saving) const LinearProgressIndicator(color: _accent),
+                            if (_saving) LinearProgressIndicator(color: accent),
                             if (_error != null)
                               Text(_error!, style: AppFonts.ui(fontSize: 12, color: const Color(0xFFFB7185))),
                           ],

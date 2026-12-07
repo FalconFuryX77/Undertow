@@ -1177,7 +1177,7 @@ class _BackupScreenState extends State<BackupScreen> {
       context,
       title: 'Stop code',
       hint: 'If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its '
-          'login are wiped. Your vault and your backup stay as they are. "Clear cache" in Video Trimmer\'s menu '
+          'login are wiped. Your vault and your backup stay as they are. "Clear cache" in the gallery\'s menu '
           'does the same. Uploading while locked starts again the next time this vault backs up with a connection.',
       minLength: 6,
       allowRemove: had,

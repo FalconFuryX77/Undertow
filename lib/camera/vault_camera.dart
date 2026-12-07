@@ -55,8 +55,10 @@ class VaultCamera {
 
   static bool get isAvailable => Platform.isAndroid;
 
-  static Future<CameraInfo> open({bool front = false, bool video = false}) async {
-    final m = await _channel.invokeMapMethod<String, Object?>('open', {'front': front, 'video': video});
+  /// [located]: whether photos say where they were taken (the vault's
+  /// camera); the cover's camera never does.
+  static Future<CameraInfo> open({bool front = false, bool video = false, bool located = true}) async {
+    final m = await _channel.invokeMapMethod<String, Object?>('open', {'front': front, 'video': video, 'located': located});
     return CameraInfo.fromMap(m!);
   }
 
@@ -89,6 +91,16 @@ class VaultCamera {
       error: m['error'] as String?,
     );
   }
+
+  /// The cover's camera: an ordinary video, straight into DCIM/Camera on
+  /// the phone (not the vault). Returns whether it has sound.
+  static Future<bool> startPlainVideo({bool audio = true}) async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('startPlainVideo', {'audio': audio}))!;
+    return m['audio'] == true;
+  }
+
+  /// Stops it and makes it visible in the phone's gallery.
+  static Future<void> stopPlainVideo() => _channel.invokeMethod('stopPlainVideo');
 
   static Future<bool> torch(bool on) async => await _channel.invokeMethod<bool>('torch', {'on': on}) ?? false;
 

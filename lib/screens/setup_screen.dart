@@ -13,7 +13,7 @@ import '../theme/app_fonts.dart';
 import '../vault/vault_container.dart';
 import 'move_in_screen.dart';
 import 'other_phones.dart';
-import '../cover/trimmer_home_screen.dart';
+import '../cover/gallery_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
@@ -24,6 +24,12 @@ import '../services/security_channel_service.dart';
 ///
 /// The PIN is the key. It is never stored, so there is no reset. A decoy
 /// vault with its own PIN can be added later from Settings.
+/// The starting sizes offered at setup, in MB.
+const List<int> vaultSizes = [128, 256, 512, 1024, 2048];
+
+/// [mb] in the container's 64 KB pieces.
+int vaultChunks(int mb) => mb * 1024 * 1024 ~/ ContainerLayout.chunkSize;
+
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
 
@@ -57,6 +63,9 @@ class _SetupScreenState extends State<SetupScreen> {
   bool _busy = false;
   double? _progress;
   String _progressText = 'Preparing secure storage…';
+
+  /// The vault's starting size, in MB (see [vaultSizes]).
+  int _sizeMb = 256;
 
   /// Restoring from a backup instead of starting empty.
   bool _restore = false;
@@ -132,10 +141,25 @@ class _SetupScreenState extends State<SetupScreen> {
       _progress = 0;
     });
     try {
+      // Larger than the size every earlier version used: check the room.
+      final free = _sizeMb > 256 ? await SecurityChannelService.freeBytes() : null;
+      if (free != null && free < _sizeMb * 1024 * 1024 + 200 * 1024 * 1024) {
+        CryptoPrimitives.wipe(pin);
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _progress = null;
+            _typingConfirm = false;
+            _errorMessage = 'There is not enough free space on this phone for $_sizeMb MB. Choose a smaller size.';
+          });
+        }
+        return;
+      }
       final VaultSession session;
       try {
         session = await vault.create(
           pin: pin,
+          initialChunks: vaultChunks(_sizeMb),
           onProgress: (p) {
             if (mounted) setState(() => _progress = p);
           },
@@ -264,7 +288,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (!mounted) return;
     try {
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const TrimmerHomeScreen()),
+        MaterialPageRoute(builder: (_) => const GalleryHomeScreen()),
         (_) => false,
       );
       rootNavigatorKey.currentState?.push(
@@ -339,6 +363,28 @@ class _SetupScreenState extends State<SetupScreen> {
                   key: const Key('setup-pad'),
                   buffer: _typingConfirm ? _pinConfirm : _pin,
                   enabled: !_busy,
+                ),
+              ],
+              if (_restoreInto == null) ...[
+                const SizedBox(height: 18),
+                Text('Starting size', style: Ui.label()),
+                const SizedBox(height: 8),
+                Wrap(spacing: 8, runSpacing: 8, children: [
+                  for (final mb in vaultSizes)
+                    ChoiceChip(
+                      key: Key('setup-size-$mb'),
+                      label: Text(mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB'),
+                      selected: _sizeMb == mb,
+                      onSelected: _busy ? null : (_) => setState(() => _sizeMb = mb),
+                    ),
+                ]),
+                const SizedBox(height: 8),
+                Text(
+                  'The vault takes this space at once, filled with random data, so its size does not show how much '
+                  'is in it. When full it grows by 256 MB and never shrinks. A small vault grows sooner, and each '
+                  'time it grows shows that more was stored.',
+                  key: const Key('setup-size-note'),
+                  style: Ui.detail(color: Ui.ink3),
                 ),
               ],
               if (_busy) ...[
