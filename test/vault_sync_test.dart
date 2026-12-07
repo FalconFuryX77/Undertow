@@ -12,6 +12,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -261,9 +262,13 @@ void main() {
         await req.response.close();
       });
       final defaultPort = VaultSync.torProxyPort;
-      VaultSync.torProxyPort = proxy.port;
+      final defaultProbe = VaultSync.orbot;
+      // Orbot stands in: it names the proxy's port (Stage 4b: the port comes
+      // from Orbot, not a fixed number).
+      VaultSync.orbot = StandInOrbot(port: proxy.port);
       try {
         expect(await VaultSync.torAvailable(), isTrue);
+        expect(VaultSync.torProxyPort, proxy.port);
         final s = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: pb('333444'), initialChunks: 64);
         final sync = VaultSync();
         await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret(), tor: true);
@@ -281,11 +286,176 @@ void main() {
         await s.close();
       } finally {
         VaultSync.torProxyPort = defaultPort;
+        VaultSync.orbot = defaultProbe;
         await proxy.close(force: true);
         upstream.close(force: true);
       }
       await proxy.close(force: true);
-      expect(await VaultSync.torAvailable(), isFalse, reason: 'nothing listening on Orbot\'s port here');
+      expect(await VaultSync.torAvailable(), isFalse, reason: 'no Orbot here');
+    });
+
+    test('N3: a pinned address; a server with another key is refused, nothing queued', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      const tls = 'packages/sync_core/test/tls'; // TEST-ONLY certificates
+      final pins = jsonDecode(File('$tls/pins.json').readAsStringSync()) as Map<String, dynamic>;
+      final right = await TlsFront.start('$tls/right', serverUrl);
+      final impostor = await TlsFront.start('$tls/impostor', serverUrl);
+      final door = await Switchboard.start(right.port);
+      try {
+        final address = 'https://127.0.0.1:${door.port}#pin=${pins['right']}';
+        expect(VaultSync.normalizeServer(address).toString(), address.replaceFirst(':${door.port}#', ':${door.port}/#'));
+        final outbox = MemoryOutbox();
+        final sync = VaultSync(outbox: outbox);
+        final s = await VaultContainer.create(File('${tmp.path}/pin.bin'), crypto, pin: pb('555666'), initialChunks: 64);
+        await sync.connect(s, server: address, recoverySecret: VaultSync.newRecoverySecret());
+        expect(VaultSync.isPinned(s), isTrue);
+        expect(VaultSync.displayAddress(sync.status(s).server!), 'https://127.0.0.1:${door.port}/');
+        await s.upsertItem(fileItem('n1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
+        expect((await sync.backupAll(s)).uploaded, 1);
+        expect(right.seen, isNotEmpty);
+        // The locked phone's sender is armed with the server (no pin in
+        // the address it uses) and the pin.
+        expect(outbox.state!['server'], 'https://127.0.0.1:${door.port}/');
+        expect(outbox.state!['pins'], [pins['right']]);
+
+        // The attack: someone in the way presents a certificate for the
+        // same address, from a CA, with another key.
+        door.target = impostor.port;
+        await s.upsertItem(fileItem('n2', 'Two', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
+        Object? error;
+        try {
+          await sync.backupAll(s);
+        } catch (e) {
+          error = e;
+        }
+        expect(error, isA<SyncSetupException>());
+        expect((error as SyncSetupException).message, contains('not the one this vault was given'));
+        expect(error.message, isNot(contains('reach')));
+        expect(impostor.seen, isEmpty, reason: 'no request, no login reached it');
+        expect(outbox.queue, isEmpty, reason: 'not put in the queue as if offline');
+        expect(VaultSync.alarm(s)?.kind, 'pin');
+        await s.close();
+      } finally {
+        await door.close();
+        await right.close();
+        await impostor.close();
+      }
+    });
+
+    test('N3: without a pin, a certificate the phone refuses is not "no connection"', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      final front = await TlsFront.start('packages/sync_core/test/tls/selfmade', serverUrl);
+      try {
+        final s = await VaultContainer.create(File('${tmp.path}/cert.bin'), crypto, pin: pb('666777'), initialChunks: 64);
+        final sync = VaultSync(outbox: MemoryOutbox());
+        await expectLater(
+          sync.connect(s, server: 'https://127.0.0.1:${front.port}', recoverySecret: VaultSync.newRecoverySecret()),
+          throwsA(isA<SyncSetupException>().having((e) => e.message, 'message', contains('certificate'))),
+        );
+        expect(front.seen, isEmpty);
+        expect(VaultSync.isPinned(s), isFalse);
+        await s.close();
+      } finally {
+        await front.close();
+      }
+    });
+
+    test('P4: a silent Orbot (17.9.6 and later): the default port 8118, if something listens there', () async {
+      final defaultProbe = VaultSync.orbot;
+      HttpServer? tunnel;
+      try {
+        // What the phone reports for an Orbot that never answers.
+        VaultSync.orbot = const StandInOrbot(signer: 'aa', silent: true);
+        // Nothing on 8118: Orbot isn't running, nothing is used.
+        HttpServer probe;
+        try {
+          probe = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+        } on SocketException {
+          markTestSkipped('port 8118 is taken on this PC');
+          return;
+        }
+        await probe.close(force: true);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), contains("isn't running"));
+        expect(VaultSync.torProxyPort, isNull);
+        // Orbot's tunnel up on 8118: used, marked as not confirmed by Orbot.
+        tunnel = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), isNull);
+        expect(VaultSync.torProxyPort, 8118);
+        expect(VaultSync.torPortConfirmed, isFalse);
+        // Another app under Orbot's name: refused, even with a listener.
+        VaultSync.orbot = const StandInOrbot(signer: 'bb', silent: true);
+        expect(await VaultSync.findTor(expectedSigner: 'aa'), BackupAlarm.orbotMessage);
+        expect(VaultSync.torProxyPort, isNull);
+      } finally {
+        VaultSync.orbot = defaultProbe;
+        VaultSync.torProxyPort = null;
+        await tunnel?.close(force: true);
+      }
+    });
+
+    test('P4: Tor goes only where Orbot says, and only to the Orbot seen before', () async {
+      if (server == null) {
+        markTestSkipped('python sync server not available');
+        return;
+      }
+      // Something listening on Orbot's old fixed port, and on another one:
+      // before, the app sent everything to 8118, whoever listened there.
+      final squatter = <String>[];
+      // On Orbot's old fixed port if it is free here, so a fallback to it
+      // would be seen.
+      HttpServer fake;
+      try {
+        fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 8118);
+      } on SocketException {
+        fake = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      }
+      fake.listen((req) async {
+        squatter.add('${req.method} ${req.uri}');
+        req.response.statusCode = 502;
+        await req.response.close();
+      });
+      final defaultProbe = VaultSync.orbot;
+      try {
+        final s = await VaultContainer.create(File('${tmp.path}/p4.bin'), crypto, pin: pb('444555'), initialChunks: 64);
+        final sync = VaultSync(outbox: MemoryOutbox());
+        await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
+        // Orbot not installed, or not running: nothing is sent at all (the
+        // requests fail as with no network), not even to the squatter.
+        VaultSync.orbot = const StandInOrbot(decision: 'notInstalled');
+        expect(await VaultSync.findTor(), contains("isn't installed"));
+        VaultSync.orbot = const StandInOrbot(decision: 'notRunning');
+        expect(await VaultSync.findTor(), contains("isn't running"));
+        await sync.setTor(s, true);
+        await s.upsertItem(fileItem('p1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+        await expectLater(sync.backupAll(s), throwsA(isA<SocketException>()));
+        expect(squatter, isEmpty);
+        // Orbot answers with its port and signing key: that key is kept.
+        VaultSync.orbot = StandInOrbot(port: fake.port, signer: 'aa' * 32);
+        expect(await VaultSync.findTor(), isNull);
+        await sync.setTor(s, false);
+        await sync.setTor(s, true);
+        expect(s.extras['sync.torSigner'], 'aa' * 32);
+        // Later another app under Orbot's name (another signing key): the
+        // probe says so, and nothing goes through it.
+        VaultSync.orbot = StandInOrbot(port: fake.port, signer: 'bb' * 32);
+        await expectLater(
+          sync.backupAll(s),
+          throwsA(isA<SyncSetupException>().having((e) => e.message, 'message', contains('Orbot app on this phone is not the one'))),
+        );
+        expect(squatter, isEmpty);
+        expect(VaultSync.alarm(s)?.kind, 'orbot');
+        await s.close();
+      } finally {
+        VaultSync.orbot = defaultProbe;
+        VaultSync.torProxyPort = null;
+        await fake.close(force: true);
+      }
     });
 
     test('automatic backup: on unlock, after a change, not for its own journal saves, off when switched off', () async {
@@ -480,7 +650,12 @@ void main() {
       // A wrong code removes nothing; with nothing kept, the old versions go.
       await expectLater(sync.freeUpSpace(s, VaultSync.newRecoverySecret()), throwsA(isA<SyncSetupException>()));
       await sync.setRetentionDays(s, 0);
-      final r = await sync.freeUpSpace(s, rs);
+      // The server keeps dates to the day, rounded up (Stage 4b): nothing
+      // replaced today is old enough yet, even with nothing kept.
+      final today = await sync.freeUpSpace(s, rs);
+      expect(today.versionsDropped, 0);
+      expect(today.piecesDeleted, 0);
+      final r = await sync.freeUpSpace(s, rs, now: DateTime.now().add(const Duration(days: 1, minutes: 1)));
       expect(r.versionsDropped, 2);
       expect(r.piecesDeleted, greaterThan(0));
       final after = await sync.history(s);
@@ -1279,4 +1454,96 @@ class _SabotagedSync extends VaultSync {
     await afterBackup?.call();
     return r;
   }
+}
+
+/// Orbot, as the app asks it (TorProxy.kt): a stand-in. With [signer], it
+/// refuses like the phone does when the expected signer differs.
+class StandInOrbot implements OrbotProbe {
+  final int? port;
+  final String? signer;
+  final String decision;
+
+  /// Like Orbot 17.9.6 and later: it never answers, so the phone's side
+  /// (TorProxy.query) reports Orbot's default port, not confirmed.
+  final bool silent;
+  const StandInOrbot({this.port, this.signer, this.decision = 'use', this.silent = false});
+
+  @override
+  Future<OrbotInfo> query({String? expectedSigner}) async {
+    if (decision != 'use') return OrbotInfo(installed: decision != 'notInstalled', signer: signer, decision: decision);
+    if (expectedSigner != null && signer != null && expectedSigner != signer) {
+      return OrbotInfo(installed: true, signer: signer, decision: 'otherApp');
+    }
+    if (silent) return OrbotInfo(installed: true, signer: signer, decision: 'use', httpPort: 8118, confirmed: false);
+    return OrbotInfo(installed: true, signer: signer, decision: 'use', httpPort: port, confirmed: true);
+  }
+}
+
+/// A TLS server with a TEST-ONLY certificate ([cert].pem / .key) that
+/// passes requests on to the python server at [upstream]: the server's TLS
+/// front, or an impostor's.
+class TlsFront {
+  final HttpServer server;
+  final HttpClient client = HttpClient();
+  final List<String> seen = [];
+  TlsFront._(this.server);
+  int get port => server.port;
+
+  static Future<TlsFront> start(String cert, Uri upstream) async {
+    final ctx = SecurityContext()
+      ..useCertificateChain('$cert.pem')
+      ..usePrivateKey('$cert.key');
+    final f = TlsFront._(await HttpServer.bindSecure(InternetAddress.loopbackIPv4, 0, ctx));
+    const hop = {'host', 'connection', 'keep-alive', 'content-length', 'transfer-encoding'};
+    f.server.listen((req) async {
+      f.seen.add('${req.method} ${req.uri}');
+      final out = await f.client.openUrl(req.method, upstream.resolve(req.uri.toString()));
+      req.headers.forEach((k, v) {
+        if (hop.contains(k)) return;
+        for (final x in v) {
+          out.headers.add(k, x);
+        }
+      });
+      out.contentLength = req.contentLength;
+      await out.addStream(req);
+      final resp = await out.close();
+      req.response.statusCode = resp.statusCode;
+      resp.headers.forEach((k, v) {
+        if (hop.contains(k)) return;
+        for (final x in v) {
+          req.response.headers.add(k, x);
+        }
+      });
+      req.response.contentLength = resp.contentLength;
+      await req.response.addStream(resp);
+      await req.response.close();
+    });
+    return f;
+  }
+
+  Future<void> close() async {
+    client.close(force: true);
+    await server.close(force: true);
+  }
+}
+
+/// One address whose connections go to [target]: the real server's front,
+/// or, once switched, someone else's.
+class Switchboard {
+  final ServerSocket socket;
+  int target;
+  Switchboard._(this.socket, this.target);
+  int get port => socket.port;
+
+  static Future<Switchboard> start(int target) async {
+    final b = Switchboard._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), target);
+    b.socket.listen((c) async {
+      final up = await Socket.connect(InternetAddress.loopbackIPv4, b.target);
+      c.listen(up.add, onDone: up.destroy, onError: (_) => up.destroy());
+      up.listen(c.add, onDone: c.destroy, onError: (_) => c.destroy());
+    });
+    return b;
+  }
+
+  Future<void> close() => socket.close();
 }

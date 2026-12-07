@@ -55,7 +55,7 @@ def test_expired_logins_and_challenges_are_deleted(settings, phone):
         db.close()
 
 
-def test_lookup_lists_accounts_oldest_first(client):
+def test_lookup_lists_accounts_oldest_day_first(client, settings):
     # Two accounts under the same recovery keys ("start over" does this).
     first = Account(client)
     import app.main  # noqa: F401  (the route is the thing under test)
@@ -71,5 +71,16 @@ def test_lookup_lists_accounts_oldest_first(client):
     )
     assert r.status_code == 201, r.text
     second.id = r.json()["account_id"]
+    # Dates are kept to the day (Stage 4b): two accounts made the same day
+    # can't be told apart by age. One made a day earlier is listed first.
+    from app.db import Account as AccountRow
+
+    db = make_sessionmaker(settings.db_url)()
+    try:
+        row = db.get(AccountRow, first.id)
+        row.created_at = row.created_at - timedelta(days=1)
+        db.commit()
+    finally:
+        db.close()
     for _ in range(5):
         assert _lookup(client, body_keys[0]).json()["accounts"] == [first.id, second.id]

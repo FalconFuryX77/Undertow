@@ -1,9 +1,14 @@
 """Database models. The server stores only opaque ciphertext plus the
-minimum metadata needed to serve it (see docs/THREAT_MODEL.md, A5)."""
+minimum metadata needed to serve it (see docs/THREAT_MODEL.md, A5).
+
+Dates are kept to the day (UTC), not the second (Stage 4b): a seized
+database must not be a log of when each phone was used. See [utcday] and
+[utcday_after].
+"""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (
     JSON,
@@ -25,6 +30,37 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def utcday(t: datetime | None = None) -> datetime:
+    """The start of the UTC day of [t] (now): the day something happened,
+    for dates nothing is ever deleted by (devices, accounts)."""
+    t = utcnow() if t is None else t
+    return t.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def utcday_after(t: datetime | None = None) -> datetime:
+    """[t] (now) rounded *up* to a day boundary: never earlier than the real
+    time. For dates that decide what is old enough to delete (pieces, log
+    records): a coarse date can make something look younger, so it is kept
+    longer, never older, so it could go early."""
+    t = utcnow() if t is None else t
+    day = utcday(t)
+    return day if day == t else day + timedelta(days=1)
+
+
+def coarse_expiry(ttl_seconds: int, now: datetime | None = None) -> datetime:
+    """When a login issued [now] with [ttl_seconds] stops working, rounded
+    *down* (never later than asked): to the day for ttls of two days or
+    more, to the hour for two hours or more, else not rounded. So a
+    long-lived login doesn't record the second it was issued."""
+    now = utcnow() if now is None else now
+    exact = now + timedelta(seconds=ttl_seconds)
+    if ttl_seconds >= 2 * 86400:
+        return utcday(exact)
+    if ttl_seconds >= 2 * 3600:
+        return exact.replace(minute=0, second=0, microsecond=0)
+    return exact
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -33,7 +69,8 @@ class Account(Base):
     __tablename__ = "accounts"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: The day (see utcday).
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday)
     append_only: Mapped[bool] = mapped_column(Boolean, default=True)
     #: Exactly N Ed25519 public keys (base64). Unused ones are real keys whose
     #: private half was discarded, so the count never reveals vault count.
@@ -51,7 +88,8 @@ class Device(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
     public_key: Mapped[bytes] = mapped_column(LargeBinary(32))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: Both to the day (see utcday).
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     #: Last accepted log counter for this device's chain.
     last_counter: Mapped[int] = mapped_column(Integer, default=0)
@@ -85,7 +123,9 @@ class Piece(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     size: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64))
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: The day boundary after it was stored (see utcday_after): pruning goes
+    #: by it, so it must never look older than it is.
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday_after)
     #: Stored by an upload-only login (the locked phone's queue, or whoever
     #: holds that login). A phone's full login may replace such a piece if
     #: it holds something else than the phone sealed; the old bytes are set
@@ -105,7 +145,7 @@ class PieceAside(Base):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
     size: Mapped[int] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday_after)
 
 
 class LogRecord(Base):
@@ -117,7 +157,18 @@ class LogRecord(Base):
     device_id: Mapped[str] = mapped_column(String(32))
     counter: Mapped[int] = mapped_column(Integer)
     record: Mapped[bytes] = mapped_column(LargeBinary)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    #: The day boundary after the server took it (see utcday_after). Phones
+    #: prune by it, so it must never look older than it is.
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday_after)
+
+
+class ServerMeta(Base):
+    """One-time upgrades already done to this database."""
+
+    __tablename__ = "server_meta"
+
+    key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    value: Mapped[str] = mapped_column(String(64))
 
 
 def make_sessionmaker(db_url: str):
@@ -145,6 +196,7 @@ def _migrate(engine) -> None:
     if "provisional" not in {c["name"] for c in inspect(engine).get_columns("pieces")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE pieces ADD COLUMN provisional BOOLEAN NOT NULL DEFAULT false"))
+    _coarsen_dates(engine)
     if engine.dialect.name == "postgresql":
         from sqlalchemy import text
 
@@ -158,3 +210,41 @@ def _migrate(engine) -> None:
             ).scalar()
             if kind == "integer":
                 conn.execute(text("ALTER TABLE accounts ALTER COLUMN bytes_used TYPE BIGINT"))
+
+
+def _coarsen_dates(engine) -> None:
+    """Once (Stage 4b): the dates a database kept to the second are cut to
+    the day, as new rows are: up to the day boundary after (pieces, set-aside
+    bytes, log records: what pruning goes by never looks older than it is),
+    or down to the day (accounts, devices), and long-lived logins' expiry
+    down to the day. Nothing is deleted. Rows are read and written back in
+    batches, so it works the same on SQLite and PostgreSQL."""
+    from sqlalchemy import select, update
+    from sqlalchemy.orm import Session
+
+    with Session(engine) as db:
+        if db.get(ServerMeta, "coarse_dates") is not None:
+            return
+        jobs = [
+            (Piece, ("account_id", "id"), "created_at", utcday_after),
+            (PieceAside, ("account_id", "id", "sha256"), "created_at", utcday_after),
+            (LogRecord, ("seq",), "created_at", utcday_after),
+            (Account, ("id",), "created_at", utcday),
+            (Device, ("id",), "created_at", utcday),
+            (Device, ("id",), "revoked_at", utcday),
+        ]
+        for model, keys, col, fn in jobs:
+            column = getattr(model, col)
+            rows = db.execute(select(*[getattr(model, k) for k in keys], column).where(column.is_not(None))).all()
+            for row in rows:
+                old = row[-1]
+                new = fn(old)
+                if new != old:
+                    cond = [getattr(model, k) == row[i] for i, k in enumerate(keys)]
+                    db.execute(update(model).where(*cond).values({col: new}))
+        # Upload-only logins live for days: their expiry said when they were
+        # issued. Full logins last minutes and are deleted when they expire.
+        for tok in db.scalars(select(Token).where(Token.scope == "upload")).all():
+            tok.expires_at = utcday(tok.expires_at)
+        db.add(ServerMeta(key="coarse_dates", value="1"))
+        db.commit()

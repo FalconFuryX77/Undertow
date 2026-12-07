@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:sync_core/sync_core.dart' show isCertificateError;
 
 import '../services/vault_service.dart';
 import '../vault/vault_container.dart';
@@ -182,7 +183,9 @@ class AutoBackup {
       if (!s.isOpen) return; // locked mid-run: nothing to report
       final wait = backoff[_failures.clamp(0, backoff.length - 1)];
       _failures++;
-      final network = e is SocketException || e is TimeoutException || e is HandshakeException || e is http.ClientException;
+      // A refused certificate is never "couldn't reach the server".
+      final network = !isCertificateError(e) &&
+          (e is SocketException || e is TimeoutException || e is HandshakeException || e is http.ClientException);
       state.value = AutoBackupState(
         lastError: network
             ? "Couldn't reach the server."

@@ -34,6 +34,11 @@ They use SQLite and a local folder for piece storage. Coverage:
 - **Resume within a piece** (`/v1/uploads`): parts append at the server's
   offset; a wrong offset gets 409 with the right one; the assembled piece must
   match its digest or it's discarded (422); partial uploads are per-account.
+- **What a seized database keeps** (`tests/test_stage4b.py`): dates to the
+  day, rounded up for what pruning goes by (never so anything is deleted
+  early), the one-time conversion of an existing database, piece files'
+  times; a recovery lookup replayed is refused; an upload-only login is not
+  told the size or digest of stored pieces.
 
 ### Measurements
 
@@ -46,8 +51,8 @@ connections mid-stream):
 | 3 MB through a link that cuts 30% of connections | done in 2.4 s, 1.14× bytes on the wire, 2 recoveries; restored intact on a second device from the recovery secret alone |
 | Pockets of signal: up 2 s / down 3 s at 64 kB/s, 1 MB | 62 s (theoretical minimum ~41 s), 1.35× bytes, 75 recoveries. **Before resumable parts: never finished** |
 | Uploading an identical 2 MB file again | 1.6 KB on the wire (deduplication) |
-| 1 MB of repetitive text | 3.5 KB (compression) |
-| 7-byte file | 873 B (fixed per-file cost: query + manifest + log record) |
+| 1 MB of repetitive text | 3.5 KB (compression; measured before Stage 4b, which stopped compressing: now about 1 MB) |
+| 7-byte file | 873 B (fixed per-file cost: query + manifest + log record; before Stage 4b's padding, which puts every piece and manifest at 4 KiB or more) |
 | Server flips a bit in a stored piece / deletes a log record | refused on restore / chain break detected |
 
 **Protocol only** (`tests/test_resume.py`, simulated drops, one seed):
@@ -83,6 +88,44 @@ Before using this anywhere but your own machine: change every password in
 create accounts, and put a TLS reverse proxy (for example Caddy) in front of
 the API. The app's release builds refuse plain `http://` servers.
 
+## Pin your server's key (give phones a pinned address)
+
+A phone given a pinned address talks only to a server holding that key,
+whatever certificate anyone else can obtain for your server's name, and
+the locked phone's background sender does the same. Give people the
+address with the pin after it, in one string:
+
+    https://backup.example.org#pin=<pin>
+
+Print the pin of the certificate your TLS proxy serves:
+
+```bash
+python tools/print_pin.py --cert /path/to/fullchain.pem --address https://backup.example.org
+python tools/print_pin.py --connect backup.example.org:443     # asks the running server
+```
+
+or with openssl (standard base64; the app takes that too):
+
+```bash
+openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der \
+  | openssl dgst -sha256 -binary | openssl enc -base64
+```
+
+`--connect` does not check the certificate it gets: compare its pin with
+the one from your certificate file before handing it out.
+
+**Changing keys.** The pin is of the key, not the certificate: a renewal
+that keeps the key (certbot `--reuse-key`) keeps the pin. Before moving to
+a new key, make it, print its pin (`python tools/print_pin.py --key
+new-key.pem`) and give phones the address with both pins
+(`#pin=<current>,<next>`); switch keys once they have it. A phone whose
+pins match none of the server's keys refuses to connect and says so; it
+has to be disconnected and connected again with the new address.
+
+**What pinning doesn't hide:** the server's name (visible in the TLS
+handshake and DNS), and anything the server itself sees. A pin on a plain
+`http://` address is refused by the app.
+
 To reach a server on your PC from a phone on the same Wi-Fi, the PC's
 firewall has to allow incoming connections on port 8080. Without that, a
 phone connected by USB can use `adb reverse tcp:8080 tcp:8080`.
@@ -106,7 +149,8 @@ sv-sync-v1 | <operation> | <account id> | <server nonce> | <sha256 hex of reques
 ```
 
 Operations: `login:<device id>`, `add-device`, `revoke-device:<device id>`,
-`get-escrow`, `put-escrow:<slot>`, `delete-pieces`. Recovery-key requests
+`get-escrow`, `put-escrow:<slot>`, `delete-pieces`, and `lookup:<public key>`
+(account `-`, over a challenge from `POST /v1/recovery/challenge`). Recovery-key requests
 send `X-Recovery-Auth: <key index>.<nonce>.<base64 signature>`.
 
 ## Not built yet
@@ -114,6 +158,8 @@ send `X-Recovery-Auth: <key index>.<nonce>.<base64 signature>`.
 - Pairing codes and the X25519 key-exchange relay (M3).
 - Cleanup of abandoned partial uploads in `SYNC_STAGING_DIR`.
 - Rate limiting, metrics, and structured audit logs.
-- TLS: the stack has no HTTPS proxy of its own.
+- TLS: the stack has no HTTPS proxy of its own (uvicorn's `--ssl-keyfile`
+  / `--ssl-certfile` work for a test; the pinning tests use them with
+  test-only certificates).
 - The MinIO / Toxiproxy Compose variant is untested (see above); failure
   injection is covered by `harness/flaky_proxy.py`.

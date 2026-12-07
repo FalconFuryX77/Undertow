@@ -3,7 +3,7 @@
 // file holds the sync key and device key in plain JSON. In the app these
 // live inside the encrypted vault index.
 //
-//   dart run bin/sync_cli.dart init    --server URL [--invite CODE] --state me.json
+//   dart run bin/sync_cli.dart init    --server URL[#pin=PIN] [--invite CODE] --state me.json
 //   dart run bin/sync_cli.dart backup  --state me.json FILE_OR_DIR...
 //   dart run bin/sync_cli.dart restore --state me.json OUT_DIR
 //   dart run bin/sync_cli.dart recover --server URL --account ID --secret HEX --state phone2.json
@@ -41,7 +41,7 @@ Future<void> main(List<String> argv) async {
 
   switch (cmd) {
     case 'init':
-      final api = SyncApi(Uri.parse(opts['server'] ?? usage('--server is required')));
+      final api = SyncApi.forAddress(ServerAddress.parse(opts['server'] ?? usage('--server is required')));
       final (id, secret) = await createAccount(api, invite: opts['invite']);
       await _save(stateFile, opts['server']!, id);
       stdout.writeln('account:          ${id.account}');
@@ -52,7 +52,7 @@ Future<void> main(List<String> argv) async {
       api.close();
 
     case 'recover':
-      final api = SyncApi(Uri.parse(opts['server'] ?? usage('--server is required')));
+      final api = SyncApi.forAddress(ServerAddress.parse(opts['server'] ?? usage('--server is required')));
       final id = await recoverAccess(
         api,
         opts['account'] ?? usage('--account is required'),
@@ -100,7 +100,7 @@ Future<(SyncEngine, SyncApi)> _engine(File stateFile) async {
   if (!await stateFile.exists()) usage('no state file at ${stateFile.path}; run init first');
   final state = jsonDecode(await stateFile.readAsString()) as Map<String, dynamic>;
   final id = SyncIdentity.fromJson(Map<String, dynamic>.from(state['identity'] as Map));
-  final api = SyncApi(Uri.parse(state['server'] as String));
+  final api = SyncApi.forAddress(ServerAddress.parse(state['server'] as String));
   await useIdentity(api, id);
   final engine = await SyncEngine.create(
     api: api,

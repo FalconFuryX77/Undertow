@@ -65,9 +65,10 @@ def test_an_upload_login_can_never_replace_or_read_aside(phone):
     assert account.client.put(f"/v1/pieces/{pid}", content=first, headers=up).status_code == 201
     hdr = {**up, "Replace-Digest": digest_header(first)}
     assert account.client.put(f"/v1/pieces/{pid}", content=second, headers=hdr).status_code == 403
-    # Without the header it's the old answer: already stored, unchanged.
+    # Without the header: already stored, unchanged, and (since Stage 4b)
+    # an upload login is not told the digest of what is stored.
     r = account.client.put(f"/v1/pieces/{pid}", content=second, headers=up)
-    assert r.status_code == 200 and r.json()["sha256"] == sha(first)
+    assert r.status_code == 200 and r.json() == {"created": False}
     assert account.client.get(f"/v1/pieces/{pid}/asides", headers=up).status_code == 403
     assert account.client.get(f"/v1/pieces/{pid}", headers=auth).content == first
 

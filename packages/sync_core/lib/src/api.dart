@@ -1,10 +1,13 @@
 import 'dart:convert';
+import 'dart:io' show HttpClient, SecurityContext;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 import 'crypto.dart';
+import 'net.dart';
 
 /// HTTP failure with the server's status code.
 class ApiException implements Exception {
@@ -43,6 +46,26 @@ class SyncApi {
 
   SyncApi(this.base, {http.Client? client, this.timeout = const Duration(seconds: 30)})
       : _http = client ?? http.Client();
+
+  /// A client for [address], holding the server to its pins if it has any
+  /// (see [ServerAddress], [pinnedHttpClient]), through an HTTP proxy
+  /// (Orbot) if [proxyHost] is given.
+  factory SyncApi.forAddress(
+    ServerAddress address, {
+    String? proxyHost,
+    int? proxyPort,
+    Duration timeout = const Duration(seconds: 30),
+    SecurityContext? context,
+  }) {
+    final HttpClient client;
+    if (address.pinned) {
+      client = pinnedHttpClient(pins: address.pins, proxyHost: proxyHost, proxyPort: proxyPort, context: context);
+    } else {
+      client = HttpClient(context: context);
+      if (proxyHost != null) client.findProxy = (_) => 'PROXY $proxyHost:$proxyPort';
+    }
+    return SyncApi(address.uri, client: IOClient(client), timeout: timeout);
+  }
 
   Uri _u(String path, [Map<String, String>? q]) => base.resolve(path).replace(queryParameters: q);
 
@@ -103,9 +126,24 @@ class SyncApi {
   }
 
   /// Accounts on this server that list [recovery]'s public key. Signed with
-  /// the key over the current time, so only its holder can ask.
+  /// the key over a single-use challenge from the server, so only its holder
+  /// can ask, and a lookup seen once can't be sent again. A server older
+  /// than Stage 4b has no such challenge: then over the current time, as
+  /// before (that server takes a repeat within five minutes).
   Future<List<String>> lookupAccounts(SimpleKeyPair recovery) async {
     final pub = base64Encode((await recovery.extractPublicKey()).bytes);
+    String? nonce;
+    try {
+      nonce = (await _json('POST', '/v1/recovery/challenge', body: const {}))['nonce'] as String;
+    } on ApiException catch (e) {
+      if (e.status != 404 && e.status != 405) rethrow;
+    }
+    if (nonce != null) {
+      final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', nonce, const []), keyPair: recovery);
+      final r = await _json('POST', '/v1/recovery/lookup',
+          body: {'public_key': pub, 'nonce': nonce, 'signature': base64Encode(sig.bytes)});
+      return (r['accounts'] as List).cast<String>();
+    }
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', '$ts', const []), keyPair: recovery);
     final r = await _json('POST', '/v1/recovery/lookup',
@@ -242,16 +280,27 @@ class SyncApi {
 
   /// The SHA-256 (hex) of what the server holds under each of [ids] that it
   /// has, or null if this server doesn't say (one older than Stage 4a).
-  Future<Map<String, String>?> stored(List<String> ids) async {
-    final out = <String, String>{};
+  Future<Map<String, String>?> stored(List<String> ids) async => (await check(ids)).digests;
+
+  /// In one request per 500 ids: which of [ids] the server lacks, and the
+  /// SHA-256 (hex) of what it holds under the others (null if it doesn't
+  /// say: a server older than Stage 4a, or an upload-only login). One
+  /// question instead of two, so there are fewer requests to time.
+  Future<({List<String> missing, Map<String, String>? digests})> check(List<String> ids) async {
+    final missing = <String>[];
+    Map<String, String>? digests = {};
     for (var i = 0; i < ids.length; i += 500) {
       final batch = ids.sublist(i, ids.length < i + 500 ? ids.length : i + 500);
       final r = await _json('POST', '/v1/pieces/missing', body: {'ids': batch}, headers: await _auth());
+      missing.addAll((r['missing'] as List).cast<String>());
       final d = r['digests'];
-      if (d is! Map) return null;
-      d.forEach((k, v) => out[k as String] = v as String);
+      if (d is! Map) {
+        digests = null;
+      } else {
+        d.forEach((k, v) => digests?[k as String] = v as String);
+      }
     }
-    return out;
+    return (missing: missing, digests: digests);
   }
 
   /// Replaces what the server holds under [id] (whose SHA-256 is
@@ -281,15 +330,7 @@ class SyncApi {
     return ((jsonDecode(r.body) as Map<String, dynamic>)['asides'] as List).cast<String>();
   }
 
-  Future<List<String>> missing(List<String> ids) async {
-    final out = <String>[];
-    for (var i = 0; i < ids.length; i += 500) {
-      final batch = ids.sublist(i, ids.length < i + 500 ? ids.length : i + 500);
-      final r = await _json('POST', '/v1/pieces/missing', body: {'ids': batch}, headers: await _auth());
-      out.addAll((r['missing'] as List).cast<String>());
-    }
-    return out;
-  }
+  Future<List<String>> missing(List<String> ids) async => (await check(ids)).missing;
 
   /// Uploads one piece. Returns the SHA-256 the server stored (hex) and
   /// whether this upload created it.
@@ -302,7 +343,8 @@ class SyncApi {
     final r = await _send(req);
     if (r.statusCode != 200 && r.statusCode != 201) throw ApiException(r.statusCode, r.body);
     final j = jsonDecode(r.body) as Map<String, dynamic>;
-    return (sha256: j['sha256'] as String, created: j['created'] as bool);
+    // An upload-only login isn't told what is stored (Stage 4b): no digest.
+    return (sha256: (j['sha256'] as String?) ?? '', created: j['created'] as bool);
   }
 
   /// Bytes of [id] the server already holds from an interrupted upload.
