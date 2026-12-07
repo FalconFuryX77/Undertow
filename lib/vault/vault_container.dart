@@ -905,11 +905,17 @@ class VaultSession {
   int? get pieceFillSetting => _r.index.extras[pieceFillKey] as int?;
   static const String pieceFillKey = 'shells.fill';
 
+  /// The hard limit for every piece in this build (4 GB; small in tests).
+  int get pieceCap => _crypto.pieceSizes.cap;
+
   Future<void> setPieceFill(int? bytes) => _locked(() async {
         if (bytes != null) _crypto.pieceSizes.withFill(bytes); // checks it fits the cap
         _r.index.extras[pieceFillKey] = bytes;
         await _commit(_r);
       });
+
+  /// Every shell installed and usable now, used or not.
+  Future<List<int>> installedShells() async => await _crypto.shells?.installed() ?? const [];
 
   /// Installed shells this container doesn't use yet.
   Future<List<int>> freeShells() async {
