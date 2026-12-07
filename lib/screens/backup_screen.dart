@@ -9,6 +9,7 @@ import '../services/vault_service.dart';
 import '../sync/auto_backup.dart';
 import '../sync/keep_less.dart';
 import '../sync/outbox.dart';
+import '../sync/sealed_mode.dart';
 import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
@@ -310,7 +311,7 @@ class _BackupScreenState extends State<BackupScreen> {
           ? 'Nothing to restore: every backed-up file is already here.'
           : 'Restored ${r.restored} ${r.restored == 1 ? 'file' : 'files'}'
               '${r.failed.isEmpty ? '' : '; ${r.failed.length} could not be restored'}.';
-      setState(() => _note = '$what${_unreadableNote(r.unreadable)}${_conflictNote(r.conflicts)}');
+      setState(() => _note = '$what${_unreadableNote(r.unreadable)}${_conflictNote(r.conflicts)}${_sealedNote(r.sealed)}');
     }
   }
 
@@ -622,11 +623,15 @@ class _BackupScreenState extends State<BackupScreen> {
           key: Key('device-${d.id}'),
           icon: d.revoked != null
               ? Icons.block_rounded
-              : (d.isThisPhone ? Icons.smartphone_outlined : Icons.phone_android_outlined),
-          title: d.isThisPhone ? 'This phone' : 'Another phone',
-          detail: phoneDetail(d),
+              : (d.isReader
+                  ? Icons.computer_outlined
+                  : (d.isThisPhone ? Icons.smartphone_outlined : Icons.phone_android_outlined)),
+          title: d.isThisPhone ? 'This phone' : (d.isReader ? 'Reader (computer)' : 'Another phone'),
+          detail: d.isReader ? 'Opens the sealed backup. Added ${dayText(d.added)}.' : phoneDetail(d),
           chevron: false,
-          trailing: d.isThisPhone || d.revoked != null
+          // The choices for a phone (revoke, erase) are not offered for
+          // the reader: it is revoked or joined again from the computer.
+          trailing: d.isThisPhone || d.revoked != null || d.isReader
               ? null
               : TextButton(
                   key: Key('revoke-${d.id}'),
@@ -838,6 +843,8 @@ class _BackupScreenState extends State<BackupScreen> {
           }),
         ]),
       if (s != null) UiGroup(label: 'On this phone', children: _keepRows(s)),
+      if (s != null && (SealedSettings.isOn(s) || SealedSettings.offer(s) != null))
+        UiGroup(label: 'Sealed', children: _sealedRows(s)),
       UiGroup(label: 'Restore', children: [
         UiRow(
           key: const Key('restore-missing'),
@@ -883,17 +890,79 @@ class _BackupScreenState extends State<BackupScreen> {
     ];
   }
 
+  /// Sealed mode: the reader key this vault seals to, or one offered from
+  /// the backup log, waiting for the owner to compare its fingerprint.
+  List<Widget> _sealedRows(VaultSession s) {
+    final offer = SealedSettings.offer(s);
+    final fp = SealedSettings.fingerprint(s);
+    return [
+      if (fp != null)
+        UiRow(
+          key: const Key('sealed-on'),
+          icon: Icons.lock_outline_rounded,
+          title: 'Sealed to reader $fp',
+          detail: SealedSettings.needsStartOver(s)
+              ? 'Not finished: what this vault backed up before is still readable with this phone\'s keys. Use '
+                  '"Start over on a new account" below; until then nothing is released.'
+              : 'New backups are sealed. This phone cannot read them back.',
+          chevron: false,
+        ),
+      if (offer != null)
+        Padding(
+          key: const Key('sealed-offer'),
+          padding: const EdgeInsets.fromLTRB(Ui.gutter, 10, Ui.gutter, 12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              offer['on'] == true
+                  ? 'A reader key was published for this backup with your recovery code. Fingerprint '
+                      '${offer['fp']}. Compare it with the one the reader on your computer shows. Seal this vault to it?\n\n'
+                      'Then this phone keeps nothing readable of what the backup holds (notes and favourites '
+                      'excepted), and cannot bring it back: only the reader can open it.'
+                  : 'The reader asked, with your recovery code, to stop sealing. New backups would be readable '
+                      'with this phone\'s keys again. What was sealed stays sealed.',
+              style: Ui.detail(),
+            ),
+            const SizedBox(height: 8),
+            Row(children: [
+              TextButton(
+                key: const Key('sealed-accept'),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        await _sync.acceptReaderKey(s);
+                        if (mounted) setState(() {});
+                      },
+                child: Text(offer['on'] == true ? 'Seal to this key' : 'Stop sealing'),
+              ),
+              TextButton(
+                key: const Key('sealed-decline'),
+                onPressed: _busy
+                    ? null
+                    : () async {
+                        await _sync.declineReaderKey(s);
+                        if (mounted) setState(() {});
+                      },
+                child: const Text('Not now'),
+              ),
+            ]),
+          ]),
+        ),
+    ];
+  }
+
   static String _keepName(KeepSettings k) => switch (k.mode) {
         KeepMode.everything => 'Everything',
         KeepMode.recent => k.capBytes == null
             ? 'Recent (added in the last ${KeepSettings.recentDays} days)'
             : 'Recent, at most ${formatBytes(k.capBytes!)} of originals',
         KeepMode.previewsOnly => 'Previews only',
+        KeepMode.nothing => 'Nothing (sealed)',
       };
 
   List<Widget> _keepRows(VaultSession s) {
     final k = VaultSync.keepSettings(s);
-    final released = VaultSync.releasedCount(s);
+    final released = VaultSync.fetchableCount(s);
+    final sealedItems = VaultSync.sealedCount(s);
     return [
       UiRow(
         key: const Key('keep-setting'),
@@ -911,6 +980,14 @@ class _BackupScreenState extends State<BackupScreen> {
             'you choose a setting again here.',
             style: Ui.detail(color: Ui.alert),
           ),
+        ),
+      if (sealedItems > 0)
+        UiRow(
+          key: const Key('sealed-count'),
+          icon: Icons.lock_outline_rounded,
+          title: '$sealedItems ${sealedItems == 1 ? 'item' : 'items'} sealed',
+          detail: 'Only the reader on your computer can open ${sealedItems == 1 ? 'it' : 'them'}.',
+          chevron: false,
         ),
       if (released > 0)
         UiRow(
@@ -933,8 +1010,17 @@ class _BackupScreenState extends State<BackupScreen> {
       'taken.\n\n'
       'The vault file on the phone does not get smaller: the space is reused for new items.';
 
+  /// What keeping less means in sealed mode.
+  static const String sealedKeepWarning =
+      'Once the backup is shown to hold an item, it goes from this phone. With "Nothing", no copy stays and its '
+      'title and thumbnail are cleared: only the reader on your computer can open it, and this phone can never '
+      'bring it back.\n\n'
+      'The backup server then holds the only copy here. If it loses it, the item is gone.\n\n'
+      'Notes and favourites are not sealed: they stay readable on this phone.';
+
   Future<void> _chooseKeep(VaultSession s) async {
     final now = VaultSync.keepSettings(s);
+    final sealed = SealedSettings.isOn(s);
     final cap = TextEditingController(text: now.capBytes == null ? '' : '${now.capBytes! >> 20}');
     final mode = await showDialog<KeepMode>(
       context: context,
@@ -943,9 +1029,10 @@ class _BackupScreenState extends State<BackupScreen> {
         title: const Text('Keep on this phone'),
         children: [
           for (final (m, title, detail) in [
-            (KeepMode.everything, 'Everything', 'Every full size stays on this phone.'),
+            if (!sealed) (KeepMode.everything, 'Everything', 'Every full size stays on this phone.'),
             (KeepMode.recent, 'Recent', 'Items added in the last ${KeepSettings.recentDays} days stay full size.'),
             (KeepMode.previewsOnly, 'Previews only', 'Smaller copies of photos, videos and recordings.'),
+            if (sealed) (KeepMode.nothing, 'Nothing', 'No copy, no title: only the reader can open them.'),
           ])
             SimpleDialogOption(
               key: Key('keep-${m.name}'),
@@ -980,7 +1067,7 @@ class _BackupScreenState extends State<BackupScreen> {
           key: const Key('keep-warning'),
           title: const Text('Keep less on this phone?'),
           content: SingleChildScrollView(
-            child: Text(keepWarning, style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
+            child: Text(sealed ? sealedKeepWarning : keepWarning, style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -1033,6 +1120,12 @@ class _BackupScreenState extends State<BackupScreen> {
       ? ''
       : ' $n ${n == 1 ? 'file was' : 'files were'} changed on two phones at the same time: the later change '
           'is the current one, the other is kept in Version history.';
+
+  /// See [RestoreSummary.sealed].
+  static String _sealedNote(int n) => n == 0
+      ? ''
+      : ' $n sealed ${n == 1 ? 'file is' : 'files are'} in the backup: only the reader on your computer can open '
+          '${n == 1 ? 'it' : 'them'}.';
 
   /// See [RestoreSummary.unreadable].
   static String _unreadableNote(int n) => n == 0

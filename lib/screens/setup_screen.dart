@@ -226,7 +226,7 @@ class _SetupScreenState extends State<SetupScreen> {
     final unlock = context.read<UnlockProvider>();
     List<BackupDevice> others;
     try {
-      others = [for (final d in await sync.devices(session)) if (!d.isThisPhone && d.isActive) d];
+      others = [for (final d in await sync.devices(session)) if (!d.isThisPhone && d.isActive && !d.isReader) d];
     } catch (_) {
       return;
     }
