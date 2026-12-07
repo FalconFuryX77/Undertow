@@ -731,9 +731,20 @@ class _BackupScreenState extends State<BackupScreen> {
           const SizedBox(height: 18),
           _primaryButton('Back up now', _busy ? null : _backupNow),
           ..._feedback(),
-          if (s != null && VaultSync.alarm(s) != null) ...[
+          if (s != null && VaultSync.alarms(s).isNotEmpty) ...[
             const SizedBox(height: 14),
-            _alarmCard(s, VaultSync.alarm(s)!),
+            // Every alarm not yet read, each with its own button: a newer
+            // one of another kind never hides an older one.
+            Column(
+              key: const Key('backup-alarm'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (i, a) in VaultSync.alarms(s).indexed) ...[
+                  if (i > 0) const SizedBox(height: 10),
+                  _alarmCard(s, a),
+                ],
+              ],
+            ),
           ],
         ]),
       ),
@@ -852,6 +863,9 @@ class _BackupScreenState extends State<BackupScreen> {
       if (s.unchanged > 0) '${s.unchanged} already up to date',
       if (s.removed > 0) '${s.removed} removed',
       if (s.waitingForWifi > 0) '${s.waitingForWifi} full-size ${s.waitingForWifi == 1 ? 'original waits' : 'originals wait'} for Wi-Fi',
+      if (s.noData > 0)
+        '${s.noData} ${s.noData == 1 ? 'item was' : 'items were'} not sent: '
+            '${s.noData == 1 ? 'its content is' : 'their content is'} missing on this phone',
     ];
     return _okCard(
       'Backup finished: ${parts.join(', ')}. '
@@ -862,7 +876,7 @@ class _BackupScreenState extends State<BackupScreen> {
   /// What the checks found wrong with the server, until the user says
   /// they have seen it.
   Widget _alarmCard(VaultSession s, BackupAlarm a) => Container(
-        key: const Key('backup-alarm'),
+        key: Key('backup-alarm-${a.kind}'),
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
@@ -884,7 +898,7 @@ class _BackupScreenState extends State<BackupScreen> {
               onPressed: _busy
                   ? null
                   : () async {
-                      await _sync.dismissAlarm(s);
+                      await _sync.dismissAlarm(s, a.kind);
                       if (mounted) setState(() {});
                     },
               child: const Text('I have read this'),

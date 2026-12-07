@@ -65,6 +65,20 @@ class IndexEntry {
 
   int get chunkCount => extents.fold(0, (a, e) => a + e.length);
 
+  /// A note (or a key/secret): its text lives in [item] and it never had
+  /// file data. Only [VaultSession.upsertItem] makes such entries, always
+  /// with no key, no chunks and a length of 0.
+  bool get isNote => fileKey == null && extents.isEmpty && byteLength == 0;
+
+  /// An item with file content. Normally it has its key; one that has none
+  /// ([missingFileData]) must never be read as empty: backing it up that
+  /// way would put an empty file on the server as its newest version.
+  bool get isFile => !isNote;
+
+  /// A file entry whose key is gone (a damaged index, or a future entry
+  /// whose content is kept elsewhere): its content cannot be read here.
+  bool get missingFileData => isFile && fileKey == null;
+
   Map<String, dynamic> toJson() => {
     'i': item.toMap(),
     if (fileKey != null) 'k': base64Encode(fileKey!),

@@ -100,6 +100,17 @@ class VaultCorruptedException implements Exception {
   String toString() => 'VaultCorruptedException: $message';
 }
 
+/// An item was read as a file but has no file data here: a note, or a file
+/// entry whose key is missing ([IndexEntry.missingFileData]). Thrown
+/// instead of returning nothing, so its content is never taken as empty
+/// (and backed up, or exported, as an empty file).
+class NoFileDataException implements Exception {
+  final String itemId;
+  NoFileDataException(this.itemId);
+  @override
+  String toString() => 'NoFileDataException: item $itemId has no file data on this phone';
+}
+
 /// Dependencies shared by the container and its sessions.
 class VaultCrypto {
   final DeviceBinding binding;
@@ -1044,35 +1055,68 @@ class VaultSession {
   }
 
   /// Decrypts a stored file chunk by chunk. Throws [TamperedDataException]
-  /// if any chunk was altered, swapped, reordered or truncated.
+  /// if any chunk was altered, swapped, reordered or truncated, and
+  /// [NoFileDataException] for an entry with no file data (a note, or a
+  /// file whose key is missing): never an empty stream in its place.
+  ///
+  /// Where the chunks are is looked up again at each batch (see
+  /// [_chunksNow]), so a move of the file inside the container (setting up
+  /// a decoy moves files) between two batches doesn't break the read.
   ///
   /// With [abortOnLock], a lock stops it before the next batch (an export
   /// stops at once rather than holding the lock up until it is done).
   Stream<Uint8List> read(IndexEntry entry, {bool abortOnLock = false}) async* {
     final key = entry.fileKey;
-    if (key == null) return;
-    final chunks = entry.extents.expand((e) => e.chunks).toList();
-    final n = chunks.length;
+    if (key == null) throw NoFileDataException(entry.item.id);
+    final n = entry.chunkCount;
     for (var start = 0; start < n; start += _batch) {
       if (abortOnLock && (_closing || _closed)) throw lockedDuring('export');
       final end = min(n, start + _batch);
-      for (final part in await _openChunks(entry, key, chunks, start, end)) {
+      for (final part in await _openChunks(entry, key, n, start, end)) {
         yield part;
       }
     }
   }
 
-  /// Decrypts container chunks [start, end) of [entry], verified.
+  /// The container chunks [entry]'s content is in now, in order: looked up
+  /// by its id in the open vault's index, inside [_locked]. A reader holds
+  /// an [IndexEntry] for as long as it reads (a video for minutes), and the
+  /// file may have moved since it was handed out; its old chunks are
+  /// overwritten once the move is committed. The content must still be the
+  /// same (same key, same length); if the item was edited or deleted
+  /// meanwhile, the read fails instead.
+  List<int> _chunksNow(IndexEntry entry, Uint8List key, int n) {
+    for (final e in _live.index.entries) {
+      if (e.item.id != entry.item.id) continue;
+      final k = e.fileKey;
+      if (k == null || e.byteLength != entry.byteLength || !_sameBytes(k, key)) break;
+      final chunks = e.extents.expand((x) => x.chunks).toList();
+      if (chunks.length != n) break;
+      return chunks;
+    }
+    throw StateError('item ${entry.item.id} was changed or removed while it was being read');
+  }
+
+  static bool _sameBytes(Uint8List a, Uint8List b) {
+    if (a.length != b.length) return false;
+    var d = 0;
+    for (var i = 0; i < a.length; i++) {
+      d |= a[i] ^ b[i];
+    }
+    return d == 0;
+  }
+
+  /// Decrypts chunks [start, end) of [entry]'s [n], verified.
   Future<List<Uint8List>> _openChunks(
     IndexEntry entry,
     Uint8List key,
-    List<int> chunks,
+    int n,
     int start,
     int end,
   ) async {
-    final n = chunks.length;
     final aads = <List<int>>[];
     final sealed = await _locked(() async {
+      final chunks = _chunksNow(entry, key, n);
       final out = <Uint8List>[];
       for (var seq = start; seq < end; seq++) {
         final last = seq == n - 1;
@@ -1101,20 +1145,20 @@ class VaultSession {
   /// without ever writing it out in the clear.
   Future<Uint8List> readRange(IndexEntry entry, int offset, int length) async {
     final key = entry.fileKey;
-    if (key == null) throw StateError('item has no file data');
+    if (key == null) throw NoFileDataException(entry.item.id);
     if (offset < 0 || length < 0 || offset + length > entry.byteLength) {
       throw RangeError('range $offset+$length is outside ${entry.byteLength} bytes');
     }
     if (length == 0) return Uint8List(0);
     const payload = ContainerLayout.chunkPayload;
-    final chunks = entry.extents.expand((e) => e.chunks).toList();
+    final n = entry.chunkCount;
     final first = offset ~/ payload;
     final last = (offset + length - 1) ~/ payload;
     final out = Uint8List(length);
     var written = 0;
     for (var start = first; start <= last; start += _batch) {
       final end = min(last + 1, start + _batch);
-      final parts = await _openChunks(entry, key, chunks, start, end);
+      final parts = await _openChunks(entry, key, n, start, end);
       for (var i = 0; i < parts.length; i++) {
         final chunkStart = (start + i) * payload;
         final from = max(offset, chunkStart) - chunkStart;
@@ -1191,6 +1235,8 @@ class VaultSession {
   }) =>
       _tracked(() async {
         if (_closing || _closed) throw lockedDuring('export');
+        // Refused before anything is listed or written: no empty copy.
+        if (entry.fileKey == null) throw NoFileDataException(entry.item.id);
         if (before != null) await before();
         var whole = false;
         try {
@@ -1746,6 +1792,21 @@ class VaultSession {
         for (final v in _r.selfAndDescendants)
           v.record: (index: v.indexExtents.expand((e) => e.chunks).toList(), all: v.usedChunks.toList()),
       };
+
+  /// Tests only: puts [entry] into the open vault's index as it is (in
+  /// place of the item with its id, if there is one) and commits, without
+  /// writing or shredding any file data. For building entries the app
+  /// itself never makes, such as a file entry whose key is missing.
+  Future<void> debugPutEntry(IndexEntry entry) => _locked(() async {
+        final root = _r;
+        final i = root.index.entries.indexWhere((e) => e.item.id == entry.item.id);
+        if (i < 0) {
+          root.index.entries.insert(0, entry);
+        } else {
+          root.index.entries[i] = entry;
+        }
+        await _commit(root);
+      });
 
   /// Tests: the vault's allocation restriction while a decoy is damaged.
   ({Set<int>? safe, int safeFrom}) get debugSafeArea => (safe: _r.safe, safeFrom: _r.safeFrom);
