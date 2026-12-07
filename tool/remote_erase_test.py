@@ -82,7 +82,14 @@ touched = False
 # ── Plumbing ──
 
 def adb(*args, check=False) -> str:
-    r = subprocess.run([ADB, "-s", DEVICE, *args], capture_output=True, text=True)
+    # Bounded: "am start -W" can wait for ever for an activity whose process
+    # a debug hook has ended on purpose.
+    try:
+        r = subprocess.run([ADB, "-s", DEVICE, *args], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        if check:
+            raise RuntimeError(f"adb {' '.join(args)}: no answer in 60 s")
+        return ""
     if check and r.returncode != 0:
         raise RuntimeError(f"adb {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout.replace("\r", "")
@@ -105,7 +112,8 @@ def running() -> bool:
 
 
 def start(hook: str | None = None, **extras) -> None:
-    args = ["shell", "am", "start", "-W", "-n", ACT]
+    # The "arm" hook ends its process at once: nothing to wait for.
+    args = ["shell", "am", "start"] + ([] if hook == "arm" else ["-W"]) + ["-n", ACT]
     if hook:
         args += ["--es", "eraseTest", hook]
     for k, v in extras.items():
@@ -244,9 +252,7 @@ def fresh(phone_state: str) -> str:
     stop_app()
     h = container_hash()
     assert h, f"no container after prepare: {run_as('ls', 'files')}"
-    start("arm", state=phone_state)
-    time.sleep(2)
-    stop_app()
+    arm_with(phone_state)
     assert "rc" in no_backup(), f"not armed: {no_backup()}"
     return h
 
@@ -267,12 +273,29 @@ def connections() -> int:
     return len(control("/stats")["traffic"])
 
 
+def state_mtime() -> str:
+    return run_as("stat", "-c", "%Y", "no_backup/rc/s").strip()
+
+
+def arm_with(state: str) -> None:
+    """The "arm" hook: writes the queue's state and ends its own process.
+    Waited for until the state file has been written again (making the
+    keystore key can take seconds on an emulator; a force-stop before that
+    left a queue without its state), then force-stopped: Android may start
+    an activity whose process ended by itself again, so "not running" is
+    not something to wait for."""
+    before = state_mtime()
+    time.sleep(1.1)  # the file's time has a resolution of one second
+    start("arm", state=state)
+    wait("the arm hook wrote the state", lambda: state_mtime() not in ("", before), 60)
+    time.sleep(1)
+    stop_app()
+
+
 def arm(p: NewPhone, **kw) -> None:
     """Armed again, as the vault does at an online unlock (a check-in is due
     at once: nothing was asked since)."""
-    start("arm", state=p.arm_state(**kw))
-    time.sleep(2)
-    stop_app()
+    arm_with(p.arm_state(**kw))
 
 
 def case_measure(client):
@@ -331,22 +354,36 @@ def case_cut(client):
 
 def case_preflag(client):
     """Killed after the order's file, before the flag: nothing erased yet, and
-    no receipt may go until the erase is done."""
+    no receipt may go until the erase is done.
+
+    WorkManager may start the interrupted job again at once, in a new
+    process, which then finds the order's file and the vault keys and
+    carries the erase out (Eraser.pending). So the network is cut as soon as
+    the order's file is there: either the phone is still as it was killed
+    (then the next start erases), or the new job has erased it offline;
+    in both cases no receipt has gone, and it goes only after the erase."""
     p = NewPhone(client)
     h0 = fresh(p.arm_state(stop_before_flag=True))
     p.send_order(p.order())
     start("job")
-    wait("the process ended before the flag", lambda: not running(), 150)
-    nb = no_backup()
-    assert "tr" in nb and "tc" not in nb, f"before the flag: {nb}"
-    assert container_hash() == h0, "nothing erased yet"
+    wait("the order's file written", lambda: "tr" in no_backup(), 150)
+    control("/to/down")
+    wait("killed before the flag, or erased by the job started again",
+         lambda: erased(h0) or (not running() and "tc" not in no_backup()), 150)
+    path = "erased by the job started again" if erased(h0) else "killed before the flag, nothing erased"
+    if not erased(h0):
+        assert container_hash() == h0, "nothing erased yet"
     time.sleep(5)
-    assert not p.row()["order"]["receipt"], "a receipt for an erase that has not happened"
-    start()  # the next start carries the erase out, then the receipt goes
-    wait("erased", lambda: erased(h0), 120)
-    wait("the receipt, after the erase", p.receipt_checks_out, 120)
+    assert not p.row()["order"]["receipt"], "a receipt went before the erase was done"
+    if not erased(h0):
+        start()  # the next start carries the erase out
+        wait("erased", lambda: erased(h0), 120)
+    assert "tr" in no_backup(), "the receipt still waits (no network)"
+    control("/to/right")
+    start("job")
+    wait("the receipt, after the erase", p.receipt_checks_out, 240)
     wait("nothing waiting", lambda: "tr" not in no_backup(), 30)
-    return {"order": p.row()["order"]}
+    return {"path": path, "order": p.row()["order"]}
 
 
 def case_expired(client):
