@@ -96,7 +96,13 @@ void main() {
 
       final s = vaults(t).session!;
       final sync = VaultSync(retry: fast);
-      await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: 'dev-invite');
+      try {
+        await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: 'dev-invite');
+      } catch (e) {
+        // Said in the log the script reads, or it only sees "nothing was queued".
+        say('FAIL: could not connect to $server: $e');
+        rethrow;
+      }
       await sync.backupAll(s);
       if ((await sync.queueStatus(s)) == null) say('FAIL: the upload queue was not set up');
       final real = Map<String, dynamic>.from(s.extras['sync.config'] as Map);

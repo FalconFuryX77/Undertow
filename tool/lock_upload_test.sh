@@ -71,6 +71,14 @@ RELAY=$!
 trap 'kill $RELAY 2>/dev/null || true' EXIT
 "$ADB" -s "$DEVICE" reverse "tcp:$RELAY_PORT" "tcp:$RELAY_PORT" >/dev/null
 
+# The sync server must already listen on TARGET_PORT. Without it the app's
+# first connect fails and nothing is queued; say so now, not after 300 s.
+code="$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "$SERVER_SCHEME://127.0.0.1:$TARGET_PORT/" 2>/dev/null || true)"
+if [ -z "$code" ] || [ "$code" = "000" ]; then
+  bad "no sync server answers on port $TARGET_PORT: start one first (as tool/with_server_test.sh does), or set TARGET_PORT"
+  exit 1
+fi
+
 say "building the device test as the app (normal build: process ends on lock)"
 flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
   --dart-define=SYNC_SERVER="$SERVER_SCHEME://127.0.0.1:$RELAY_PORT${SERVER_PIN:+#pin=$SERVER_PIN}" > build/tmp/lock_upload_build.log 2>&1 ||
@@ -82,7 +90,15 @@ sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2
 "$ADB" -s "$DEVICE" logcat -c
 sh am start -n "$ACT" >/dev/null
 
-l="$(wait_line "phase0 queued" 300)" || { fails_in_log; bad "nothing was queued"; exit 1; }
+l="$(wait_line "phase0 queued" 300)" || {
+  fails_in_log
+  # What the app got to, and the whole log, to find where it stopped.
+  "$ADB" -s "$DEVICE" logcat -d > build/tmp/lock_upload_logcat.txt 2>/dev/null || true
+  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '
+' | grep -F "[lockup]" | tail -n 5 || true
+  bad "nothing was queued (log: build/tmp/lock_upload_logcat.txt)"
+  exit 1
+}
 say "$l"
 l="$(wait_line "phase0 uploading" 240)" || { fails_in_log; bad "the background job never started"; exit 1; }
 MAIN0="$(main_pid)"
@@ -113,7 +129,13 @@ say "queue empty $ELAPSED s after the lock; piece uploads now (requests, distinc
 [ -n "$SEEN" ] || say "note: no new main process was seen (it may have come and gone between checks)"
 
 sh am start -n "$ACT" >/dev/null
-l="$(wait_line "phase1 backup" 240)" || { fails_in_log; bad "phase 1 never backed up"; }
+l="$(wait_line "phase1 backup" 240)" || {
+  fails_in_log
+  "$ADB" -s "$DEVICE" logcat -d > build/tmp/lock_upload_logcat.txt 2>/dev/null || true
+  "$ADB" -s "$DEVICE" logcat -d -s flutter:I 2>/dev/null | tr -d '' | grep -F "[lockup]" | tail -n 5 || true
+  "$ADB" -s "$DEVICE" exec-out screencap -p > build/tmp/lock_upload_phase1.png 2>/dev/null || true
+  bad "phase 1 never backed up (log: build/tmp/lock_upload_logcat.txt)"
+}
 say "$l"
 wait_line "done" 60 >/dev/null || bad "clean-up did not finish"
 fails_in_log | sed 's/^/app: /'
