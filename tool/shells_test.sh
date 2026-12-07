@@ -159,4 +159,51 @@ done
 echo "after the erase every shell in use kept its size and was overwritten"
 phase opensNothing || fail "the PIN still opens something after the erase"
 
-echo "RESULT: storage shells on $DEVICE: not in the launcher, spread, two lost and rebuilt, killed during writes, erased"
+# 8. The duress PIN, typed as the lock screen passes it on: every shell wiped.
+phase create 600 || fail "create again"
+used="$(ra cat files/shells_result.txt | grep -o 'data@[0-9]*\|P@[0-9]*\|Q@[0-9]*' | cut -d@ -f2 | tr '\n' ' ')"
+phase setDuress || fail "set the duress PIN"
+declare -A h1 s1
+for i in $used; do h1[$i]="$(shell_hash "$i")"; s1[$i]="$(shell_size "$i")"; done
+phase duress 600 || fail "duress"
+for i in $used; do
+  [ "$(shell_size "$i")" = "${s1[$i]}" ] || fail "duress: shell $i size changed"
+  [ "$(shell_hash "$i")" != "${h1[$i]}" ] || fail "duress: shell $i not overwritten"
+done
+phase opensNothing || fail "the PIN still opens something after the duress PIN"
+echo "after the duress PIN every shell in use kept its size and was overwritten, and no PIN opens anything"
+
+# 9. Settings > Storage pieces, driven by taps: with no shell installed,
+# "Add storage pieces" installs three through Android (Install tapped each
+# time) and the vault takes them in.
+for s in "${SUFFIXES[@]}"; do A uninstall "$PKG.$s" >/dev/null 2>&1; done
+# Taps the first node whose text or description contains $1; 1 if none.
+tap_text() {
+  sh_ uiautomator dump /sdcard/shells_ui.xml >/dev/null
+  local xml bounds
+  xml="$(sh_ cat /sdcard/shells_ui.xml)"
+  sh_ rm -f /sdcard/shells_ui.xml
+  bounds="$(printf '%s' "$xml" | tr '>' '\n' | grep -E "(text|content-desc)=\"[^\"]*$1" | grep -o 'bounds="[^"]*"' | head -1)"
+  [ -n "$bounds" ] || return 1
+  read -r x1 y1 x2 y2 <<<"$(printf '%s' "$bounds" | tr -c '0-9' ' ')"
+  sh_ input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+}
+ra rm -f files/shells_result.txt
+sh_ am force-stop "$PKG"
+sh_ am start -n "$ACT" --es shellsTest screen >/dev/null
+for _ in $(seq 1 60); do sleep 2; tap_text "Add storage pieces" && break; done || fail "no Add storage pieces on screen"
+installs=0
+for _ in $(seq 1 90); do
+  sleep 2
+  [ -n "$(ra cat files/shells_result.txt)" ] && break
+  tap_text 'Install' && installs=$((installs + 1))
+done
+for _ in $(seq 1 60); do [ -n "$(ra cat files/shells_result.txt)" ] && break; sleep 1; done
+r="$(ra cat files/shells_result.txt)"
+echo "screen: Install tapped $installs times; $(printf '%s' "$r" | head -1)"
+case "$r" in OK*) ;; *) fail "the Storage pieces screen: $r" ;; esac
+n="$(sh_ pm list packages | grep -c "package:$PKG\.")"
+[ "$n" = 3 ] || fail "$n shells installed from the screen, not 3"
+sh_ am force-stop "$PKG"
+
+echo "RESULT: storage shells on $DEVICE: not in the launcher, spread, two lost and rebuilt, killed during writes, erased, duress PIN, the Storage pieces screen"

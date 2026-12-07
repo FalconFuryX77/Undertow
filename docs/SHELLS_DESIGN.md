@@ -293,9 +293,16 @@ any shell can be read on any phone; the overwrite is a second layer, with
 the same flash-storage limits (`CONTAINER_FORMAT.md` §13).
 
 The duress PIN, "Erase everything on this phone" and an erase order all run
-this eraser, so all of them wipe the shells. **The stop code does not**: it
-stops the locked upload queue and touches no vault data, the main piece
-included (§9, decisions).
+this eraser, so all of them wipe the shells.
+
+**The stop code does not wipe the shells, and erases nothing.** The owner's
+note asked that the stop code wipe every shell. Today the stop code only
+stops the uploads made while the phone is locked (the queue, its login
+and its key go); it leaves the vault alone, in the main app and in every
+shell. Wiping the shells alone would leave a vault that is half there (its
+first 3 GB in the main app, the rest gone), which helps no one. If the stop
+code should erase, it should run the whole eraser above; that is a
+decision for the owner, not built.
 
 ## 8. What an examiner sees
 
