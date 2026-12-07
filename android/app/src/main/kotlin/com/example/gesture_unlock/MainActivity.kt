@@ -35,11 +35,11 @@ class MainActivity : FlutterActivity() {
 
         /** Debug builds only: see "job" in [onCreate]. */
         private var jobAfterFinish = false
-        private const val SECURITY_CHANNEL = "com.example.secretvault/security"
-        private const val KEYS_CHANNEL = "app.vault/keys"
-        private const val PDF_CHANNEL = "app.vault/pdf"
-        private const val RECORDER_CHANNEL = "app.vault/recorder"
-        private const val CAMERA_CHANNEL = "app.vault/camera"
+        private const val SECURITY_CHANNEL = "app.media/window"
+        private const val KEYS_CHANNEL = "app.media/hw"
+        private const val PDF_CHANNEL = "app.media/doc"
+        private const val RECORDER_CHANNEL = "app.media/rec"
+        private const val CAMERA_CHANNEL = "app.media/camera"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 
         // Neutral alias names: nothing in the keystore says "vault".
@@ -205,7 +205,7 @@ class MainActivity : FlutterActivity() {
         // anyway): set up a phone to erase, or stop an erase right after the
         // keys and end the process, as a phone switched off at that moment.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            when (intent?.getStringExtra("eraseTest")) {
+            when (intent?.getStringExtra(Tx.erasetest)) {
                 "prepare" -> prepareEraseTest()
                 "stopAfterKeys" -> {
                     Eraser(Eraser.OnPhone(applicationContext)).runThroughKeys()
@@ -227,9 +227,11 @@ class MainActivity : FlutterActivity() {
                 // The emergency stop (what the stop code and a decoy's unlock do to the queue).
                 "stopQueue" -> Outbox(applicationContext).stop()
             }
-            if (intent?.getStringExtra("shellsTest") == "probe") Thread { probeShells() }.start()
+            if (intent?.getStringExtra(Tx.shellstest) == "probe") Thread { probeShells() }.start()
         }
         Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
+        // A locked-upload job stored before the classes moved package.
+        Thread { Outbox.refreshJob(applicationContext) }.start()
         super.onCreate(savedInstanceState)
         alive = true
         if (jobAfterFinish) finish()
@@ -257,7 +259,7 @@ class MainActivity : FlutterActivity() {
         java.io.File(noBackupFilesDir, "rc").resolve("s").writeBytes(ByteArray(40))
         getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
             ?.resolve("Interview notes.pdf")?.writeBytes(ByteArray(4096) { 7 })
-        cacheDir.resolve("unknown-future-file").writeText("erased by rule")
+        cacheDir.resolve("unknown-future-file").writeText(Tx.erasedByRule)
     }
 
     private val shells by lazy { Shells(applicationContext) }
@@ -290,7 +292,7 @@ class MainActivity : FlutterActivity() {
             }
             out.append(line).append("\n")
         }
-        java.io.File(filesDir, "shells_probe.txt").writeText(out.toString())
+        java.io.File(filesDir, Tx.shellsProbeTxt).writeText(out.toString())
     }
 
     /** Erasing (Stage 4d): one at a time, off the platform thread. */
@@ -420,13 +422,13 @@ class MainActivity : FlutterActivity() {
         }
 
         // Uploading while the vault is locked (see Outbox).
-        MethodChannel(messenger, "app.vault/outbox").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/sync").setMethodCallHandler { call, result ->
             outbox.handle(call, result)
         }
 
         // Backup previews (see PreviewMaker), and whether the network costs
         // money (originals can wait for Wi-Fi).
-        MethodChannel(messenger, "app.vault/preview").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/thumbs").setMethodCallHandler { call, result ->
             if (call.method == "unmetered") {
                 val cm = getSystemService(android.net.ConnectivityManager::class.java)
                 val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
@@ -442,7 +444,7 @@ class MainActivity : FlutterActivity() {
 
         // Network availability, for automatic backup (a pocket of signal
         // starts a backup at once).
-        io.flutter.plugin.common.EventChannel(messenger, "app.vault/network").setStreamHandler(
+        io.flutter.plugin.common.EventChannel(messenger, "app.media/net").setStreamHandler(
             object : io.flutter.plugin.common.EventChannel.StreamHandler {
                 private var callback: android.net.ConnectivityManager.NetworkCallback? = null
 
@@ -478,10 +480,10 @@ class MainActivity : FlutterActivity() {
             },
         )
 
-        MethodChannel(messenger, "app.vault/move").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/copy").setMethodCallHandler { call, result ->
             mover.handle(call, result)
         }
-        MethodChannel(messenger, "app.vault/export").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/out").setMethodCallHandler { call, result ->
             exportWriter.handle(call, result)
         }
         MethodChannel(messenger, "app.trim/video").setMethodCallHandler { call, result ->
@@ -507,15 +509,15 @@ class MainActivity : FlutterActivity() {
 
         // Stage 4d: erases everything (see Eraser). Answers once the keys are
         // gone (after that nothing can be read); the rest goes on behind.
-        MethodChannel(messenger, "app.vault/erase").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/clean").setMethodCallHandler { call, result ->
             when (call.method) {
-                "erase" -> erasing.execute {
+                Tx.erase -> erasing.execute {
                     val target = Eraser.OnPhone(applicationContext)
                     try {
                         Eraser(target).runThroughKeys()
                         mainHandler.post { result.success(true) }
                     } catch (e: Throwable) {
-                        mainHandler.post { result.error("erase", e.javaClass.simpleName, null) }
+                        mainHandler.post { result.error(Tx.erase, e.javaClass.simpleName, null) }
                         return@execute
                     }
                     try {
@@ -530,12 +532,12 @@ class MainActivity : FlutterActivity() {
                 // after the keys are gone (as if the phone went off then),
                 // and what the next start does about it (the same code as
                 // onCreate).
-                "eraseThroughKeys", "resumeAsAtStart" -> {
+                Tx.erasethroughkeys, "resumeAsAtStart" -> {
                     if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
                         result.notImplemented()
                     } else {
                         val target = Eraser.OnPhone(applicationContext)
-                        if (call.method == "eraseThroughKeys") {
+                        if (call.method == Tx.erasethroughkeys) {
                             Eraser(target).runThroughKeys()
                         } else {
                             Eraser.resumeAtStart(target, erasing)
@@ -548,11 +550,11 @@ class MainActivity : FlutterActivity() {
         }
 
         // Stage 4e: the storage shells (Shells.kt, docs/SHELLS_DESIGN.md).
-        MethodChannel(messenger, "app.vault/shells").setMethodCallHandler { call, result ->
+        MethodChannel(messenger, "app.media/packs").setMethodCallHandler { call, result ->
             if (call.method == "testPhase") {
                 // tool/shells_test.sh, debug builds only: which phase to run.
                 val debug = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
-                result.success(if (debug) intent?.getStringExtra("shellsTest") else null)
+                result.success(if (debug) intent?.getStringExtra(Tx.shellstest) else null)
             } else {
                 shells.handle(this, call, result)
             }
@@ -584,7 +586,7 @@ class MainActivity : FlutterActivity() {
                     "gcmOpenChunks" -> inBackground(result) {
                         gcmOpenChunks(
                             call.argument<ByteArray>("key")!!,
-                            call.argument<List<ByteArray>>("sealed")!!,
+                            call.argument<List<ByteArray>>(Tx.sealed)!!,
                             call.argument<List<ByteArray>>("aads")!!,
                         )
                     }

@@ -97,7 +97,7 @@ void main() {
     final now = DateTime.now();
     await s0.importBytes(
       Uint8List.fromList(List.generate(40000, (i) => i & 0xff)),
-      VaultItem(id: 'doc', title: 'Interview notes.pdf', category: VaultCategory.document, mimeType: 'application/pdf',
+      VaultItem(id: 'doc', title: 'Interview notes.pdf', category: ItemKind.document, mimeType: 'application/pdf',
           fileSizeBytes: 40000, createdAt: now, updatedAt: now),
     );
     await s0.createDecoy(pin: pb('246802'));

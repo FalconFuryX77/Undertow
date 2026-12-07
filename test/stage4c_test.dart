@@ -21,7 +21,7 @@ Uint8List noise(int n, int seed) {
   return Uint8List.fromList(List.generate(n, (_) => r.nextInt(256)));
 }
 
-VaultItem item(String id, String title, String mime, VaultCategory c) => VaultItem(
+VaultItem item(String id, String title, String mime, ItemKind c) => VaultItem(
       id: id,
       title: title,
       category: c,
@@ -53,8 +53,8 @@ void main() {
     test('is a file, not a note; a note is a note', () async {
       final s = await newVault();
       final data = noise(70000, 1);
-      final e = await s.importBytes(data, item('f', 'f.jpg', 'image/jpeg', VaultCategory.image));
-      await s.upsertItem(item('n', 'Note', 'text/plain', VaultCategory.note).copyWith(content: 'hello'));
+      final e = await s.importBytes(data, item('f', 'f.jpg', 'image/jpeg', ItemKind.image));
+      await s.upsertItem(item('n', 'Note', 'text/plain', ItemKind.note).copyWith(content: 'hello'));
       expect(e.isFile, isTrue);
       expect(e.missingFileData, isFalse);
       expect(s.entryById('n')!.isNote, isTrue);
@@ -68,7 +68,7 @@ void main() {
 
     test('is refused by read, readRange, readAll and export, never read as empty', () async {
       final s = await newVault();
-      final e = await s.importBytes(noise(70000, 2), item('f', 'f.jpg', 'image/jpeg', VaultCategory.image));
+      final e = await s.importBytes(noise(70000, 2), item('f', 'f.jpg', 'image/jpeg', ItemKind.image));
       await s.debugPutEntry(IndexEntry(item: e.item, byteLength: e.byteLength));
       final keyless = s.entryById('f')!;
 
@@ -95,7 +95,7 @@ void main() {
     test('a media stream, a read and an export opened before the move still read the file', () async {
       final s = await newVault();
       final data = noise(5 * 65508 + 1234, 3);
-      final stale = await s.importBytes(data, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
+      final stale = await s.importBytes(data, item('v', 'clip.mp4', 'video/mp4', ItemKind.video));
       final before = stale.extents.expand((x) => x.chunks).toSet();
 
       final media = await VaultMediaServer.start(
@@ -144,7 +144,7 @@ void main() {
 
     test('an item edited or deleted meanwhile fails the read instead of returning other bytes', () async {
       final s = await newVault();
-      final a = await s.importBytes(noise(1000, 4), item('t', 'a.txt', 'text/plain', VaultCategory.document));
+      final a = await s.importBytes(noise(1000, 4), item('t', 'a.txt', 'text/plain', ItemKind.document));
       await s.replaceContent('t', noise(1000, 5), a.item);
       await expectLater(s.readRange(a, 0, 10), throwsA(isA<StateError>()));
       final b = s.entryById('t')!;

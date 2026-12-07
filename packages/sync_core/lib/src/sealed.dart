@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -25,7 +26,7 @@ class SealedException implements Exception {
   final String message;
   SealedException(this.message);
   @override
-  String toString() => 'SealedException: $message';
+  String toString() => Tx.sealedexceptionX(message);
 }
 
 /// The extra bytes a sealed piece carries: its (masked) throwaway public key.
@@ -51,7 +52,7 @@ class ReaderKeyPair {
   /// From the 32 bytes of a private key (as written on paper). The bytes
   /// are clamped as X25519 requires, so any 32 bytes give a valid key.
   static Future<ReaderKeyPair> fromPrivate(List<int> seed) async {
-    if (seed.length != 32) throw ArgumentError('a reader key is 32 bytes');
+    if (seed.length != 32) throw ArgumentError(Tx.aReaderKeyIsBytes);
     final kp = await _x25519.newKeyPairFromSeed(seed);
     final pub = Uint8List.fromList((await kp.extractPublicKey()).bytes);
     return ReaderKeyPair._(Uint8List.fromList(await kp.extractPrivateKeyBytes()), pub);
@@ -65,24 +66,24 @@ class ReaderKeyPair {
 /// the first 10 bytes of SHA-256("undertow/reader-fp/v1" ‖ key), as five
 /// groups of four hex digits.
 Future<String> readerFingerprint(List<int> publicKey) async {
-  final h = await sha256([...utf8.encode('undertow/reader-fp/v1'), ...publicKey]);
+  final h = await sha256([...utf8.encode(Tx.undertowReaderFpV), ...publicKey]);
   final s = hex(h.sublist(0, 10));
   return [for (var i = 0; i < s.length; i += 4) s.substring(i, i + 4)].join('-');
 }
 
 Future<Uint8List> _shared(List<int> privateSeed, List<int> peerPublic) async {
-  if (peerPublic.length != 32) throw IntegrityException('a reader key is 32 bytes');
+  if (peerPublic.length != 32) throw IntegrityException(Tx.aReaderKeyIsBytes);
   final kp = await _x25519.newKeyPairFromSeed(privateSeed);
   final z = await _x25519.sharedSecretKey(keyPair: kp, remotePublicKey: SimplePublicKey(peerPublic, type: KeyPairType.x25519));
   final bytes = Uint8List.fromList(await z.extractBytes());
   // A low-order public key gives all zeros: refuse it rather than seal
   // under a key anyone can compute.
-  if (bytes.every((b) => b == 0)) throw IntegrityException('the reader key is not a usable X25519 key');
+  if (bytes.every((b) => b == 0)) throw IntegrityException(Tx.theReaderKeyIsNotA);
   return bytes;
 }
 
-final List<int> _ephTag = utf8.encode('undertow/sealed-eph/v1');
-final List<int> _maskTag = utf8.encode('undertow/sealed-mask/v1');
+final List<int> _ephTag = utf8.encode(Tx.undertowSealedEphV);
+final List<int> _maskTag = utf8.encode(Tx.undertowSealedMaskV);
 
 /// The sealed box of docs/SEALED_DESIGN.md §4.2. Deterministic: the same
 /// [inner] under the same [aad] and keys gives the same bytes.
@@ -101,7 +102,7 @@ Future<Uint8List> sealBox({
   final eph = await _x25519.newKeyPairFromSeed(eSeed);
   final ePub = (await eph.extractPublicKey()).bytes;
   final z = await _shared(eSeed, readerPublic);
-  final k = await hkdf(z, 'undertow/sealed/v1 $label', salt: [...ePub, ...readerPublic]);
+  final k = await hkdf(z, Tx.undertowSealedVX(label), salt: [...ePub, ...readerPublic]);
   final mask = await hmacSha256(keys.mask, [..._maskTag, ...n]);
   final box = await c.seal(k, inner, aad, nonce: n);
   final out = Uint8List(box.length + 32);
@@ -122,7 +123,7 @@ Future<Uint8List> openBox({
   required String label,
   required Uint8List sealed,
 }) async {
-  if (sealed.length < 12 + 32 + 16) throw IntegrityException('sealed box too short');
+  if (sealed.length < 12 + 32 + 16) throw IntegrityException(Tx.sealedBoxTooShort);
   final n = sealed.sublist(0, 12);
   final mask = await hmacSha256(keys.mask, [..._maskTag, ...n]);
   final ePub = Uint8List(32);
@@ -135,13 +136,13 @@ Future<Uint8List> openBox({
   for (final r in readers) {
     try {
       final z = await _shared(r.privateKey, ePub);
-      final k = await hkdf(z, 'undertow/sealed/v1 $label', salt: [...ePub, ...r.publicKey]);
+      final k = await hkdf(z, Tx.undertowSealedVX(label), salt: [...ePub, ...r.publicKey]);
       return await c.open(k, box, aad);
     } on IntegrityException {
       continue;
     }
   }
-  throw IntegrityException('sealed to no reader key held here');
+  throw IntegrityException(Tx.sealedToNoReaderKeyHeld);
 }
 
 /// The additional data of a sealed content piece. Not "piece:", so a
@@ -166,9 +167,9 @@ Future<Uint8List> sealMeta(SyncKeys keys, List<int> readerPublic, String file, S
 /// Opens [sealMeta]'s output with one of [readers].
 Future<Map<String, dynamic>> openMeta(SyncKeys keys, List<ReaderKeyPair> readers, String file, String version, Uint8List sealed) async {
   final inner = await openBox(keys: keys, readers: readers, aad: sealedMetaAad(file, version), label: 'meta', sealed: sealed);
-  if (inner.length < 5 || inner[0] != 1) throw IntegrityException('unknown sealed details format');
+  if (inner.length < 5 || inner[0] != 1) throw IntegrityException(Tx.unknownSealedDetailsFormat);
   final len = ByteData.sublistView(inner).getUint32(1);
-  if (5 + len > inner.length) throw IntegrityException('bad sealed details length');
+  if (5 + len > inner.length) throw IntegrityException(Tx.badSealedDetailsLength);
   return Map<String, dynamic>.from(jsonDecode(utf8.decode(inner.sublist(5, 5 + len))) as Map);
 }
 
@@ -181,7 +182,7 @@ Future<Map<String, dynamic>> openMeta(SyncKeys keys, List<ReaderKeyPair> readers
 class ReaderAnnouncement {
   static const int bodyLength = 42;
   static const int length = bodyLength + 64;
-  static final List<int> tag = utf8.encode('undertow/reader-key/v1');
+  static final List<int> tag = utf8.encode(Tx.undertowReaderKeyV);
 
   final bool on;
   final Uint8List publicKey;
@@ -207,7 +208,7 @@ class ReaderAnnouncement {
     body[0] = 1;
     body[1] = publicKey == null ? 0 : 1;
     if (publicKey != null) {
-      if (publicKey.length != 32) throw ArgumentError('a reader key is 32 bytes');
+      if (publicKey.length != 32) throw ArgumentError(Tx.aReaderKeyIsBytes);
       body.setRange(2, 34, publicKey);
     }
     ByteData.sublistView(body).setUint64(34, issued.millisecondsSinceEpoch ~/ 1000);
@@ -268,7 +269,7 @@ Future<Map<String, String>> sealedVectors() async {
   final meta = await sealMeta(keys, reader.publicKey, 'file', 'version', {'title': 'x'});
   return {
     'mask': hex(keys.mask),
-    'readerPublic': hex(reader.publicKey),
+    Tx.readerpublic: hex(reader.publicKey),
     'fingerprint': await readerFingerprint(reader.publicKey),
     'pieceId': id,
     'pieceSha256': hex(await sha256(sealed)),
@@ -277,9 +278,9 @@ Future<Map<String, String>> sealedVectors() async {
 }
 
 /// What [sealedVectors] gives (computed on the PC with the pure-Dart code).
-const Map<String, String> expectedSealedVectors = {
+Map<String, String> expectedSealedVectors = {
   'mask': '8e05025cb4804d4429c73d32cef100da7238eb635e221744da22e23f9eacb06a',
-  'readerPublic': '57db4b359f23ae5e146e4e2512056704722506348c150c14753d0c933d04d421',
+  Tx.readerpublic: '57db4b359f23ae5e146e4e2512056704722506348c150c14753d0c933d04d421',
   'fingerprint': 'eff0-e0cc-6fa9-8dd1-82d6',
   'pieceId': '07fb482ef818318b4075bc27f57fb8486f2ecdcc97b3129ad68a4bf0033c839f',
   'pieceSha256': 'cb9c004f4df063e3364f8be518b50657a0c734cabfd86106fd4aa349c678094d',

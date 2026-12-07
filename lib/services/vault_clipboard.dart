@@ -25,7 +25,7 @@ import 'package:flutter/services.dart';
 /// drops the menu items that would hand the text to another app (Share,
 /// web search, look up).
 class VaultClipboard {
-  static const MethodChannel _channel = MethodChannel('com.example.secretvault/security');
+  static const MethodChannel _channel = MethodChannel('app.media/window');
   static const Duration clearAfter = Duration(minutes: 1);
   static const String copyToPhoneLabel = 'Copy to phone';
   static const String pasteFromPhoneLabel = 'Paste from phone';

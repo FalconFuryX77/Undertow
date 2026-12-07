@@ -16,7 +16,7 @@ import java.io.OutputStream
 import java.util.concurrent.Executors
 
 /**
- * Channel `app.vault/export`: decrypted copies the user exports, written
+ * Channel `app.media/out`: decrypted copies the user exports, written
  * where the user chooses with Android's "save as" picker (the storage
  * access framework), and deleted again from the vault's "What I exported"
  * list.

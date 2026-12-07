@@ -54,7 +54,7 @@ class StagedVideo {
   static final StagedVideo empty = StagedVideo(-1, 0, DateTime.fromMillisecondsSinceEpoch(0), Duration.zero, false);
   bool get isEmpty => handle < 0;
 
-  static const MethodChannel _channel = MethodChannel('app.vault/recorder');
+  static const MethodChannel _channel = MethodChannel('app.media/rec');
 
   /// The next bytes of the MP4 (at most [max]); empty at the end.
   Future<Uint8List> read(int max) async =>
@@ -117,7 +117,7 @@ class OpenedRecording {
 /// to the vault's public key, so recording works with the vault locked and
 /// the phone can't read the recordings back without the vault.
 class VaultRecorder {
-  static const MethodChannel _channel = MethodChannel('app.vault/recorder');
+  static const MethodChannel _channel = MethodChannel('app.media/rec');
 
   /// Tests put a fake recorder behind the channel and set this.
   static bool? debugAvailable;

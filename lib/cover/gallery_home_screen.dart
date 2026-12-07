@@ -71,7 +71,7 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
       nav.popUntil((route) => route.isFirst);
       nav.push(
         MaterialPageRoute(
-          settings: const RouteSettings(name: '${vaultRoutePrefix}home'),
+          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
           builder: (_) => const VaultHomeScreen(),
         ),
       );

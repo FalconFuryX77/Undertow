@@ -59,7 +59,7 @@ Uint8List bytesFor(int seed, int n) {
 VaultItem meta(String id, int seed, int n) => VaultItem(
       id: id,
       title: '$seed:$n',
-      category: VaultCategory.document,
+      category: ItemKind.document,
       mimeType: 'application/octet-stream',
       fileSizeBytes: n,
       createdAt: DateTime(2026),

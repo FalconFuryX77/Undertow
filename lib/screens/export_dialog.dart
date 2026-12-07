@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -29,7 +30,7 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
       context: context,
       builder: (ctx) => AlertDialog(
         key: const Key('fetch-first'),
-        content: Text('Export needs the full size, which is in the backup. Fetch it first?',
+        content: Text(Tx.exportNeedsTheFullSizeWhich,
             style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -45,10 +46,7 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
     builder: (ctx) => AlertDialog(
       title: Text('Export a decrypted copy?'),
       content: Text(
-        'An unencrypted copy of "${item.title}" will be saved where you choose next.\n\n'
-        'It stays there until you delete it, and anyone who gets the phone, or connects it to a '
-        'computer, can read it. Inside the vault it stays protected. The vault keeps a list of what you '
-        'exported (Settings, What I exported), where you can delete the copy later.',
+        Tx.anUnencryptedCopyOfXWill(item.title),
         style: AppFonts.ui(color: Ui.ink2, fontSize: 13, height: 1.4),
       ),
       actions: [
@@ -93,11 +91,9 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
 /// small copy), which the warning says, with what that means.
 Future<bool> confirmShred(BuildContext context, String title, {bool releasedOnly = false}) => confirmByHolding(
       context,
-      title: 'Shred "$title"?',
+      title: Tx.shredX(title),
       message: releasedOnly
-          ? 'Its full size is only in the backup. Shredding it here deletes it in the backup too, at the next '
-              'backup, and the full size goes from the server when the backup is next freed up. The copy on '
-              'this phone is overwritten. It cannot be recovered from this phone.'
+          ? Tx.itsFullSizeIsOnlyIn
           : 'Its key is destroyed and its data overwritten. It cannot be recovered from this phone.',
-      action: 'Hold to shred',
+      action: Tx.holdToShred,
     );

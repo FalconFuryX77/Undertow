@@ -246,7 +246,7 @@ void main() {
       VaultItem(
         id: 'img-1',
         title: 'evidence.png',
-        category: VaultCategory.image,
+        category: ItemKind.image,
         mimeType: 'image/png',
         fileSizeBytes: 0,
         createdAt: DateTime.now(),

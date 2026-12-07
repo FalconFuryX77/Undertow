@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -14,7 +15,7 @@ class NeedsMoreShellsException implements Exception {
   final int shells;
   const NeedsMoreShellsException(this.shells);
   @override
-  String toString() => 'NeedsMoreShellsException($shells)';
+  String toString() => Tx.needsmoreshellsexceptionX(shells);
 }
 
 /// More than two shells are missing: the vault can't be opened (Stage 4e).
@@ -22,7 +23,7 @@ class ShellsMissingException implements Exception {
   final List<int> missing;
   const ShellsMissingException(this.missing);
   @override
-  String toString() => 'ShellsMissingException($missing)';
+  String toString() => Tx.shellsmissingexceptionX(missing);
 }
 
 /// What one piece is, for the vault's settings.
@@ -143,7 +144,7 @@ class PieceStore implements RandomAccessFile {
     final cap = dataCapacity ?? sizes.fill;
     // Nothing is written into the shells yet, but they start empty.
     for (final s in [...data, p, q]) {
-      final io = await host.open(s) ?? (throw StateError('shell $s is not there'));
+      final io = await host.open(s) ?? (throw StateError(Tx.shellXIsNotThere(s)));
       io.truncate(0);
       io.sync();
       io.close();
@@ -403,7 +404,7 @@ class PieceStore implements RandomAccessFile {
   /// Adds data shells (empty) after the last, each of [capacity] bytes.
   Future<void> addDataShells(List<int> shells, int capacity) async {
     for (final s in shells) {
-      final io = await host.open(s) ?? (throw StateError('shell $s is not there'));
+      final io = await host.open(s) ?? (throw StateError(Tx.shellXIsNotThere(s)));
       io.truncate(0);
       io.sync();
       table.data.add((s, capacity));

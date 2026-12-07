@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
  * [PdfRenderService] (an isolated process) through an in-memory file and
  * gets page pixels back through shared memory. Nothing touches storage.
  *
- * Channel `app.vault/pdf`: open(data) -> page sizes, render(page, w, h) ->
+ * Channel `app.media/doc`: open(data) -> page sizes, render(page, w, h) ->
  * RGBA bytes, close(), and image(data, maxSide, maxPixels) -> {width,
  * height, RGBA data} for vault images.
  */

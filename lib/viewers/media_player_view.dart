@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -176,7 +177,7 @@ class _MediaPlayerViewState extends State<MediaPlayerView> {
     if (!mounted) return;
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
-        settings: const RouteSettings(name: 'vault/video-full'),
+        settings: RouteSettings(name: Tx.vaultVideoFull),
         pageBuilder: (_, _, _) => _FullScreenVideo(controller: c, onToggle: _togglePlay),
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,

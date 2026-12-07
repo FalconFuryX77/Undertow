@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -12,7 +13,7 @@ import 'vault_service.dart';
 /// install copies it in, opens it with the code and sets its own PINs.
 /// See [VaultSession.exportForTransfer].
 class VaultMover {
-  static const MethodChannel _ch = MethodChannel('app.vault/move');
+  static const MethodChannel _ch = MethodChannel('app.media/copy');
 
   /// Where to write the copy (Android's "save as"); null if cancelled.
   static Future<String?> pickDestination(String name) => _ch.invokeMethod<String>('create', {'name': name});
@@ -29,7 +30,7 @@ class VaultMover {
   /// Returns the transfer code. A lock stops the copy at once (Android
   /// deletes what was written) instead of waiting for it to finish.
   static Future<Uint8List> moveOut(VaultService vaults, String uri) async {
-    final session = vaults.session ?? (throw StateError('vault is locked'));
+    final session = vaults.session ?? (throw StateError(Tx.vaultIsLocked));
     final path = (await vaults.containerFile()).path;
     return session.exportForTransfer(
       (offset, slot) => _ch.invokeMethod('copyOut', {'path': path, 'uri': uri, 'patchOffset': offset, 'patch': slot}),

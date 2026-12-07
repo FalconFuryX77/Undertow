@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -98,12 +99,12 @@ class ContainerLayout {
 class DuressPinEntered implements Exception {
   const DuressPinEntered();
   @override
-  String toString() => 'DuressPinEntered';
+  String toString() => Tx.duresspinentered;
 }
 
 class CredentialInUseException implements Exception {
   @override
-  String toString() => 'That PIN is already used by another vault.';
+  String toString() => Tx.thatPinIsAlreadyUsedBy;
 }
 
 class NoFreeRecordException implements Exception {}
@@ -112,7 +113,7 @@ class VaultCorruptedException implements Exception {
   final String message;
   VaultCorruptedException(this.message);
   @override
-  String toString() => 'VaultCorruptedException: $message';
+  String toString() => Tx.vaultcorruptedexceptionX(message);
 }
 
 /// An item was read as a file but has no file data here: a note, or a file
@@ -383,12 +384,12 @@ class VaultContainer {
     try {
       final sealed = _readAt(raf, ContainerLayout.transferSlotOffset, ContainerLayout.transferSlotLen);
       final plain = await CryptoPrimitives.tryOpen(key, sealed, utf8.encode(_transferInfo));
-      if (plain == null) throw const FormatException('that transfer code does not open this file');
+      if (plain == null) throw FormatException(Tx.thatTransferCodeDoesNotOpen);
       final len = (plain[0] << 8) | plain[1];
       final j = jsonDecode(utf8.decode(plain.sublist(2, 2 + len))) as Map<String, dynamic>;
       CryptoPrimitives.wipe(plain);
       return [
-        for (final v in (j['vaults'] as List).cast<Map<String, dynamic>>())
+        for (final v in (j[Tx.vaults] as List).cast<Map<String, dynamic>>())
           (v['r'] as int, Uint8List.fromList(base64Decode(v['k'] as String))),
       ];
     } finally {
@@ -425,7 +426,7 @@ class VaultContainer {
     final session = await VaultContainer(copy, crypto)._openSession();
     try {
       final vaults = await _readTransfer(session._raf, code);
-      if (pins.length != vaults.length) throw ArgumentError('one PIN per vault');
+      if (pins.length != vaults.length) throw ArgumentError(Tx.onePinPerVault);
       for (final pin in pins) {
         crypto.checkNewPin(pin, keepLong: true);
       }
@@ -703,7 +704,7 @@ class _OpenVault {
     Uint8List vk,
     VaultIndex index,
   ) async {
-    final salt = utf8.encode('sv/vault');
+    final salt = utf8.encode(Tx.svVault);
     return _OpenVault._(
       record,
       vk,
@@ -880,7 +881,7 @@ class VaultSession {
     if (key == null) return;
     final table = PieceTable.read(_raf, key);
     if (table == null) return;
-    final host = _crypto.shells ?? (throw StateError('this container is spread over storage shells'));
+    final host = _crypto.shells ?? (throw StateError(Tx.thisContainerIsSpreadOverStorage));
     _raf = (await PieceStore.open(_raf, table, key, host))!;
   }
 
@@ -903,7 +904,7 @@ class VaultSession {
   /// The piece size for new data shells (the advanced setting), in bytes;
   /// null: automatic.
   int? get pieceFillSetting => _r.index.extras[pieceFillKey] as int?;
-  static const String pieceFillKey = 'shells.fill';
+  static final String pieceFillKey = Tx.shellsFill;
 
   Future<void> setPieceFill(int? bytes) => _locked(() async {
         if (bytes != null) _crypto.pieceSizes.withFill(bytes); // checks it fits the cap
@@ -937,13 +938,13 @@ class VaultSession {
   /// the first two become parity P and Q and the rest data shells; later,
   /// all become data shells. One table write each time (SHELLS_DESIGN §5).
   Future<void> attachShells(List<int> shells) => _locked(() async {
-        final host = _crypto.shells ?? (throw StateError('no storage shells here'));
+        final host = _crypto.shells ?? (throw StateError(Tx.noStorageShellsHere));
         final store = _store;
         if (store != null) {
           await store.addDataShells(shells, _dataFill);
           return;
         }
-        if (shells.length < 2) throw ArgumentError('the first shells need two for parity');
+        if (shells.length < 2) throw ArgumentError(Tx.theFirstShellsNeedTwoFor);
         final key = _mapKey ?? (throw StateError('the hardware key is not available'));
         final len = await _raf.length();
         final mainCapacity = max(_crypto.pieceSizes.fill, len - PieceStore.header);
@@ -979,7 +980,7 @@ class VaultSession {
   /// faster key (it can't be rewritten without being typed): the vault
   /// suggests setting it again.
   bool get duressPinNeedsRenewal => hasDuressPin && _r.index.extras[duressV2Key] != true;
-  static const String duressV2Key = 'duress.2';
+  static final String duressV2Key = Tx.duress;
 
   /// Runs [op] as one of the [_running] operations.
   Future<T> _tracked<T>(Future<T> Function() op) {
@@ -992,12 +993,12 @@ class VaultSession {
 
   /// Thrown when a lock stops a long operation (an import, an export, a
   /// copy out). Nothing it started is left behind.
-  static StateError lockedDuring(String what) => StateError('vault locked during $what');
+  static StateError lockedDuring(String what) => StateError(Tx.vaultLockedDuringX(what));
 
   VaultCrypto get _crypto => _container.crypto;
   _OpenVault get _r {
     final r = _root;
-    if (r == null || _closed) throw StateError('vault is locked');
+    if (r == null || _closed) throw StateError(Tx.vaultIsLocked);
     return r;
   }
 
@@ -1007,7 +1008,7 @@ class VaultSession {
   /// that turned a finished save into a rollback that shredded the new copy.
   _OpenVault get _live {
     final r = _root;
-    if (r == null) throw StateError('vault is locked');
+    if (r == null) throw StateError(Tx.vaultIsLocked);
     return r;
   }
 
@@ -1038,7 +1039,7 @@ class VaultSession {
 
   /// A key for the rollback guard's slot, derived from this vault's key.
   Future<Uint8List> rollbackKey() =>
-      CryptoPrimitives.hkdf(_r.vk, salt: utf8.encode('sv/vault'), info: 'rollback');
+      CryptoPrimitives.hkdf(_r.vk, salt: utf8.encode(Tx.svVault), info: 'rollback');
 
   List<IndexEntry> get entries => List.unmodifiable(_r.index.entries);
 
@@ -1055,18 +1056,18 @@ class VaultSession {
   /// Whether a duress PIN is set (Stage 4d: typed at the lock screen it
   /// erases everything on the phone, and opens nothing).
   bool get hasDuressPin => _r.index.extras[duressKey] == true;
-  static const String duressKey = 'duress';
+  static final String duressKey = Tx.duress2;
 
   /// Set when the duress PIN was set by Stage 4d or later: its slot holds
   /// no vault key. A duress PIN set earlier holds this vault's key (it
   /// opened the vault to destroy it) until it is set again.
-  static const String duressEraseKey = 'duress.erase';
+  static final String duressEraseKey = Tx.duressErase;
 
   /// A duress PIN set before Stage 4d, whose new meaning the vault has not
   /// yet said (once, inside the vault; [duressNoticeSeen]).
   bool get duressNoticeDue =>
       hasDuressPin && _r.index.extras[duressEraseKey] != true && _r.index.extras[duressNoticeKey] != true;
-  static const String duressNoticeKey = 'duress.notice';
+  static final String duressNoticeKey = Tx.duressNotice;
 
   /// The notice of the duress PIN's new meaning was read.
   Future<void> duressNoticeSeen() => _locked(() async {
@@ -1235,7 +1236,7 @@ class VaultSession {
   /// for good.) This reads and decrypts the whole original once more.
   Future<IndexEntry> release(String id, ReleasedRecord rl, {required Uint8List macKey, KeptCopy? preview}) {
     return _locked(() async {
-      if (rolledBack) throw ReleaseRefusedException('the vault file was found rolled back');
+      if (rolledBack) throw ReleaseRefusedException(Tx.theVaultFileWasFoundRolled);
       final root = _r;
       final idx = root.index.entries.indexWhere((e) => e.item.id == id);
       if (idx < 0) throw StateError('no item $id');
@@ -1246,7 +1247,7 @@ class VaultSession {
       if (rl.previewKey != null) throw ArgumentError('the kept copy is described here, not by the caller');
       final mac = await _macOfOriginal(old, oldKey, macKey);
       if (!_sameBytes(mac, _unhex(rl.mac))) {
-        throw ReleaseRefusedException('the item is not the content the backup holds (it changed since it was checked)');
+        throw ReleaseRefusedException(Tx.theItemIsNotTheContent);
       }
       _maybeCrash('release-checked');
       var chunks = const <int>[];
@@ -1275,7 +1276,7 @@ class VaultSession {
       _maybeCrash('release-commit');
       await _shredAfterCommit(old.extents);
       CryptoPrimitives.wipe(oldKey);
-      _maybeCrash('release-shred');
+      _maybeCrash(Tx.releaseShred);
       return fresh;
     });
   }
@@ -1339,7 +1340,7 @@ class VaultSession {
       _maybeCrash('remat-commit');
       await _shredAfterCommit(old.extents);
       CryptoPrimitives.wipe(rl.previewKey);
-      _maybeCrash('remat-shred');
+      _maybeCrash(Tx.rematShred);
       return fresh;
     });
   }
@@ -1454,7 +1455,7 @@ class VaultSession {
       // (Saves and recordings, which are small, are allowed to finish.)
       if (abortOnLock && _closing) {
         CryptoPrimitives.wipe(fileKey);
-        throw StateError('vault locked during import');
+        throw StateError(Tx.vaultLockedDuringImport);
       }
       final end = min(n, start + _batch);
       final plains = <Uint8List>[];
@@ -1814,7 +1815,7 @@ class VaultSession {
   Future<void> createDecoy({required Uint8List pin, void Function(double)? onProgress}) {
     return _locked(() async {
       final root = _r;
-      if (root.children.isNotEmpty || root.damaged.isNotEmpty) throw StateError('decoy already exists');
+      if (root.children.isNotEmpty || root.damaged.isNotEmpty) throw StateError(Tx.decoyAlreadyExists);
       if (root.index.spares.isEmpty) throw NoFreeRecordException();
       _crypto.checkNewPin(pin);
       final keys = await _derive(pin);
@@ -1869,7 +1870,7 @@ class VaultSession {
   Future<void> standInDecoySetup(Uint8List? pin, {required bool shown}) {
     return _locked(() async {
       final root = _r;
-      if (hasDecoy) throw StateError('this vault has a real decoy');
+      if (hasDecoy) throw StateError(Tx.thisVaultHasARealDecoy);
       if (shown) {
         if (pin == null) throw ArgumentError('a PIN is needed');
         _crypto.checkNewPin(pin);
@@ -1890,7 +1891,7 @@ class VaultSession {
     });
   }
 
-  static const String standInDecoyKey = 'decoy.shown';
+  static final String standInDecoyKey = Tx.decoyShown;
 
   /// Whether this vault shows a decoy in Settings: a real one it hosts, or
   /// the stand-in of a vault with no record left to give one.
@@ -1962,7 +1963,7 @@ class VaultSession {
     });
   }
 
-  static Future<Uint8List> stopTagFor(Uint8List kek) => CryptoPrimitives.hmacSha256(kek, utf8.encode('undertow/stop'));
+  static Future<Uint8List> stopTagFor(Uint8List kek) => CryptoPrimitives.hmacSha256(kek, utf8.encode(Tx.undertowStop));
 
   // ─── Duress PIN ─────────────────────────────────────────────────
 
@@ -2160,8 +2161,8 @@ class VaultSession {
   _OpenVault get _decoy {
     final root = _live;
     if (root.children.isEmpty) {
-      if (root.damaged.isNotEmpty) throw VaultCorruptedException('the decoy is damaged; remove it and set it up again');
-      throw StateError('no decoy');
+      if (root.damaged.isNotEmpty) throw VaultCorruptedException(Tx.theDecoyIsDamagedRemoveIt);
+      throw StateError(Tx.noDecoy);
     }
     return root.children.first;
   }
@@ -2189,14 +2190,14 @@ class VaultSession {
       if (_closing) throw lockedDuring('copy out');
       // Not built for a vault spread over shells (SHELLS_DESIGN §9): the
       // copy would hold only the main piece.
-      if (hasShells) throw UnsupportedError('moving a vault spread over storage pieces');
+      if (hasShells) throw UnsupportedError(Tx.movingAVaultSpreadOverStorage);
       final root = _r;
       final code = CryptoPrimitives.randomBytes(16);
       final vaults = [
         {'r': root.record, 'k': base64Encode(root.vk)},
         for (final c in root.selfAndDescendants.skip(1)) {'r': c.record, 'k': base64Encode(c.vk)},
       ];
-      final json = utf8.encode(jsonEncode({'v': 1, 'vaults': vaults}));
+      final json = utf8.encode(jsonEncode({'v': 1, Tx.vaults: vaults}));
       final plain = Uint8List(ContainerLayout.transferSlotPlain);
       plain[0] = json.length >> 8;
       plain[1] = json.length & 0xff;

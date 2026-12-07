@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -153,7 +154,7 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
           Padding(
             padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 14),
             child: Text(
-              'Each export is an unencrypted copy outside the vault. It stays where you put it until it is deleted.',
+              Tx.eachExportIsAnUnencryptedCopy,
               style: Ui.detail(color: Ui.ink3),
             ),
           ),
@@ -162,7 +163,7 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
               padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 14),
               child: Text(_note!, key: const Key('exports-note'), style: Ui.detail(color: Ui.ink)),
             ),
-          UiGroup(label: 'Exported from this vault', children: [
+          UiGroup(label: Tx.exportedFromThisVault, children: [
             if (records.isEmpty)
               const UiRow(key: Key('exports-empty'), title: 'Nothing exported', chevron: false),
             for (final r in records)
@@ -193,8 +194,7 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                 child: Text(
-                  'Versions before 3.4 saved exports in a folder the Files app doesn\'t show, and never removed them. '
-                  'These are still on the phone. They are not tied to a vault.',
+                  Tx.versionsBeforeSavedExportsInA,
                   style: Ui.detail(),
                 ),
               ),

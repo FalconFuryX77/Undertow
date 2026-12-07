@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -20,7 +21,7 @@ import 'setup.dart';
 /// with `K = Argon2id(passphrase, salt)`, `aad = "undertow/reader-state/v1"`.
 class ReaderState {
   static const int version = 1;
-  static final List<int> aad = utf8.encode('undertow/reader-state/v1');
+  static final List<int> aad = utf8.encode(Tx.undertowReaderStateV);
   static const int defaultMemoryKiB = 64 * 1024;
   static const int defaultIterations = 3;
 
@@ -32,14 +33,14 @@ class ReaderState {
   ReaderState(this.key, {this.server, this.identity, Map<String, dynamic>? journal}) : journal = journal ?? {};
 
   Map<String, dynamic> toJson() => {
-        'reader': hex(key.privateKey),
+        Tx.reader: hex(key.privateKey),
         'server': ?server,
         'identity': ?identity?.toJson(),
         'journal': journal,
       };
 
   static Future<ReaderState> fromJson(Map<String, dynamic> j) async => ReaderState(
-        await ReaderKeyPair.fromPrivate(unhex(j['reader'] as String)),
+        await ReaderKeyPair.fromPrivate(unhex(j[Tx.reader] as String)),
         server: j['server'] as String?,
         identity: j['identity'] == null ? null : SyncIdentity.fromJson(Map<String, dynamic>.from(j['identity'] as Map)),
         journal: Map<String, dynamic>.from((j['journal'] as Map?) ?? const {}),
@@ -71,7 +72,7 @@ class ReaderStateFile {
     int iterations = ReaderState.defaultIterations,
   }) async {
     if (await file.exists()) throw StateError('${file.path} exists already; nothing was changed');
-    if (passphrase.isEmpty) throw ArgumentError('the passphrase is empty');
+    if (passphrase.isEmpty) throw ArgumentError(Tx.thePassphraseIsEmpty);
     final salt = randomBytes(16);
     final f = ReaderStateFile._(file, salt, memoryKiB, iterations, await _derive(passphrase, salt, memoryKiB, iterations));
     await f.save(state);
@@ -82,12 +83,12 @@ class ReaderStateFile {
   /// that was changed; [FormatException] for something that is not one.
   static Future<(ReaderStateFile, ReaderState)> open(File file, String passphrase) async {
     final b = await file.readAsBytes();
-    if (b.length < 1 + 16 + 8 + 28 || b[0] != ReaderState.version) throw FormatException('not a reader key file');
+    if (b.length < 1 + 16 + 8 + 28 || b[0] != ReaderState.version) throw FormatException(Tx.notAReaderKeyFile);
     final salt = b.sublist(1, 17);
     final bd = ByteData.sublistView(b);
     final memory = bd.getUint32(17), iterations = bd.getUint32(21);
     if (memory < 8 || memory > 4 * 1024 * 1024 || iterations < 1 || iterations > 100) {
-      throw FormatException('not a reader key file');
+      throw FormatException(Tx.notAReaderKeyFile);
     }
     final key = await _derive(passphrase, salt, memory, iterations);
     final plain = await c.open(key, b.sublist(25), ReaderState.aad);

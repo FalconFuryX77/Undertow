@@ -245,9 +245,9 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
      * camera's staging records (see [VideoRecorder]), never as a file in
      * the clear.
      */
-    private class StagingMuxer(file: File, vaultKey: ByteArray) : Muxer {
-        class Factory(private val file: File, private val vaultKey: ByteArray) : Muxer.Factory {
-            override fun create(path: String): Muxer = StagingMuxer(file, vaultKey)
+    private class StagingMuxer(file: File, recKey: ByteArray) : Muxer {
+        class Factory(private val file: File, private val recKey: ByteArray) : Muxer.Factory {
+            override fun create(path: String): Muxer = StagingMuxer(file, recKey)
             override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = when (trackType) {
                 C.TRACK_TYPE_VIDEO -> ImmutableList.of(MimeTypes.VIDEO_H264)
                 C.TRACK_TYPE_AUDIO -> ImmutableList.of(MimeTypes.AUDIO_AAC)
@@ -255,7 +255,7 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
             }
         }
 
-        private val writer = SegmentWriter(file, vaultKey)
+        private val writer = SegmentWriter(file, recKey)
         private val video = HashSet<Int>()
         private var closed = false
 

@@ -28,7 +28,7 @@ void main() {
     final data = Uint8List.fromList(List.generate(3 * 1024 * 1024 + 17, (i) => (i * 13) & 0xff));
     await s.importBytes(
       data,
-      VaultItem(id: 'f1', title: 'big.bin', category: VaultCategory.document, mimeType: 'application/octet-stream',
+      VaultItem(id: 'f1', title: 'big.bin', category: ItemKind.document, mimeType: 'application/octet-stream',
           fileSizeBytes: data.length, createdAt: now, updatedAt: now),
     );
     await s.createDecoy(pin: pb('old-decoy1'));

@@ -8,7 +8,7 @@ import 'package:gesture_unlock/sync/vault_sync.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  const ch = MethodChannel('app.vault/outbox');
+  const ch = MethodChannel('app.media/sync');
 
   test('the phone says whether Orbot named the port', () async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

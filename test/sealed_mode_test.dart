@@ -31,7 +31,7 @@ Uint8List noise(int n, int seed) {
 
 const mb = 1 << 20;
 
-VaultItem item(String id, String title, String mime, VaultCategory category, {bool favourite = false, List<String> tags = const []}) =>
+VaultItem item(String id, String title, String mime, ItemKind category, {bool favourite = false, List<String> tags = const []}) =>
     VaultItem(
       id: id,
       title: title,
@@ -171,10 +171,10 @@ void main() {
     final video = noise(2 * mb, 1);
     final pdf = noise(300000, 2);
     final fav = noise(mb + 7, 3);
-    await s.importBytes(video, item('v', 'checkpoint FILM.mp4', 'video/mp4', VaultCategory.video, tags: ['TAGRIVER']));
-    await s.importBytes(pdf, item('d', 'source LETTER.pdf', 'application/pdf', VaultCategory.document));
-    await s.importBytes(fav, item('f', 'favourite PHOTO.jpg', 'image/jpeg', VaultCategory.image, favourite: true));
-    await s.upsertItem(item('n', 'a NOTE', 'text/plain', VaultCategory.note).copyWith(content: 'note text'));
+    await s.importBytes(video, item('v', 'checkpoint FILM.mp4', 'video/mp4', ItemKind.video, tags: ['TAGRIVER']));
+    await s.importBytes(pdf, item('d', 'source LETTER.pdf', 'application/pdf', ItemKind.document));
+    await s.importBytes(fav, item('f', 'favourite PHOTO.jpg', 'image/jpeg', ItemKind.image, favourite: true));
+    await s.upsertItem(item('n', 'a NOTE', 'text/plain', ItemKind.note).copyWith(content: 'note text'));
     await sync.backupAll(s);
 
     final reader = await ReaderKeyPair.generate();
@@ -258,9 +258,9 @@ void main() {
   test('sealed eligibility: any file but notes and favourites; a vault not sealed keeps the old rules', () async {
     final now = DateTime.now();
     final s = await newVault();
-    final doc = await s.importBytes(noise(1000, 4), item('d', 'd.pdf', 'application/pdf', VaultCategory.document));
-    final fav = await s.importBytes(noise(1000, 5), item('f', 'f.jpg', 'image/jpeg', VaultCategory.image, favourite: true));
-    await s.upsertItem(item('n', 'n', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+    final doc = await s.importBytes(noise(1000, 4), item('d', 'd.pdf', 'application/pdf', ItemKind.document));
+    final fav = await s.importBytes(noise(1000, 5), item('f', 'f.jpg', 'image/jpeg', ItemKind.image, favourite: true));
+    await s.upsertItem(item('n', 'n', 'text/plain', ItemKind.note).copyWith(content: 'x'));
     final note = s.entryById('n')!;
     expect(KeepSettings.eligible(doc, now: now, sealed: true), isTrue);
     expect(KeepSettings.eligible(fav, now: now, sealed: true), isFalse);

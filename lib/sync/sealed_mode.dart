@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:sync_core/sync_core.dart';
@@ -12,22 +13,22 @@ class SealedSettings {
   /// sealed to this reader key. `startOver` while the vault's account still
   /// holds what was backed up before (readable with this phone's keys):
   /// nothing is released until "Start over" moved it to a new account.
-  static const String configKey = 'sync.sealed';
+  static final String configKey = Tx.syncSealed;
 
   /// A reader-key announcement found in the backup log, checked against
   /// the recovery public key, waiting for the owner: `{"on", "pub", "fp",
   /// "issued", "device"}`.
-  static const String offerKey = 'sync.sealed.offer';
+  static final String offerKey = Tx.syncSealedOffer;
 
   /// The `issued` time of an offer the owner declined: not offered again.
-  static const String declinedKey = 'sync.sealed.declined';
+  static final String declinedKey = Tx.syncSealedDeclined;
 
   /// Items released while sealed (ids): nothing readable of them is left
   /// on the phone, and nothing can bring them back here.
-  static const String itemsKey = 'sync.sealed.items';
+  static final String itemsKey = Tx.syncSealedItems;
 
   /// What a sealed item is called on the phone once released.
-  static const String placeholderTitle = 'Sealed item';
+  static final String placeholderTitle = Tx.sealedItem;
 
   static Map<String, dynamic>? config(VaultSession s) {
     final c = s.extras[configKey];

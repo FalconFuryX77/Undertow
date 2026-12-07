@@ -121,7 +121,7 @@ void main() {
     rec = FakeRecorder();
     VaultRecorder.debugAvailable = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('app.vault/recorder'), rec.handle);
+        .setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     final s = await vault.create(pin: pb(realPin), initialChunks: 48);
     await s.createDecoy(pin: pb(decoyPin));
     await s.setDuressPin(pb(duressPin));

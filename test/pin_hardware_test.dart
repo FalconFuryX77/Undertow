@@ -47,7 +47,7 @@ class _ChainFailsOnce extends FixedDeviceBinding {
 VaultItem _meta(String id) => VaultItem(
       id: id,
       title: '$id.bin',
-      category: VaultCategory.document,
+      category: ItemKind.document,
       mimeType: 'application/octet-stream',
       fileSizeBytes: 0,
       createdAt: DateTime(2026),

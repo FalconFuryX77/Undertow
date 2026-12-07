@@ -28,10 +28,10 @@ Uint8List noise(int n, int seed) {
 
 const mb = 1 << 20;
 
-VaultItem media(String id, String mime, {DateTime? created, bool favourite = false, VaultCategory? category}) => VaultItem(
+VaultItem media(String id, String mime, {DateTime? created, bool favourite = false, ItemKind? category}) => VaultItem(
       id: id,
       title: '$id.${mime.split('/').last}',
-      category: category ?? (mime.startsWith('video/') ? VaultCategory.video : VaultCategory.image),
+      category: category ?? (mime.startsWith('video/') ? ItemKind.video : ItemKind.image),
       mimeType: mime,
       fileSizeBytes: 0,
       createdAt: created ?? DateTime(2026, 1, 1),
@@ -168,12 +168,12 @@ void main() {
     final video = noise(2 * mb, 3);
     await s.importBytes(video, media('v', 'video/mp4'));
     await s.importBytes(noise(mb + 1, 4), media('p', 'image/jpeg'));
-    await s.importBytes(noise(mb + 2, 5), media('rec', 'audio/mp4', category: VaultCategory.document));
-    await s.importBytes(noise(mb + 3, 6), media('doc', 'application/pdf', category: VaultCategory.document));
+    await s.importBytes(noise(mb + 2, 5), media('rec', 'audio/mp4', category: ItemKind.document));
+    await s.importBytes(noise(mb + 3, 6), media('doc', 'application/pdf', category: ItemKind.document));
     await s.importBytes(noise(mb + 4, 7), media('fav', 'image/jpeg', favourite: true));
     await s.importBytes(noise(mb - 1, 8), media('small', 'image/jpeg'));
     await s.importBytes(noise(mb + 5, 9), media('nopre', 'audio/x-none'));
-    await s.upsertItem(media('note', 'text/plain', category: VaultCategory.note).copyWith(content: 'n'));
+    await s.upsertItem(media('note', 'text/plain', category: ItemKind.note).copyWith(content: 'n'));
     await sync.backupAll(s);
     await sync.setKeep(s, KeepMode.previewsOnly);
     final usedBefore = s.usedBytes;

@@ -45,7 +45,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
- * The in-vault camera (channel `app.vault/camera`). Photos are captured into
+ * The in-vault camera (channel `app.media/camera`). Photos are captured into
  * memory and handed to the vault with all their metadata (time, camera,
  * settings, and where they were taken: [PlaceTracker]); they never touch
  * storage. Videos are encrypted as they're recorded, exactly like hidden
@@ -566,7 +566,7 @@ class VaultCamera(
  */
 class VideoRecorder(
     private val dir: File,
-    private val vaultKey: ByteArray,
+    private val recKey: ByteArray,
     private val size: Size,
     private val rotation: Int,
     private val wantAudio: Boolean,
@@ -604,7 +604,7 @@ class VideoRecorder(
     val durationMs: Long get() = if (firstPts < 0) 0 else (lastPts - firstPts) / 1000
 
     fun prepare() {
-        writer = SegmentWriter(file, vaultKey)
+        writer = SegmentWriter(file, recKey)
         writer.pending.write(ByteBuffer.allocate(9).put(RecordingFormat.REC_START.toByte()).putLong(System.currentTimeMillis()).array())
         where?.let { l ->
             writer.pending.write(

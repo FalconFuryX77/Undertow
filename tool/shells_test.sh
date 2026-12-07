@@ -65,7 +65,7 @@ phase() {
   case "$r" in OK*) return 0 ;; *) printf '%s\n' "$r" | head -12; return 1 ;; esac
 }
 
-shell_apk() { win "$ROOT/build/app/generated/shellAssets/debug/shells/s$1.apk"; }
+shell_apk() { win "$ROOT/build/app/generated/shellAssets/debug/packs/s$1.apk"; }
 install_shell() { A install -r "$(shell_apk "$1")" >/dev/null || fail "install shell $1"; }
 shell_hash() { A shell run-as "$PKG.${SUFFIXES[$1]}" sha256sum files/store.bin 2>/dev/null | tr -d '\r' | cut -d' ' -f1; }
 shell_size() { A shell run-as "$PKG.${SUFFIXES[$1]}" stat -c %s files/store.bin 2>/dev/null | tr -d '\r'; }
@@ -77,7 +77,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
 fi
 A install -r "$(win "$ROOT/build/app/outputs/flutter-apk/app-debug.apk")" >/dev/null || fail "install app"
 for i in 0 1 2 3 4 5 6 7 8; do install_shell "$i"; done
-echo "installed the app and shells 0-8 ($(stat -c %s "$ROOT/build/app/generated/shellAssets/debug/shells/s0.apk") bytes each)"
+echo "installed the app and shells 0-8 ($(stat -c %s "$ROOT/build/app/generated/shellAssets/debug/packs/s0.apk") bytes each)"
 
 # 2. Not in the launcher.
 launch="$(sh_ cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.LAUNCHER | grep -o "packageName=$PKG[.a-z]*" | sort -u)"

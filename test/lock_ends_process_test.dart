@@ -85,7 +85,7 @@ void main() {
     expect(await unlock.verifyPin(pb(pin)), isTrue);
     accel.add(AccelerometerEvent(32.0, 18.0, 9.8));
     await eventually(() => ends.isNotEmpty, 'an end request');
-    expect(unlock.state, isNot(UnlockState.unlocked));
+    expect(unlock.state, isNot(AccessState.open));
     expect(ends, [false]);
     unlock.dispose();
     await accel.close();
@@ -136,7 +136,7 @@ void main() {
     // On the desktop (here) nothing is sent: there is no process to end.
     final calls = <String>[];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel('com.example.secretvault/security'),
+      const MethodChannel('app.media/window'),
       (c) async {
         calls.add(c.method);
         return true;

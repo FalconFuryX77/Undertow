@@ -28,7 +28,7 @@ object PhoneInfo {
                 "unknown"
             },
             // Set on keys made on Android 15 or later (see HardwareKey).
-            "unlockedOnly" to (Build.VERSION.SDK_INT >= 35),
+            Tx.unlockedonly to (Build.VERSION.SDK_INT >= 35),
             "accessibility" to accessibility(ctx),
             "keyboard" to keyboard(ctx),
             "release" to Build.VERSION.RELEASE,

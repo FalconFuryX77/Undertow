@@ -37,7 +37,7 @@ abstract class PreviewMaker {
 /// at 480p and recordings at 32 kbit/s through Media3 Transformer. The
 /// plaintext never touches storage: see PreviewMaker.kt.
 class PlatformPreviewMaker implements PreviewMaker {
-  static const MethodChannel _ch = MethodChannel('app.vault/preview');
+  static const MethodChannel _ch = MethodChannel('app.media/thumbs');
 
   /// Below these the original is small enough to send as it is.
   final int imageMin, videoMin, audioMin;

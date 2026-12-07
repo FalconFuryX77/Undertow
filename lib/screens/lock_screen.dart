@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -65,9 +66,9 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<UnlockProvider>();
-    final isLockout = provider.state == UnlockState.lockout;
-    final isFailed = provider.state == UnlockState.failed;
-    final isChecking = provider.state == UnlockState.authenticating;
+    final isLockout = provider.state == AccessState.lockout;
+    final isFailed = provider.state == AccessState.failed;
+    final isChecking = provider.state == AccessState.authenticating;
     if (isFailed && !_wasFailed) {
       // A wrong PIN: the field gives a short shake and the phone a light tick.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -128,7 +129,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
                 child: PinField(
                   key: const Key('lock-pin'),
                   buffer: _pin,
-                  hint: 'PIN or passphrase',
+                  hint: Tx.pinOrPassphrase,
                   active: !isLockout && !isChecking,
                   error: isFailed,
                 ),
@@ -137,7 +138,7 @@ class _LockScreenState extends State<LockScreen> with SingleTickerProviderStateM
               PinPad(buffer: _pin, enabled: !isLockout && !isChecking),
               const SizedBox(height: 14),
               UiPrimaryButton(
-                label: 'Unlock',
+                label: Tx.unlock,
                 busy: isChecking,
                 onPressed: isLockout ? null : _submit,
               ),

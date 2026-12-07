@@ -41,7 +41,7 @@ Future<Map<String, dynamic>> _switch(String path) async {
 
 Future<int> _impostorConnections() async => ((await _switch('/stats'))['connections'] as Map)['impostor'] as int;
 
-VaultItem _item(String id, String title, String mime, VaultCategory c) => VaultItem(
+VaultItem _item(String id, String title, String mime, ItemKind c) => VaultItem(
       id: id,
       title: title,
       category: c,
@@ -67,7 +67,7 @@ void main() {
     expect(ServerAddress.parse(server).pinned, isTrue);
     // Asking Orbot runs off the main thread (TorProxy.query refuses to run
     // on it). Orbot is not on the test emulator.
-    final orbot = await const MethodChannel('app.vault/outbox').invokeMapMethod<String, Object?>('orbot', {'signer': null});
+    final orbot = await const MethodChannel('app.media/sync').invokeMapMethod<String, Object?>('orbot', {'signer': null});
     expect(orbot?['decision'], 'notInstalled');
     const outbox = PlatformOutbox();
     await outbox.stop();
@@ -91,7 +91,7 @@ void main() {
       // ── The app, with the right pin ──
       await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: invite);
       expect(VaultSync.isPinned(s), isTrue);
-      await s.upsertItem(_item('n1', 'Note', 'text/plain', VaultCategory.note).copyWith(content: 'pinned'));
+      await s.upsertItem(_item('n1', 'Note', 'text/plain', ItemKind.note).copyWith(content: 'pinned'));
       final first = await sync.backupAll(s);
       expect(first.uploaded, 1);
       expect((await sync.queueStatus(s)), isNotNull, reason: 'the background sender is armed, with the pins');
@@ -101,7 +101,7 @@ void main() {
       final real = Map<String, dynamic>.from(s.extras['sync.config'] as Map);
       await s.putExtra('sync.config', {...real, 'server': 'http://127.0.0.1:1'});
       final photo = Uint8List.fromList(List.generate(150000, (i) => Random(3).nextInt(256)));
-      await s.importBytes(photo, _item('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+      await s.importBytes(photo, _item('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
       final q = await sync.backupAll(s);
       expect(q.queued, 1);
       await s.putExtra('sync.config', real);
@@ -118,7 +118,7 @@ void main() {
       // answers again, the queue goes, with no unlock.
       await _switch('/to/impostor');
       await s.putExtra('sync.config', {...real, 'server': 'http://127.0.0.1:1'});
-      await s.upsertItem(_item('n2', 'Later', 'text/plain', VaultCategory.note).copyWith(content: 'while away'));
+      await s.upsertItem(_item('n2', 'Later', 'text/plain', ItemKind.note).copyWith(content: 'while away'));
       expect((await sync.backupAll(s)).queued, 1);
       await s.putExtra('sync.config', real);
       final waiting = (await outbox.status()).count;

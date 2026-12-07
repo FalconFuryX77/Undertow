@@ -32,7 +32,7 @@ class PdfSandboxException implements Exception {
 /// Talks to the isolated PDF renderer (PdfRenderService.kt). One document at
 /// a time; the renderer process is stopped by [close].
 class PdfSandbox {
-  static const MethodChannel _channel = MethodChannel('app.vault/pdf');
+  static const MethodChannel _channel = MethodChannel('app.media/doc');
 
   static bool get isAvailable => Platform.isAndroid;
 

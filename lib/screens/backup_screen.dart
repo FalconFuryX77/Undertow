@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -173,8 +174,7 @@ class _BackupScreenState extends State<BackupScreen> {
           _progress = null;
           _error = e is SyncSetupException
               ? e.message
-              : 'The backup stopped before it finished. What already went up is kept; '
-                    'run it again to continue. ($e)';
+              : Tx.theBackupStoppedBeforeItFinished(e);
         });
       }
     }
@@ -192,12 +192,11 @@ class _BackupScreenState extends State<BackupScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
-          'Disconnect backup?',
+          Tx.disconnectBackup,
           style: AppFonts.ui(color: Ui.ink),
         ),
         content: Text(
-          'This phone forgets the backup account. Nothing already on the server is deleted, '
-          'and you can still restore it with your recovery code.',
+          Tx.thisPhoneForgetsTheBackupAccount,
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
@@ -268,17 +267,17 @@ class _BackupScreenState extends State<BackupScreen> {
       context: context,
       builder: (ctx) => SimpleDialog(
         backgroundColor: Ui.surface,
-        title: Text('Restore from the backup'),
+        title: Text(Tx.restoreFromTheBackup),
         children: [
           SimpleDialogOption(
             key: const Key('restore-latest'),
             onPressed: () => Navigator.pop(ctx, 'latest'),
-            child: Text('Files that are missing here, as backed up now',
+            child: Text(Tx.filesThatAreMissingHereAs,
                 style: AppFonts.ui(color: Ui.ink2)),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx, 'asof'),
-            child: Text('…as the backup was on a date I choose (undoes later changes and deletions)',
+            child: Text(Tx.asTheBackupWasOnA,
                 style: AppFonts.ui(color: Ui.ink2)),
           ),
           SimpleDialogOption(
@@ -303,7 +302,7 @@ class _BackupScreenState extends State<BackupScreen> {
       asOf = DateTime(day.year, day.month, day.day, 23, 59, 59);
     }
     final r = await _withProgress(
-      'Reading the backup…',
+      Tx.readingTheBackup,
       (p) => _sync.restoreMissing(session, asOf: asOf, ignoreRevoked: choice == 'revoked', onProgress: p),
     );
     if (r != null && mounted) {
@@ -366,8 +365,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (go != true || !mounted) return;
     await _sync.setRetentionDays(session, days);
     final secret = await _askRecoveryCode(
-      'Removing anything from the backup needs the recovery code, so a phone in the wrong '
-      'hands can never erase what already reached the server.',
+      Tx.removingAnythingFromTheBackupNeeds,
     );
     if (secret == null || !mounted) return;
     final r = await _withProgress('Freeing up space…', (_) => _sync.freeUpSpace(session, secret));
@@ -402,10 +400,8 @@ class _BackupScreenState extends State<BackupScreen> {
     final choice = choices[d.id];
     if (choice == null || choice == PhoneChoice.keep) return;
     final secret = await _askRecoveryCode(choice == PhoneChoice.revokeNow
-        ? 'Revoking needs the recovery code. The server refuses that phone from then on; anything it already '
-            'uploaded stays in the backup.'
-        : 'This needs the recovery code. From now on that phone can no longer read or change the backup; it may '
-            'finish sending what it holds, for up to 14 days, and is then refused.');
+        ? Tx.revokingNeedsTheRecoveryCodeThe
+        : Tx.thisNeedsTheRecoveryCodeFrom);
     if (secret == null || !mounted) return;
     final ok = await _withProgress(choice == PhoneChoice.revokeNow ? 'Revoking…' : 'Asking the server…', (_) async {
       try {
@@ -440,13 +436,8 @@ class _BackupScreenState extends State<BackupScreen> {
     }
     final note = startOverOrderNote(devices);
     final secret = await _askRecoveryCode((pending
-            ? 'Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the '
-                'old one is closed. Needs the old recovery code.'
-            : 'If a phone with access to this backup was taken, or the recovery code may have been seen: this vault '
-                'moves to a new backup account with new keys and a new recovery code. Files that are only in the '
-                'backup come back to this phone first. Everything is uploaded again and checked, and only then is '
-                'the old account closed and emptied on the server. Version history stays with the old account and '
-                'goes with it. Type the current recovery code.') +
+            ? Tx.finishStartingOverTheRestOf
+            : Tx.ifAPhoneWithAccessTo) +
         (note == null ? '' : ' $note'));
     if (secret == null || !mounted) return;
     Uint8List? fresh;
@@ -496,9 +487,7 @@ class _BackupScreenState extends State<BackupScreen> {
           final code = VaultSync.newRecoverySecret();
           final ok = await _confirmRecoverySecret(
             VaultSync.formatRecoverySecret(code),
-            intro: 'This is the NEW recovery code, for the new backup account. Once the old account is closed '
-                'the old code opens nothing. Write the new one on paper, keep it away from the phone, and destroy '
-                'the old one when this has finished.',
+            intro: Tx.thisIsTheNewRecoveryCode,
           );
           if (!ok || !mounted) {
             CryptoPrimitives.wipe(code);
@@ -511,13 +500,7 @@ class _BackupScreenState extends State<BackupScreen> {
           setState(() {
             _lastRun = r.backup;
             _devices = null;
-            _note = 'Moved to a new backup account with the new recovery code; the old account is closed.'
-                '${r.broughtBack == 0 ? '' : ' ${r.broughtBack} ${r.broughtBack == 1 ? 'file' : 'files'} that '
-                    'were only in the old backup came back to this phone first.'}'
-                '${r.leftBehind == 0 ? '' : ' As you chose, ${r.leftBehind} ${r.leftBehind == 1 ? 'file' : 'files'} '
-                    'that revoked phones saved were left, and went with the old backup.'}'
-                '${r.oldHistoryChecked ? '' : " The old backup's history did not pass its checks, so nothing was "
-                    'taken from it; what this phone holds was moved.'}';
+            _note = Tx.movedToANewBackupAccount(r.broughtBack == 0 ? '' : Tx.xXThatWereOnlyIn(r.broughtBack, r.broughtBack == 1 ? 'file' : 'files'), r.leftBehind == 0 ? '' : Tx.asYouChoseXXThat(r.leftBehind, r.leftBehind == 1 ? 'file' : 'files'), r.oldHistoryChecked ? '' : Tx.theOldBackupSHistoryDid2);
           });
         }
         break;
@@ -555,10 +538,10 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   Widget _torSwitch(bool value, ValueChanged<bool> onChanged) => UiSwitchRow(
-        switchKey: const Key('backup-tor'),
+        switchKey: Key(Tx.backupTor),
         icon: Icons.vpn_lock_outlined,
         title: 'Connect through Tor',
-        detail: "Through Orbot: the server and the network never see this phone's address. Slower.",
+        detail: Tx.throughOrbotTheServerAndThe,
         value: value,
         onChanged: _busy ? null : onChanged,
       );
@@ -576,7 +559,7 @@ class _BackupScreenState extends State<BackupScreen> {
       builder: (context, st, _) {
         String line;
         if (!on) {
-          line = 'Off: back up with the button.';
+          line = Tx.offBackUpWithTheButton;
         } else if (st.running) {
           line = st.total == 0 ? 'Backing up…' : 'Backing up ${st.done + 1} of ${st.total}…';
         } else if (st.waitingForNetwork) {
@@ -587,10 +570,10 @@ class _BackupScreenState extends State<BackupScreen> {
           line = 'When something changes, and as soon as there is a connection.';
         }
         return UiSwitchRow(
-          switchKey: const Key('auto-backup'),
-          detailKey: const Key('auto-backup-state'),
+          switchKey: Key(Tx.autoBackup),
+          detailKey: Key(Tx.autoBackupState),
           icon: Icons.autorenew_rounded,
-          title: 'Back up automatically',
+          title: Tx.backUpAutomatically,
           detail: line,
           value: on,
           onChanged: _busy
@@ -626,8 +609,8 @@ class _BackupScreenState extends State<BackupScreen> {
               : (d.isReader
                   ? Icons.computer_outlined
                   : (d.isThisPhone ? Icons.smartphone_outlined : Icons.phone_android_outlined)),
-          title: d.isThisPhone ? 'This phone' : (d.isReader ? 'Reader (computer)' : 'Another phone'),
-          detail: d.isReader ? 'Opens the sealed backup. Added ${dayText(d.added)}.' : phoneDetail(d),
+          title: d.isThisPhone ? 'This phone' : (d.isReader ? Tx.readerComputer : 'Another phone'),
+          detail: d.isReader ? Tx.opensTheSealedBackupAddedX(dayText(d.added)) : phoneDetail(d),
           chevron: false,
           // The choices for a phone (revoke, erase) are not offered for
           // the reader: it is revoked or joined again from the computer.
@@ -666,7 +649,7 @@ class _BackupScreenState extends State<BackupScreen> {
             tooltip: 'Back',
             onPressed: _busy ? null : () => Navigator.pop(context),
           ),
-          title: const Text('Backup'),
+          title: Text(Tx.backup),
         ),
         body: SafeArea(
           child: ListView(
@@ -698,7 +681,7 @@ class _BackupScreenState extends State<BackupScreen> {
         ],
         if (_note != null) ...[
           const SizedBox(height: 12),
-          _okCard(_note!, key: const Key('backup-note')),
+          _okCard(_note!, key: Key(Tx.backupNote)),
         ],
         if (_error != null) ...[
           const SizedBox(height: 14),
@@ -717,15 +700,14 @@ class _BackupScreenState extends State<BackupScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(Ui.gutter, 8, Ui.gutter, 0),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('Back up to a server you trust', style: Ui.title()),
+            Text(Tx.backUpToAServerYou, style: Ui.title()),
             const SizedBox(height: 10),
             Text(
-              'Files are encrypted on this phone before they leave it. The server stores scrambled pieces '
-              'and never receives a key, a file name or anything readable.',
+              Tx.filesAreEncryptedOnThisPhone,
               style: Ui.body(color: Ui.ink2, size: 15),
             ),
             const SizedBox(height: 28),
-            _field(_server, 'Server address', 'https://backup.example.org', TextInputType.url),
+            _field(_server, 'Server address', Tx.httpsBackupExampleOrg, TextInputType.url),
             const SizedBox(height: 6),
             Text(
               'If you were given an address with #pin= at the end, paste all of it: '
@@ -768,27 +750,26 @@ class _BackupScreenState extends State<BackupScreen> {
               VaultSync.isPinned(s)
                   ? 'Pinned: only this server can answer.'
                   : 'Not pinned: any valid certificate for this address is accepted.',
-              key: const Key('backup-pin-state'),
+              key: Key(Tx.backupPinState),
               style: Ui.detail(color: VaultSync.isPinned(s) ? Ui.ink3 : Ui.alert),
             ),
           ],
           const SizedBox(height: 8),
           Text(
             status.lastBackup == null
-                ? 'Not backed up yet'
-                : 'Last backup ${_ago(status.lastBackup!)} · ${status.lastItemCount} '
-                    '${status.lastItemCount == 1 ? 'item' : 'items'}',
+                ? Tx.notBackedUpYet
+                : Tx.lastBackupXXX(_ago(status.lastBackup!), status.lastItemCount, status.lastItemCount == 1 ? 'item' : 'items'),
             style: Ui.heading(),
           ),
           const SizedBox(height: 18),
-          _primaryButton('Back up now', _busy ? null : _backupNow),
+          _primaryButton(Tx.backUpNow, _busy ? null : _backupNow),
           ..._feedback(),
           if (s != null && VaultSync.alarms(s).isNotEmpty) ...[
             const SizedBox(height: 14),
             // Every alarm not yet read, each with its own button: a newer
             // one of another kind never hides an older one.
             Column(
-              key: const Key('backup-alarm'),
+              key: Key(Tx.backupAlarm),
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final (i, a) in VaultSync.alarms(s).indexed) ...[
@@ -844,12 +825,12 @@ class _BackupScreenState extends State<BackupScreen> {
         ]),
       if (s != null) UiGroup(label: 'On this phone', children: _keepRows(s)),
       if (s != null && (SealedSettings.isOn(s) || SealedSettings.offer(s) != null))
-        UiGroup(label: 'Sealed', children: _sealedRows(s)),
+        UiGroup(label: Tx.sealed, children: _sealedRows(s)),
       UiGroup(label: 'Restore', children: [
         UiRow(
           key: const Key('restore-missing'),
           icon: Icons.download_for_offline_outlined,
-          title: 'Restore files from the backup',
+          title: Tx.restoreFilesFromTheBackup,
           detailKey: const Key('restore-warning'),
           detail: s == null || VaultSync.unreadableAtRestore(s) == 0
               ? null
@@ -877,7 +858,7 @@ class _BackupScreenState extends State<BackupScreen> {
           key: const Key('start-over'),
           icon: Icons.gpp_maybe_outlined,
           title: _startOverPending ? 'Finish starting over' : 'Start over on a new account',
-          detail: 'New keys; the old account is closed. Needs the recovery code.',
+          detail: Tx.newKeysTheOldAccountIs,
           onTap: _busy ? null : _startOver,
         ),
         UiRow(
@@ -898,34 +879,29 @@ class _BackupScreenState extends State<BackupScreen> {
     return [
       if (fp != null)
         UiRow(
-          key: const Key('sealed-on'),
+          key: Key(Tx.sealedOn),
           icon: Icons.lock_outline_rounded,
-          title: 'Sealed to reader $fp',
+          title: Tx.sealedToReaderX(fp),
           detail: SealedSettings.needsStartOver(s)
-              ? 'Not finished: what this vault backed up before is still readable with this phone\'s keys. Use '
-                  '"Start over on a new account" below; until then nothing is released.'
-              : 'New backups are sealed. This phone cannot read them back.',
+              ? Tx.notFinishedWhatThisVaultBacked
+              : Tx.newBackupsAreSealedThisPhone,
           chevron: false,
         ),
       if (offer != null)
         Padding(
-          key: const Key('sealed-offer'),
+          key: Key(Tx.sealedOffer),
           padding: const EdgeInsets.fromLTRB(Ui.gutter, 10, Ui.gutter, 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(
               offer['on'] == true
-                  ? 'A reader key was published for this backup with your recovery code. Fingerprint '
-                      '${offer['fp']}. Compare it with the one the reader on your computer shows. Seal this vault to it?\n\n'
-                      'Then this phone keeps nothing readable of what the backup holds (notes and favourites '
-                      'excepted), and cannot bring it back: only the reader can open it.'
-                  : 'The reader asked, with your recovery code, to stop sealing. New backups would be readable '
-                      'with this phone\'s keys again. What was sealed stays sealed.',
+                  ? Tx.aReaderKeyWasPublishedFor(offer['fp'])
+                  : Tx.theReaderAskedWithYourRecovery,
               style: Ui.detail(),
             ),
             const SizedBox(height: 8),
             Row(children: [
               TextButton(
-                key: const Key('sealed-accept'),
+                key: Key(Tx.sealedAccept),
                 onPressed: _busy
                     ? null
                     : () async {
@@ -935,7 +911,7 @@ class _BackupScreenState extends State<BackupScreen> {
                 child: Text(offer['on'] == true ? 'Seal to this key' : 'Stop sealing'),
               ),
               TextButton(
-                key: const Key('sealed-decline'),
+                key: Key(Tx.sealedDecline),
                 onPressed: _busy
                     ? null
                     : () async {
@@ -956,7 +932,7 @@ class _BackupScreenState extends State<BackupScreen> {
             ? 'Recent (added in the last ${KeepSettings.recentDays} days)'
             : 'Recent, at most ${formatBytes(k.capBytes!)} of originals',
         KeepMode.previewsOnly => 'Previews only',
-        KeepMode.nothing => 'Nothing (sealed)',
+        KeepMode.nothing => Tx.nothingSealed,
       };
 
   List<Widget> _keepRows(VaultSession s) {
@@ -976,17 +952,16 @@ class _BackupScreenState extends State<BackupScreen> {
           key: const Key('keep-hold'),
           padding: const EdgeInsets.fromLTRB(Ui.gutter, 6, Ui.gutter, 10),
           child: Text(
-            'Keeping less is off: an alarm about the backup server was raised. Nothing more is released until '
-            'you choose a setting again here.',
+            Tx.keepingLessIsOffAnAlarm,
             style: Ui.detail(color: Ui.alert),
           ),
         ),
       if (sealedItems > 0)
         UiRow(
-          key: const Key('sealed-count'),
+          key: Key(Tx.sealedCount),
           icon: Icons.lock_outline_rounded,
-          title: '$sealedItems ${sealedItems == 1 ? 'item' : 'items'} sealed',
-          detail: 'Only the reader on your computer can open ${sealedItems == 1 ? 'it' : 'them'}.',
+          title: Tx.xXSealed(sealedItems, sealedItems == 1 ? 'item' : 'items'),
+          detail: Tx.onlyTheReaderOnYourComputer(sealedItems == 1 ? 'it' : 'them'),
           chevron: false,
         ),
       if (released > 0)
@@ -994,29 +969,19 @@ class _BackupScreenState extends State<BackupScreen> {
           key: const Key('fetch-all'),
           icon: Icons.cloud_download_outlined,
           title: 'Fetch everything back',
-          detail: '$released ${released == 1 ? 'item has its' : 'items have their'} full size only in the backup.',
+          detail: Tx.xXFullSizeOnlyIn(released, released == 1 ? 'item has its' : 'items have their'),
           onTap: _busy ? null : _fetchAll,
         ),
     ];
   }
 
   /// What keeping less means, shown before it is turned on.
-  static const String keepWarning =
-      'The full size of each photo, video and recording the backup is shown to hold goes from this phone; '
-      'a smaller copy stays.\n\n'
-      'The backup server then holds the only full copy. It can lose it, or refuse to hand it back, and '
-      'nothing on this phone can stop that.\n\n'
-      'The smaller copies stay on the phone, so this saves space; it does not make the phone safer if it is '
-      'taken.\n\n'
-      'The vault file on the phone does not get smaller: the space is reused for new items.';
+  static final String keepWarning =
+      Tx.theFullSizeOfEachPhoto;
 
   /// What keeping less means in sealed mode.
-  static const String sealedKeepWarning =
-      'Once the backup is shown to hold an item, it goes from this phone. With "Nothing", no copy stays and its '
-      'title and thumbnail are cleared: only the reader on your computer can open it, and this phone can never '
-      'bring it back.\n\n'
-      'The backup server then holds the only copy here. If it loses it, the item is gone.\n\n'
-      'Notes and favourites are not sealed: they stay readable on this phone.';
+  static final String sealedKeepWarning =
+      Tx.onceTheBackupIsShownTo;
 
   Future<void> _chooseKeep(VaultSession s) async {
     final now = VaultSync.keepSettings(s);
@@ -1032,7 +997,7 @@ class _BackupScreenState extends State<BackupScreen> {
             if (!sealed) (KeepMode.everything, 'Everything', 'Every full size stays on this phone.'),
             (KeepMode.recent, 'Recent', 'Items added in the last ${KeepSettings.recentDays} days stay full size.'),
             (KeepMode.previewsOnly, 'Previews only', 'Smaller copies of photos, videos and recordings.'),
-            if (sealed) (KeepMode.nothing, 'Nothing', 'No copy, no title: only the reader can open them.'),
+            if (sealed) (KeepMode.nothing, 'Nothing', Tx.noCopyNoTitleOnlyThe),
           ])
             SimpleDialogOption(
               key: Key('keep-${m.name}'),
@@ -1124,24 +1089,19 @@ class _BackupScreenState extends State<BackupScreen> {
   /// See [RestoreSummary.sealed].
   static String _sealedNote(int n) => n == 0
       ? ''
-      : ' $n sealed ${n == 1 ? 'file is' : 'files are'} in the backup: only the reader on your computer can open '
-          '${n == 1 ? 'it' : 'them'}.';
+      : Tx.xSealedXInTheBackup(n, n == 1 ? 'file is' : 'files are', n == 1 ? 'it' : 'them');
 
   /// See [RestoreSummary.unreadable].
   static String _unreadableNote(int n) => n == 0
       ? ''
-      : ' $n ${n == 1 ? 'record' : 'records'} in the backup\'s log could not be read and '
-          '${n == 1 ? 'was' : 'were'} left out: something saved or deleted around then may be missing here.';
+      : Tx.xXInTheBackupS(n, n == 1 ? 'record' : 'records', n == 1 ? 'was' : 'were');
 
   Widget _resultCard(BackupSummary s) {
     if (s.queueFull) {
-      return _okCard('No connection, and the upload queue is full: '
-          '${s.queued == 0 ? 'nothing more was queued' : '${s.queued} ${s.queued == 1 ? 'item was' : 'items were'} queued'}. '
-          'The rest goes up the next time this vault is open with a signal.');
+      return _okCard(Tx.noConnectionAndTheUploadQueue(s.queued == 0 ? 'nothing more was queued' : '${s.queued} ${s.queued == 1 ? 'item was' : 'items were'} queued'));
     }
     if (s.queued > 0 && s.uploaded == 0) {
-      return _okCard('No connection: ${s.queued} ${s.queued == 1 ? 'item is' : 'items are'} queued, and go up '
-          'as soon as there is a signal, even with the vault locked.');
+      return _okCard(Tx.noConnectionXXQueuedAnd(s.queued, s.queued == 1 ? 'item is' : 'items are'));
     }
     final parts = <String>[
       '${s.uploaded} sent',
@@ -1150,8 +1110,7 @@ class _BackupScreenState extends State<BackupScreen> {
       if (s.removed > 0) '${s.removed} removed',
       if (s.waitingForWifi > 0) '${s.waitingForWifi} full-size ${s.waitingForWifi == 1 ? 'original waits' : 'originals wait'} for Wi-Fi',
       if (s.released > 0)
-        '${s.released} full-size ${s.released == 1 ? 'original is' : 'originals are'} now only in the backup '
-            '(${formatBytes(s.releasedBytes)})',
+        Tx.xFullSizeXNowOnly(s.released, s.released == 1 ? 'original is' : 'originals are', formatBytes(s.releasedBytes)),
       if (s.fetchedBack > 0) '${s.fetchedBack} brought back to this phone in full',
       if (s.noData > 0)
         '${s.noData} ${s.noData == 1 ? 'item was' : 'items were'} not sent: '
@@ -1159,18 +1118,15 @@ class _BackupScreenState extends State<BackupScreen> {
     ];
     final free = _freeInVault;
     return _okCard(
-      'Backup finished: ${parts.join(', ')}. '
-      '${formatBytes(s.wireBytes)} sent in ${s.elapsed.inSeconds} s.'
-      '${s.released > 0 && free != null ? ' The vault now has ${formatBytes(free)} free for new items; its file '
-          'on the phone keeps its size.' : ''}',
-      key: const Key('backup-result'),
+      Tx.backupFinishedXXSentIn(parts.join(', '), formatBytes(s.wireBytes), s.elapsed.inSeconds, s.released > 0 && free != null ? Tx.theVaultNowHasXFree(formatBytes(free)) : ''),
+      key: Key(Tx.backupResult),
     );
   }
 
   /// What the checks found wrong with the server, until the user says
   /// they have seen it.
   Widget _alarmCard(VaultSession s, BackupAlarm a) => Container(
-        key: Key('backup-alarm-${a.kind}'),
+        key: Key(Tx.backupAlarmX(a.kind)),
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
@@ -1188,7 +1144,7 @@ class _BackupScreenState extends State<BackupScreen> {
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
-              key: const Key('backup-alarm-dismiss'),
+              key: Key(Tx.backupAlarmDismiss),
               onPressed: _busy
                   ? null
                   : () async {
@@ -1219,15 +1175,15 @@ class _BackupScreenState extends State<BackupScreen> {
         final q = snap.data;
         final String line;
         if (!on) {
-          line = 'Off: backup runs only while the vault is open.';
+          line = Tx.offBackupRunsOnlyWhileThe;
         } else if (q == null) {
           // No queue of this vault's on the phone: never set up, or cleared
           // (another vault was opened, the stop code, "Clear cache").
-          line = 'On, but not set up on this phone right now. It is set up at the next backup with a connection.';
+          line = Tx.onButNotSetUpOn;
         } else if (q.count > 0) {
           line = 'On: ${formatBytes(q.bytes)} waiting for a signal.';
         } else {
-          line = 'On. With no signal, new things wait in a sealed queue and go up as soon as there is one, even locked.';
+          line = Tx.onWithNoSignalNewThings;
         }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1251,7 +1207,7 @@ class _BackupScreenState extends State<BackupScreen> {
               UiRow(
                 key: const Key('stop-code'),
                 icon: Icons.front_hand_outlined,
-                title: VaultSync.hasStopCode(s) ? 'Change the stop code' : 'Set a stop code',
+                title: VaultSync.hasStopCode(s) ? Tx.changeTheStopCode : Tx.setAStopCode,
                 onTap: _busy ? null : () => _setStopCode(s),
               ),
             ],
@@ -1268,10 +1224,8 @@ class _BackupScreenState extends State<BackupScreen> {
     // Typed on the lock screen's keypad, so set on the same keypad.
     final result = await askNewPin(
       context,
-      title: 'Stop code',
-      hint: 'If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its '
-          'login are wiped. Your vault and your backup stay as they are. "Clear cache" in the gallery\'s menu '
-          'does the same. Uploading while locked starts again the next time this vault backs up with a connection.',
+      title: Tx.stopCode,
+      hint: Tx.ifYouTypeThisCodeOn,
       minLength: 6,
       allowRemove: had,
     );
@@ -1284,10 +1238,10 @@ class _BackupScreenState extends State<BackupScreen> {
       final inForce = await _sync.setStopCode(s, result.isEmpty ? null : result).whenComplete(() => CryptoPrimitives.wipe(result));
       if (mounted) {
         setState(() => _note = result.isEmpty
-            ? 'Stop code removed.'
+            ? Tx.stopCodeRemoved
             : inForce
-                ? 'Stop code set.'
-                : 'Stop code saved. It works once the upload queue is set up: after the next backup with a connection.');
+                ? Tx.stopCodeSet
+                : Tx.stopCodeSavedItWorksOnce);
       }
     } on CredentialInUseException {
       // Saying why would tell whoever tried that the code opens something.
@@ -1331,13 +1285,9 @@ Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => s
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text('Files only the old backup has'),
+        title: Text(Tx.filesOnlyTheOldBackupHas),
         content: Text(
-          'The old backup holds $count ${count == 1 ? 'file' : 'files'} that ${count == 1 ? 'is' : 'are'} not on '
-          'this phone, saved by ${count == 1 ? 'a phone' : 'phones'} you have revoked. Starting over closes the '
-          'old backup and deletes what it holds.\n\n'
-          'Bring them back into this vault too: they may include what a phone in the wrong hands added, so '
-          'look at them afterwards. Leave them: they are deleted with the old backup, for good.',
+          Tx.theOldBackupHoldsXX(count, count == 1 ? 'file' : 'files', count == 1 ? 'is' : 'are', count == 1 ? 'a phone' : 'phones'),
           style: Ui.detail(color: Ui.ink2),
         ),
         actions: [
@@ -1367,12 +1317,9 @@ Future<bool> showWithoutOldHistoryDialog(BuildContext context) async =>
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        title: const Text("The old backup can't be checked"),
+        title: Text(Tx.theOldBackupCanTBe),
         content: Text(
-          "The old backup's history did not pass its checks: the server shows an older or changed history "
-          'than this phone saw before. Nothing can be brought back from it.\n\n'
-          'If you go on, what this phone holds moves to the new account, and anything that only the old '
-          'backup holds is lost when it is closed.',
+          Tx.theOldBackupSHistoryDid,
           style: Ui.detail(color: Ui.ink2),
         ),
         actions: [
@@ -1427,7 +1374,7 @@ class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
   Widget build(BuildContext context) => AlertDialog(
         // Scrolls: with the keyboard up, a long explanation doesn't fit.
         scrollable: true,
-        title: const Text('Recovery code'),
+        title: Text(Tx.recoveryCode),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1435,7 +1382,7 @@ class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
             Text(widget.why, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
             const SizedBox(height: 12),
             TextField(
-              key: const Key('recovery-input'),
+              key: Key(Tx.recoveryInput),
               controller: _c,
               autocorrect: false,
               enableSuggestions: false,
@@ -1457,11 +1404,11 @@ class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
           TextButton(
-            key: const Key('recovery-ok'),
+            key: Key(Tx.recoveryOk),
             onPressed: () {
               final secret = VaultSync.parseRecoverySecret(_c.text);
               if (secret == null) {
-                setState(() => _problem = 'That is not a recovery code (16 groups of 4).');
+                setState(() => _problem = Tx.thatIsNotARecoveryCode);
                 return;
               }
               Navigator.pop(context, secret);
@@ -1518,7 +1465,7 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
   Widget _field(int i) => Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: TextField(
-          key: Key('recovery-group-$i'),
+          key: Key(Tx.recoveryGroupX(i)),
           controller: _typed[i],
           autocorrect: false,
           enableSuggestions: false,
@@ -1551,9 +1498,7 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
               ? [
                   Text(
                     widget.intro ??
-                        'This recovery code is the only way to get your backup onto a new phone, '
-                            'or to cut off a phone that was taken. It is never stored on this phone. '
-                            'Write it on paper and keep it away from the phone.',
+                        Tx.thisRecoveryCodeIsTheOnly,
                     style: AppFonts.ui(fontSize: 13, color: Ui.ink2),
                   ),
                   const SizedBox(height: 16),
@@ -1572,7 +1517,7 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
                     // screen, and this code can delete the backup.
                     child: HiddenCode(
                       widget.code,
-                      key: const Key('recovery-code'),
+                      key: Key(Tx.recoveryCode2),
                       style: AppFonts.firaCode(fontSize: 15, color: Ui.ink, height: 1.7),
                     ),
                   ),
@@ -1595,7 +1540,7 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
                 child: Text('Cancel', style: AppFonts.ui(color: Ui.ink2)),
               ),
               ElevatedButton(
-                key: const Key('recovery-written'),
+                key: Key(Tx.recoveryWritten),
                 style: _primary,
                 onPressed: () => setState(() => _checking = true),
                 child: Text('I wrote it down', style: AppFonts.ui(fontWeight: FontWeight.w500)),
@@ -1607,7 +1552,7 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
                 child: Text('Show the code again', style: AppFonts.ui(color: Ui.ink2)),
               ),
               ElevatedButton(
-                key: const Key('recovery-confirm'),
+                key: Key(Tx.recoveryConfirm),
                 style: _primary,
                 onPressed: _matches ? () => Navigator.pop(context, true) : null,
                 child: Text('Confirm', style: AppFonts.ui(fontWeight: FontWeight.w500)),
@@ -1665,13 +1610,11 @@ class _InviteDialogState extends State<_InviteDialog> {
 /// Stage 4d: said before "Start over" when an erase order has not reached
 /// its phone yet.
 String? startOverOrderNote(List<BackupDevice> devices) {
-  if (devices.any((d) => d.eraseStatus == EraseStatus.ordered)) {
-    return 'An erase order for another phone has not reached it yet. That phone can still receive it after the '
-        'old account is closed, but you will not see a confirmation for it.';
+  if (devices.any((d) => d.eraseStatus == OrderStatus.ordered)) {
+    return Tx.anEraseOrderForAnotherPhone;
   }
-  if (devices.any((d) => d.eraseStatus == EraseStatus.delivered)) {
-    return 'Another phone received an erase order but has not confirmed it yet. Once the old account is closed, '
-        'you will not see its confirmation.';
+  if (devices.any((d) => d.eraseStatus == OrderStatus.delivered)) {
+    return Tx.anotherPhoneReceivedAnEraseOrder;
   }
   return null;
 }

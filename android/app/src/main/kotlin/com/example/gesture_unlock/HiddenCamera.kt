@@ -98,14 +98,14 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
 
     // ─── What the service asks for ─────────────────────────────────
 
-    /** Takes one photo and stages it for [vaultKey]. Returns at once; [onDone] says whether it was staged. */
-    fun photo(vaultKey: ByteArray, onDone: (Boolean) -> Unit = {}) {
+    /** Takes one photo and stages it for [recKey]. Returns at once; [onDone] says whether it was staged. */
+    fun photo(recKey: ByteArray, onDone: (Boolean) -> Unit = {}) {
         ops.execute {
             var ok = false
             try {
                 openIfNeeded()
                 val jpeg = capture()
-                stage(vaultKey, jpeg)
+                stage(recKey, jpeg)
                 jpeg.fill(0)
                 photos++
                 lastError = null
@@ -121,10 +121,10 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     }
 
     /**
-     * Starts a video for [vaultKey], with sound if [withMic]. [onResult]
+     * Starts a video for [recKey], with sound if [withMic]. [onResult]
      * gets whether it started; [onEnded] runs if it later ends on its own.
      */
-    fun startVideo(vaultKey: ByteArray, withMic: Boolean, onResult: (Boolean) -> Unit) {
+    fun startVideo(recKey: ByteArray, withMic: Boolean, onResult: (Boolean) -> Unit) {
         ops.execute {
             var rec: VideoRecorder? = null
             try {
@@ -135,7 +135,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
                 val mic = withMic &&
                     ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                rec = VideoRecorder(stagingDir, vaultKey, videoSize, captureRotation(), mic, bootClock, null)
+                rec = VideoRecorder(stagingDir, recKey, videoSize, captureRotation(), mic, bootClock, null)
                 activeVideo = rec.file
                 rec.prepare()
                 val snap = ImageReader.newInstance(videoSize.width, videoSize.height, ImageFormat.JPEG, 2)
@@ -425,12 +425,12 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     }
 
     /** Seals one JPEG to the vault's key as a staged file of its own. */
-    private fun stage(vaultKey: ByteArray, jpeg: ByteArray) {
+    private fun stage(recKey: ByteArray, jpeg: ByteArray) {
         val name = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } + ".bin"
         val file = File(stagingDir, name)
         activeFile = file
         try {
-            val w = SegmentWriter(file, vaultKey)
+            val w = SegmentWriter(file, recKey)
             try {
                 w.pending.write(
                     ByteBuffer.allocate(13).put(RecordingFormat.REC_PHOTO.toByte())

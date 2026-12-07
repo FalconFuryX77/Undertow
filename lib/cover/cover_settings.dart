@@ -55,12 +55,12 @@ class CoverSettings extends ChangeNotifier {
   final CoverStore store;
   CoverSettings(this.store);
 
-  CoverTheme _theme = CoverTheme.night;
+  GalleryTheme _theme = GalleryTheme.night;
   List<int>? _door;
   Skin _skin = Skin.defaultSkin;
   bool _loaded = false;
 
-  CoverTheme get theme => _theme;
+  GalleryTheme get theme => _theme;
 
   /// The strip order, or null for the default (three taps on the title).
   List<int>? get doorOrder => _door == null ? null : List.unmodifiable(_door!);
@@ -75,7 +75,7 @@ class CoverSettings extends ChangeNotifier {
 
   Future<void> load({bool askSkin = true}) async {
     try {
-      _theme = CoverTheme.byName(await store.read(themeKey));
+      _theme = GalleryTheme.byName(await store.read(themeKey));
       _door = StripDoor.decode(await store.read(doorKey));
     } catch (_) {
       // A store that can't be read leaves the defaults.
@@ -89,7 +89,7 @@ class CoverSettings extends ChangeNotifier {
     }
   }
 
-  Future<void> setTheme(CoverTheme t) async {
+  Future<void> setTheme(GalleryTheme t) async {
     _theme = t;
     notifyListeners();
     await store.write(themeKey, t.name);

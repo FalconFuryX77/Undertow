@@ -120,7 +120,7 @@ void main() {
       await until(t, () => find.byKey(const Key('cover-item-0')).evaluate().isNotEmpty, 'the grid');
       expect(find.text('Pictures'), findsOneWidget);
       expect(find.text('Today'), findsOneWidget);
-      for (final theme in CoverTheme.values) {
+      for (final theme in GalleryTheme.values) {
         await CoverSettings.instance.setTheme(theme);
         await t.pump(const Duration(seconds: 1));
         await shot(t, 'gallery-${theme.name}');

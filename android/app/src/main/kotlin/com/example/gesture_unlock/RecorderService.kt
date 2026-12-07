@@ -505,7 +505,7 @@ class RecorderService : Service() {
 
     // ─── Recording ──────────────────────────────────────────────────
 
-    private fun startRecording(vaultKey: ByteArray): Boolean {
+    private fun startRecording(recKey: ByteArray): Boolean {
         if (recording) {
             // Still finishing the last recording: refuse visibly rather than
             // pretend to start (it ends within a few seconds).
@@ -513,7 +513,7 @@ class RecorderService : Service() {
                 lastError = "microphone busy"
                 return false
             }
-            if (recordingKeyId == keyId(vaultKey)) return true
+            if (recordingKeyId == keyId(recKey)) return true
             // Another vault's recording holds the microphone. Say so the way
             // any busy microphone would, without naming who has it.
             lastError = "microphone busy"
@@ -525,7 +525,7 @@ class RecorderService : Service() {
         }
         val t = RecorderThread(
             stagingDir(this),
-            vaultKey,
+            recKey,
             framesPerFile = rotateFrames,
             legacyV1 = legacyV1,
             onFile = { file -> activeFile = file },
@@ -533,7 +533,7 @@ class RecorderService : Service() {
         )
         lastError = null
         worker = t
-        recordingKeyId = keyId(vaultKey)
+        recordingKeyId = keyId(recKey)
         startedAtMs = System.currentTimeMillis()
         recording = true
         acquireWakeLock()
@@ -591,7 +591,7 @@ class RecorderService : Service() {
  */
 class RecorderThread(
     private val dir: File,
-    private val vaultKey: ByteArray,
+    private val recKey: ByteArray,
     private val framesPerFile: Int = FRAMES_PER_FILE,
     private val legacyV1: Boolean = false,
     private val onFile: (File) -> Unit,
@@ -618,7 +618,7 @@ class RecorderThread(
         // Marked active before it exists, so it's never offered for import
         // while it's being written.
         onFile(file)
-        return RecordingWriter(file, vaultKey, legacyV1)
+        return RecordingWriter(file, recKey, legacyV1)
     }
 
     override fun run() {

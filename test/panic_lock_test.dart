@@ -20,7 +20,7 @@ import 'support/pins.dart';
 VaultItem _meta(String id) => VaultItem(
       id: id,
       title: id,
-      category: VaultCategory.document,
+      category: ItemKind.document,
       mimeType: 'application/octet-stream',
       fileSizeBytes: 0,
       createdAt: DateTime(2026),

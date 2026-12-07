@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -51,7 +52,7 @@ class _CurrentPinDialogState extends State<_CurrentPinDialog> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text("Type this vault's PIN to continue.", style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+            Text(Tx.typeThisVaultSPinTo, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
             const SizedBox(height: 16),
             PinField(key: const Key('confirm-pin'), buffer: _pin, hint: 'PIN'),
             const SizedBox(height: 12),

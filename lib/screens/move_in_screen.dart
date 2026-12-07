@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -96,7 +97,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final code = VaultMover.parseCode(_code.text);
     final copy = _copy;
     if (code == null || copy == null) {
-      setState(() => _error = 'Enter the transfer code: 8 groups of 4 characters.');
+      setState(() => _error = Tx.enterTheTransferCodeGroupsOf);
       return;
     }
     try {
@@ -113,9 +114,9 @@ class _MoveInScreenState extends State<MoveInScreen> {
           ..addAll([for (var i = 0; i < n; i++) PinBuffer()]);
       });
     } on FormatException {
-      setState(() => _error = "That transfer code doesn't open this file.");
+      setState(() => _error = Tx.thatTransferCodeDoesnTOpen);
     } catch (e) {
-      setState(() => _error = "This file isn't a moved vault, or it's damaged.");
+      setState(() => _error = Tx.thisFileIsnTAMoved);
     }
   }
 
@@ -132,7 +133,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
     for (var i = 0; i < _pins.length; i++) {
       for (var j = i + 1; j < _pins.length; j++) {
         if (_pins[i].sameAs(_pins[j])) {
-          setState(() => _error = 'Each vault needs its own PIN.');
+          setState(() => _error = Tx.eachVaultNeedsItsOwnPin);
           return;
         }
       }
@@ -155,20 +156,20 @@ class _MoveInScreenState extends State<MoveInScreen> {
       );
       rootNavigatorKey.currentState?.push(
         MaterialPageRoute(
-          settings: const RouteSettings(name: '${vaultRoutePrefix}home'),
+          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
           builder: (_) => const VaultHomeScreen(),
         ),
       );
     } on CredentialInUseException {
       setState(() {
         _busy = false;
-        _error = 'Each vault needs its own PIN.';
+        _error = Tx.eachVaultNeedsItsOwnPin;
       });
     } catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'The vault could not be moved in: $e';
+          _error = Tx.theVaultCouldNotBeMoved(e);
         });
       }
     } finally {
@@ -214,16 +215,15 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final step = _copy == null ? 1 : (_vaults == null ? 2 : 3);
     final title = switch (step) {
       1 => 'Choose the moved file',
-      2 => 'Enter the transfer code',
-      _ => n == 1 ? 'Set a PIN' : 'Set a PIN for each vault',
+      2 => Tx.enterTheTransferCode,
+      _ => n == 1 ? 'Set a PIN' : Tx.setAPinForEachVault,
     };
     final detail = switch (step) {
       1 => 'The file made with "Move to another phone or app" on the other phone or app.',
       2 => 'The code that was shown once, when the file was made.',
       _ => n == 1
-          ? 'For the vault on this phone. It can be the old one, if it has at least ${PinPolicy.minLength} digits.'
-          : 'This file holds $n vaults: the one it was moved from, and its decoy. They can keep their old PINs '
-              'if those have at least ${PinPolicy.minLength} digits.',
+          ? Tx.forTheVaultOnThisPhone(PinPolicy.minLength)
+          : Tx.thisFileHoldsXVaultsThe(n, PinPolicy.minLength),
     };
     return Scaffold(
       appBar: AppBar(
@@ -239,7 +239,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Move a vault here  ·  $step of 3', style: Ui.data()),
+              Text(Tx.moveAVaultHereXOf(step), style: Ui.data()),
               const SizedBox(height: 14),
               Text(title, style: Ui.title()),
               const SizedBox(height: 10),
@@ -257,7 +257,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
                     child: PinField(
                       key: Key('move-in-pin-$i'),
                       buffer: _pins[i],
-                      hint: i == 0 ? 'PIN for the vault' : (i == 1 ? 'PIN for its decoy' : 'PIN for decoy $i'),
+                      hint: i == 0 ? Tx.pinForTheVault : (i == 1 ? Tx.pinForItsDecoy : Tx.pinForDecoyX(i)),
                       active: _typing == i,
                       onTap: () {
                         FocusScope.of(context).unfocus();

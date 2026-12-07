@@ -33,7 +33,7 @@ VaultItem note(String id, String title, String text) {
   return VaultItem(
     id: id,
     title: title,
-    category: VaultCategory.note,
+    category: ItemKind.note,
     mimeType: 'text/plain',
     fileSizeBytes: 0,
     createdAt: now,

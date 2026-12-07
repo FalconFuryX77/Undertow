@@ -32,7 +32,7 @@ Uint8List noise(int n, int seed) {
 VaultItem note(String id, String text) => VaultItem(
       id: id,
       title: id,
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: DateTime(2026, 12, 1),

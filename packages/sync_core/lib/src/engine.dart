@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -134,7 +135,7 @@ class BackupVersion {
 /// belongs to is not backed up, and the backup can't be trusted to hold it.
 class UntrustedPieceException extends IntegrityException {
   final String pieceId;
-  UntrustedPieceException(this.pieceId, String why) : super('piece $pieceId on the server is not what this phone sealed: $why');
+  UntrustedPieceException(this.pieceId, String why) : super(Tx.pieceXOnTheServerIs(pieceId, why));
 }
 
 /// What [SyncEngine.prune] did.
@@ -307,8 +308,7 @@ class BackupReport {
   double get overhead => payloadBytes == 0 ? 1 : wireBytes / payloadBytes;
   @override
   String toString() =>
-      'backup $fileId: $piecesUploaded/$piecesTotal pieces sent, ${wireBytes}B on the wire for ${payloadBytes}B '
-      '(${overhead.toStringAsFixed(2)}x), $retries retr${retries == 1 ? 'y' : 'ies'}, ${elapsed.inMilliseconds} ms';
+      Tx.backupXXXPiecesSent(fileId, piecesUploaded, piecesTotal, wireBytes, payloadBytes, overhead.toStringAsFixed(2), retries, retries == 1 ? 'y' : 'ies', elapsed.inMilliseconds);
 }
 
 /// Uploads files as encrypted pieces + manifest + log record, resuming from
@@ -368,7 +368,7 @@ class SyncEngine {
       return Manifest(file: file, version: version, parent: parent, meta: meta, size: size, mac: mac, pieces: pieces);
     }
     final sm = base64.encode(await sealMeta(keys, to, file, version, meta));
-    return Manifest(file: file, version: version, parent: parent, meta: const {'sealed': 1}, size: size, mac: mac, pieces: pieces, sm: sm);
+    return Manifest(file: file, version: version, parent: parent, meta: {Tx.sealed: 1}, size: size, mac: mac, pieces: pieces, sm: sm);
   }
 
   /// A version's details (title, type, dates, tags): from the manifest, or
@@ -377,7 +377,7 @@ class SyncEngine {
   Future<Map<String, dynamic>> metaOf(Manifest m) async {
     final sm = m.sm;
     if (sm == null) return m.meta;
-    if (codec.readers.isEmpty) throw SealedException('${m.file} is sealed to a reader key');
+    if (codec.readers.isEmpty) throw SealedException(Tx.xIsSealedToAReader(m.file));
     return openMeta(keys, codec.readers, m.file, m.version, base64.decode(sm));
   }
 
@@ -1481,7 +1481,7 @@ class SyncEngine {
     final j = await journal.load();
     final jobs = (j['jobs'] as Map?)?.cast<String, dynamic>() ?? {};
     var job = (jobs[fileId] as Map?)?.cast<String, dynamic>();
-    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId was never backed up from this phone');
+    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, Tx.xWasNeverBackedUpFrom(fileId));
     final resuming = job['state'] != 'committed' && job['metaOnly'] == true && jsonEncode(job['meta']) == jsonEncode(meta);
     if (!resuming && job['state'] != 'committed') {
       throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId is not committed');
@@ -1504,7 +1504,7 @@ class SyncEngine {
         final m = await manifestOf(heads.single.manifestId);
         return ReleaseProof(heads.single.manifestId, heads.single.version, m.mac, m.size);
       }
-      throw MetaOnlyRefused(MetaOnlyRefusal.moved, '$fileId changed in the backup since this phone committed it');
+      throw MetaOnlyRefused(MetaOnlyRefusal.moved, Tx.xChangedInTheBackupSince(fileId));
     }
     final old = await manifestOf(heads.single.manifestId);
     final missing = await _withRetry(() => api.missing([for (final p in old.pieces) p.$1]), () {});
@@ -1685,8 +1685,8 @@ class SyncEngine {
   }) async {
     final all = await history();
     final mine = all[fileId];
-    if (mine == null) throw StateError('the backup has never held $fileId');
-    if (mine.any((v) => v.retired == null)) throw StateError('$fileId is still current in the backup');
+    if (mine == null) throw StateError(Tx.theBackupHasNeverHeldX(fileId));
+    if (mine.any((v) => v.retired == null)) throw StateError(Tx.xIsStillCurrentInThe(fileId));
     final manifests = [
       for (final vs in all.values)
         for (final v in vs) v.manifestId,
@@ -1715,7 +1715,7 @@ class SyncEngine {
   /// the whole-file MAC checked *before* the last piece is handed out, so a
   /// consumer that stops at the file's size never accepts a bad file.
   Stream<Uint8List> contentOf(Manifest m) async* {
-    if (m.isSealed && codec.readers.isEmpty) throw SealedException('${m.file} is sealed to a reader key');
+    if (m.isSealed && codec.readers.isEmpty) throw SealedException(Tx.xIsSealedToAReader(m.file));
     final macSink = await Hmac.sha256().newMacSink(secretKey: SecretKeyData(keys.id));
     var total = 0;
     for (var i = 0; i < m.pieces.length; i++) {

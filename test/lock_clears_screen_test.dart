@@ -14,7 +14,7 @@ void main() {
       home: const Scaffold(body: Text('cover')),
     ));
     rootNavigatorKey.currentState!.push(MaterialPageRoute<void>(
-      settings: const RouteSettings(name: '${vaultRoutePrefix}home'),
+      settings: RouteSettings(name: '${vaultRoutePrefix}home'),
       builder: (ctx) => Scaffold(
         body: TextButton(
           onPressed: () => ScaffoldMessenger.of(ctx).showSnackBar(

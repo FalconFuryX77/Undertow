@@ -14,7 +14,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Channel `app.vault/move`: copies the (encrypted) vault file to and from a
+ * Channel `app.media/copy`: copies the (encrypted) vault file to and from a
  * place the user picks with Android's document picker, for moving a vault
  * to another phone or app. Streams in 1 MiB blocks, so any size works, and
  * reports progress for a progress bar.
@@ -145,7 +145,7 @@ class FileMover(private val activity: Activity) {
                 val buf = ByteArray(1 shl 20)
                 var pos = 0L
                 while (true) {
-                    if (cancelled.get()) throw IllegalStateException("cancelled: the vault was locked")
+                    if (cancelled.get()) throw IllegalStateException(Tx.cancelledTheVaultWasLocked)
                     val n = inp.read(buf)
                     if (n < 0) break
                     // Put the patch in the copy only, where it falls in this block.

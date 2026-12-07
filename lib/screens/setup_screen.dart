@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -95,7 +96,7 @@ class _SetupScreenState extends State<SetupScreen> {
         return;
       }
       if (VaultSync.parseRecoverySecret(_code.text) == null) {
-        setState(() => _errorMessage = 'Enter the recovery code: 16 groups of 4 characters.');
+        setState(() => _errorMessage = Tx.enterTheRecoveryCodeGroupsOf);
         return;
       }
       if (_restoreInto != null) {
@@ -198,7 +199,7 @@ class _SetupScreenState extends State<SetupScreen> {
       _busy = true;
       _errorMessage = null;
       _progress = null;
-      _progressText = 'Finding your backup…';
+      _progressText = Tx.findingYourBackup;
     });
     void progress(int done, int total, String title) {
       unlock.onUserActivity();
@@ -218,8 +219,7 @@ class _SetupScreenState extends State<SetupScreen> {
       if (r.failed.isNotEmpty) {
         setState(() {
           _busy = false;
-          _errorMessage = '${r.failed.length} files could not be restored. Try again, or open the vault and '
-              'restore them later from Backup.';
+          _errorMessage = Tx.xFilesCouldNotBeRestored(r.failed.length);
         });
         return;
       }
@@ -278,8 +278,7 @@ class _SetupScreenState extends State<SetupScreen> {
       } on SyncSetupException catch (e) {
         problem = e.message;
       } catch (e) {
-        problem = 'That could not be done now ($e). Nothing was changed. You can choose again, or later in '
-            'Backup › Phones.';
+        problem = Tx.thatCouldNotBeDoneNow(e);
       }
     }
   }
@@ -293,7 +292,7 @@ class _SetupScreenState extends State<SetupScreen> {
       );
       rootNavigatorKey.currentState?.push(
         MaterialPageRoute(
-          settings: const RouteSettings(name: '${vaultRoutePrefix}home'),
+          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
           builder: (_) => const VaultHomeScreen(),
         ),
       );
@@ -302,7 +301,7 @@ class _SetupScreenState extends State<SetupScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final title = _restore ? 'Restore from a backup' : 'Set your vault PIN';
+    final title = _restore ? Tx.restoreFromABackup : Tx.setYourVaultPin;
     return Scaffold(
       appBar: AppBar(),
       body: SafeArea(
@@ -314,31 +313,28 @@ class _SetupScreenState extends State<SetupScreen> {
               Row(children: [
                 Icon(_restore ? Icons.cloud_download_outlined : Icons.lock_outline_rounded, size: 20, color: Ui.ink2),
                 const SizedBox(width: 8),
-                Text(_restore ? 'Restore' : 'New vault', style: Ui.label()),
+                Text(_restore ? 'Restore' : Tx.newVault, style: Ui.label()),
               ]),
               const SizedBox(height: 14),
               Text(title, style: Ui.title()),
               const SizedBox(height: 10),
               Text(
                 _restore
-                    ? 'Enter the backup server and your recovery code, then a PIN for the vault on this phone '
-                        '(it can differ from the old one).'
-                    : 'This PIN encrypts your files, so there is no reset if you forget it. '
-                        'Use $_minPinLen to ${PinPolicy.maxNewLength} characters. Letters and symbols ("abc" on '
-                        'the keypad) make it much stronger than digits alone.',
+                    ? Tx.enterTheBackupServerAndYour
+                    : Tx.thisPinEncryptsYourFilesSo(_minPinLen, PinPolicy.maxNewLength),
                 style: Ui.body(color: Ui.ink2, size: 15),
               ),
               const SizedBox(height: 28),
               if (_restore) ...[
                 _plainField(_server, 'Server address (https://…)', 'restore-server', TextInputType.url),
                 const SizedBox(height: 12),
-                _plainField(_code, 'Recovery code', 'restore-code', TextInputType.visiblePassword, lines: 2),
+                _plainField(_code, Tx.recoveryCode, 'restore-code', TextInputType.visiblePassword, lines: 2),
                 const SizedBox(height: 8),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   value: _tor,
                   onChanged: _busy ? null : (v) => setState(() => _tor = v),
-                  title: Text('Connect through Tor (Orbot)', style: Ui.body(size: 15)),
+                  title: Text(Tx.connectThroughTorOrbot, style: Ui.body(size: 15)),
                 ),
                 const SizedBox(height: 8),
               ],
@@ -380,9 +376,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ]),
                 const SizedBox(height: 8),
                 Text(
-                  'The vault takes this space at once, filled with random data, so its size does not show how much '
-                  'is in it. When full it grows by 256 MB and never shrinks. A small vault grows sooner, and each '
-                  'time it grows shows that more was stored.',
+                  Tx.theVaultTakesThisSpaceAt,
                   key: const Key('setup-size-note'),
                   style: Ui.detail(color: Ui.ink3),
                 ),
@@ -421,18 +415,18 @@ class _SetupScreenState extends State<SetupScreen> {
                   child: Text(
                     _restoreInto != null
                         ? 'Try again'
-                        : (!_typingConfirm ? 'Next' : (_restore ? 'Restore vault' : 'Create vault')),
+                        : (!_typingConfirm ? 'Next' : (_restore ? Tx.restoreVault : Tx.createVault)),
                     key: const Key('setup-submit'),
                   ),
                 ),
               ),
               const SizedBox(height: 18),
               if (_restoreInto != null)
-                _link(Icons.lock_open_outlined, 'Open the vault and restore later', () => _open(_restoreInto!))
+                _link(Icons.lock_open_outlined, Tx.openTheVaultAndRestoreLater, () => _open(_restoreInto!))
               else
                 _link(
                   _restore ? Icons.add_rounded : Icons.cloud_download_outlined,
-                  _restore ? 'Start an empty vault instead' : 'Restore from a backup instead',
+                  _restore ? Tx.startAnEmptyVaultInstead : Tx.restoreFromABackupInstead,
                   () => setState(() {
                     _restore = !_restore;
                     _errorMessage = null;
@@ -442,14 +436,13 @@ class _SetupScreenState extends State<SetupScreen> {
               if (_restoreInto == null && !_restore)
                 _link(
                   Icons.drive_file_move_outline,
-                  'Move a vault here from another phone or app',
+                  Tx.moveAVaultHereFromAnother,
                   () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoveInScreen())),
                   key: const Key('setup-move-in'),
                 ),
               const SizedBox(height: 18),
               Text(
-                'Later, in Settings. Decoy PIN: opens a second vault. Duress PIN: erases everything on this phone; '
-                'nothing opens.',
+                Tx.laterInSettingsDecoyPinOpens,
                 key: const Key('setup-pins-note'),
                 style: Ui.detail(color: Ui.ink3),
               ),

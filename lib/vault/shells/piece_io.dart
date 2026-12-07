@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -85,7 +86,7 @@ class FolderShellHost implements ShellHost {
   final int count;
   FolderShellHost(this.dir, {this.count = 10});
 
-  Directory folder(int shell) => Directory('${dir.path}/shell$shell');
+  Directory folder(int shell) => Directory(Tx.xShellX(dir.path, shell));
   File file(int shell) => File('${folder(shell).path}/store.bin');
 
   void install(int shell) => folder(shell).createSync(recursive: true);

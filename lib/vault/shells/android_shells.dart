@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -9,7 +10,7 @@ import 'shell_apps.dart';
 /// The bundled shell apps on the phone (Shells.kt): which are installed,
 /// opening one's file, installing one through Android's installer.
 class AndroidShellHost implements ShellHost {
-  static const MethodChannel _ch = MethodChannel('app.vault/shells');
+  static const MethodChannel _ch = MethodChannel('app.media/packs');
 
   const AndroidShellHost();
 
@@ -65,14 +66,14 @@ class FdPieceIo implements PieceIo {
   static Pointer<Uint8> get _b => _buf ??= _malloc(_bufSize);
 
   void _check() {
-    if (_closed) throw const FileSystemException('shell file closed');
+    if (_closed) throw FileSystemException(Tx.shellFileClosed);
   }
 
   @override
   int length() {
     _check();
     final n = _lseek(fd, 0, 2 /* SEEK_END */);
-    if (n < 0) throw const FileSystemException('shell file: size');
+    if (n < 0) throw FileSystemException(Tx.shellFileSize);
     return n;
   }
 
@@ -83,7 +84,7 @@ class FdPieceIo implements PieceIo {
     while (got < buf.length) {
       final want = buf.length - got < _bufSize ? buf.length - got : _bufSize;
       final n = _pread(fd, _b, want, offset + got);
-      if (n < 0) throw const FileSystemException('shell file: read');
+      if (n < 0) throw FileSystemException(Tx.shellFileRead);
       if (n == 0) break;
       buf.setRange(got, got + n, _b.asTypedList(n));
       got += n;
@@ -103,7 +104,7 @@ class FdPieceIo implements PieceIo {
       var w = 0;
       while (w < n) {
         final r = _pwrite(fd, _b + w, n - w, offset + done + w);
-        if (r <= 0) throw const FileSystemException('shell file: write');
+        if (r <= 0) throw FileSystemException(Tx.shellFileWrite);
         w += r;
       }
       done += n;
@@ -113,13 +114,13 @@ class FdPieceIo implements PieceIo {
   @override
   void truncate(int length) {
     _check();
-    if (_ftruncate(fd, length) != 0) throw const FileSystemException('shell file: truncate');
+    if (_ftruncate(fd, length) != 0) throw FileSystemException(Tx.shellFileTruncate);
   }
 
   @override
   void sync() {
     _check();
-    if (_fsync(fd) != 0) throw const FileSystemException('shell file: sync');
+    if (_fsync(fd) != 0) throw FileSystemException(Tx.shellFileSync);
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -99,11 +100,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('This vault was rolled back'),
-        content: const Text(
-          'The vault file is older than the last version this phone saved. Someone may have put back '
-          'an earlier copy of it, which would undo recent changes (new files, deletions, a PIN change). '
-          'Check that nothing is missing, and that files you deleted are gone.',
+        title: Text(Tx.thisVaultWasRolledBack),
+        content: Text(
+          Tx.theVaultFileIsOlderThan,
           key: Key('rollback-warning'),
         ),
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
@@ -154,7 +153,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Text('Add to the vault', style: Ui.heading()),
+                child: Text(Tx.addToTheVault, style: Ui.heading()),
               ),
               UiRow(
                 icon: Icons.photo_camera_outlined,
@@ -165,7 +164,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      settings: const RouteSettings(name: '${vaultRoutePrefix}camera'),
+                      settings: RouteSettings(name: '${vaultRoutePrefix}camera'),
                       builder: (_) => const CameraScreen(),
                     ),
                   );
@@ -174,7 +173,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               UiRow(
                 icon: Icons.mic_none_rounded,
                 title: 'Record audio',
-                detail: 'Encrypted as it records',
+                detail: Tx.encryptedAsItRecords,
                 chevron: false,
                 onTap: () => go(ctx, () {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => const RecorderScreen()));
@@ -188,7 +187,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                 onTap: () => go(ctx, () {
                   Navigator.push(
                     context,
-                    MaterialPageRoute(builder: (_) => const NoteEditorScreen(category: VaultCategory.note)),
+                    MaterialPageRoute(builder: (_) => const NoteEditorScreen(category: ItemKind.note)),
                   );
                 }),
               ),
@@ -201,7 +200,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                 title: 'Photos and videos',
                 detail: 'From this phone',
                 chevron: false,
-                onTap: () => go(ctx, () => _pickAndImportFile(FileType.media, null, VaultCategory.image)),
+                onTap: () => go(ctx, () => _pickAndImportFile(FileType.media, null, ItemKind.image)),
               ),
               UiRow(
                 icon: Icons.description_outlined,
@@ -213,16 +212,16 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                   () => _pickAndImportFile(
                     FileType.custom,
                     ['pdf', 'doc', 'docx', 'txt', 'csv', 'xlsx', 'pptx'],
-                    VaultCategory.document,
+                    ItemKind.document,
                   ),
                 ),
               ),
               UiRow(
                 icon: Icons.folder_zip_outlined,
                 title: 'Any other file',
-                detail: 'Archives, backups, anything',
+                detail: Tx.archivesBackupsAnything,
                 chevron: false,
-                onTap: () => go(ctx, () => _pickAndImportFile(FileType.any, null, VaultCategory.document)),
+                onTap: () => go(ctx, () => _pickAndImportFile(FileType.any, null, ItemKind.document)),
               ),
             ],
           ),
@@ -234,7 +233,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
   Future<void> _pickAndImportFile(
     FileType fileType,
     List<String>? allowedExtensions,
-    VaultCategory category,
+    ItemKind category,
   ) async {
     final result = await context.read<UnlockProvider>().withoutAutoLock(
           () => FilePicker.platform.pickFiles(
@@ -260,9 +259,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     if (mounted) {
       final ext = fileName.split('.').last.toLowerCase();
       final cat = (ext == 'jpg' || ext == 'jpeg' || ext == 'png' || ext == 'webp' || ext == 'gif')
-          ? VaultCategory.image
+          ? ItemKind.image
           : (ext == 'mp4' || ext == 'mov' || ext == 'mkv')
-              ? VaultCategory.video
+              ? ItemKind.video
               : category;
 
       final mimeType = mimeForName(fileName);
@@ -278,9 +277,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         // Stage 4e: no piece may grow past its size; nothing was added.
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
+            SnackBar(
               duration: Duration(seconds: 8),
-              content: Text('This vault needs more room. Add storage pieces in Settings, then try again.'),
+              content: Text(Tx.thisVaultNeedsMoreRoomAdd),
             ),
           );
         }
@@ -296,8 +295,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         SnackBar(
           duration: const Duration(seconds: 6),
           content: Text(
-            'Encrypted "$fileName". The original is still in your phone storage: '
-            'delete it there if it should not exist outside the vault.',
+            Tx.encryptedXTheOriginalIsStill(fileName),
           ),
         ),
       );
@@ -310,7 +308,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     final unlockProvider = context.watch<UnlockProvider>();
 
     // Listen for panic or lock events to auto exit
-    if (unlockProvider.state != UnlockState.unlocked) {
+    if (unlockProvider.state != AccessState.open) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         vaultRoutes.removeAllAboveFirst();
@@ -329,7 +327,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           tooltip: 'Lock',
           onPressed: _lockAndExit,
         ),
-        title: Text('Vault', style: Ui.heading()),
+        title: Text(Tx.vault2, style: Ui.heading()),
         actions: [
           IconButton(
             icon: Icon(_isGridView ? Icons.view_agenda_outlined : Icons.grid_view_outlined, size: 21),
@@ -345,7 +343,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.power_settings_new_rounded, size: 22),
-            tooltip: 'Panic lock',
+            tooltip: Tx.panicLock,
             onPressed: _triggerPanicLock,
           ),
           const SizedBox(width: 4),
@@ -375,21 +373,21 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           // code typed on this phone).
           if (context.read<VaultService>().session case final s? when VaultSync.recoveryKeyPromptDue(s))
             _Suggestion(
-              key: const Key('recovery-key-hint'),
+              key: Key(Tx.recoveryKeyHint),
               text: recoveryKeyNotice,
-              action: 'Type the recovery code',
+              action: Tx.typeTheRecoveryCode,
               onAction: () async {
                 final messenger = ScaffoldMessenger.of(context);
                 final code = await askBackupRecoveryCode(context, recoveryKeyWhy);
                 if (code == null || !mounted) return;
                 try {
                   await VaultSync().captureRecoveryKey(s, code);
-                  messenger.showSnackBar(const SnackBar(content: Text(recoveryKeyDone)));
+                  messenger.showSnackBar(SnackBar(content: Text(recoveryKeyDone)));
                   if (mounted) setState(() {});
                 } on SyncSetupException catch (e) {
                   messenger.showSnackBar(SnackBar(content: Text(e.message)));
                 } catch (_) {
-                  messenger.showSnackBar(const SnackBar(content: Text(recoveryKeyOffline)));
+                  messenger.showSnackBar(SnackBar(content: Text(recoveryKeyOffline)));
                 } finally {
                   CryptoPrimitives.wipe(code);
                 }
@@ -403,7 +401,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           // everything; said once, here, until read.
           if (context.read<VaultService>().session?.duressNoticeDue ?? false)
             _Suggestion(
-              key: const Key('duress-meaning-hint'),
+              key: Key(Tx.duressMeaningHint),
               text: duressMeaningNotice,
               onDismiss: () async {
                 await context.read<VaultService>().session?.duressNoticeSeen();
@@ -414,9 +412,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               !(context.read<VaultService>().session?.duressNoticeDue ?? false) &&
               (context.read<VaultService>().session?.duressPinNeedsRenewal ?? false))
             _Suggestion(
-              key: const Key('duress-renew-hint'),
-              text: 'Your duress PIN was set by an older version, which protected it less. Set it again in '
-                  'Settings to give it the same protection as your PIN.',
+              key: Key(Tx.duressRenewHint),
+              text: Tx.yourDuressPinWasSetBy,
               onDismiss: () => setState(() => _duressHintDismissed = true),
             ),
           Padding(
@@ -452,10 +449,10 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             padding: const EdgeInsets.fromLTRB(Ui.gutter - 4, 10, Ui.gutter, 2),
             child: Row(children: [
               _tab(vault, null, 'All', vault.allItems.length),
-              _tab(vault, VaultCategory.document, 'Documents', vault.documents.length),
-              _tab(vault, VaultCategory.image, 'Media', vault.media.length),
-              _tab(vault, VaultCategory.note, 'Notes', vault.notes.length),
-              if (vault.keySecrets.isNotEmpty) _tab(vault, VaultCategory.keySecret, 'Keys', vault.keySecrets.length),
+              _tab(vault, ItemKind.document, 'Documents', vault.documents.length),
+              _tab(vault, ItemKind.image, 'Media', vault.media.length),
+              _tab(vault, ItemKind.note, 'Notes', vault.notes.length),
+              if (vault.keySecrets.isNotEmpty) _tab(vault, ItemKind.keySecret, 'Keys', vault.keySecrets.length),
             ]),
           ),
           const Divider(),
@@ -486,7 +483,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     var photos = 0, video = 0, audio = 0, docs = 0, notes = 0;
     for (final i in items) {
       final m = i.mimeType.toLowerCase();
-      if (i.category == VaultCategory.note || i.category == VaultCategory.keySecret) {
+      if (i.category == ItemKind.note || i.category == ItemKind.keySecret) {
         notes += i.fileSizeBytes;
       } else if (m.startsWith('image/')) {
         photos += i.fileSizeBytes;
@@ -501,7 +498,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     return [('Video', video), ('Photos', photos), ('Audio', audio), ('Documents', docs), ('Notes', notes)];
   }
 
-  Widget _tab(VaultProvider vault, VaultCategory? category, String label, int n) {
+  Widget _tab(VaultProvider vault, ItemKind? category, String label, int n) {
     final selected = vault.selectedCategory == category;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
@@ -534,7 +531,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           Text(
             searching
                 ? 'Try another word, or another filter.'
-                : 'Add photos, documents, notes or recordings. They stay encrypted on this phone.',
+                : Tx.addPhotosDocumentsNotesOrRecordings,
             style: Ui.detail(),
           ),
         ]),
@@ -571,7 +568,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           const PopupMenuItem(value: 'open', child: Text('Open')),
           const PopupMenuItem(value: 'export', child: Text('Export')),
           const PopupMenuItem(value: 'rename', child: Text('Rename')),
-          const PopupMenuItem(value: 'delete', child: Text('Shred', style: TextStyle(color: Ui.alert))),
+          PopupMenuItem(value: 'delete', child: Text(Tx.shred, style: TextStyle(color: Ui.alert))),
         ],
       );
 
@@ -642,15 +639,15 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           const Icon(Icons.cloud_done_outlined, size: 13, color: Ui.ink3),
           const SizedBox(width: 4),
           Flexible(
-            child: Text('Full size is in the backup', style: Ui.data(size: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(Tx.fullSizeIsInTheBackup3, style: Ui.data(size: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ]),
       );
 
   static IconData _icon(VaultItem item) {
     final m = item.mimeType.toLowerCase();
-    if (item.category == VaultCategory.keySecret) return Icons.key_outlined;
-    if (item.category == VaultCategory.note) return Icons.notes_rounded;
+    if (item.category == ItemKind.keySecret) return Icons.key_outlined;
+    if (item.category == ItemKind.note) return Icons.notes_rounded;
     if (m.startsWith('image/')) return Icons.image_outlined;
     if (m.startsWith('video/')) return Icons.movie_outlined;
     if (m.startsWith('audio/')) return Icons.graphic_eq_rounded;
@@ -679,7 +676,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
   }
 
   void _openItem(VaultItem item) {
-    if (item.category == VaultCategory.note || item.category == VaultCategory.keySecret) {
+    if (item.category == ItemKind.note || item.category == ItemKind.keySecret) {
       Navigator.push(
         context,
         MaterialPageRoute(builder: (_) => NoteEditorScreen(existingItem: item, category: item.category)),
@@ -728,7 +725,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       await context.read<VaultProvider>().deleteItem(item);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Shredded. Its key is gone and its data overwritten.')),
+        SnackBar(content: Text(Tx.shreddedItsKeyIsGoneAnd)),
       );
     }
   }
@@ -736,15 +733,11 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
 /// Stage 4d: shown once in a vault whose duress PIN was set by an earlier
 /// version.
-const String duressMeaningNotice = 'Your duress PIN now erases everything on this phone, every vault and decoy '
-    'included, and nothing opens. It no longer opens the decoy. Set it again in Settings, Erase, to finish the '
-    'change.';
+final String duressMeaningNotice = Tx.yourDuressPinNowErasesEverything;
 
 /// Stage 4d: the once-prompt for the recovery code (see
 /// VaultSync.recoveryKeyPromptDue).
-const String recoveryKeyNotice = 'This phone can not be erased remotely yet: it needs your recovery code typed once. '
-    'Then, if the phone is lost, another phone with your recovery code can order it erased.';
-const String recoveryKeyWhy = 'Type your recovery code once. It is checked with your backup server, and only its public '
-    'part is kept on this phone, inside the vault, to check an erase order against.';
-const String recoveryKeyDone = 'Done: this phone can now be erased remotely. It starts listening at the next backup.';
-const String recoveryKeyOffline = 'The backup server could not be reached to check the code. Try again later.';
+final String recoveryKeyNotice = Tx.thisPhoneCanNotBeErased;
+final String recoveryKeyWhy = Tx.typeYourRecoveryCodeOnceIt;
+final String recoveryKeyDone = Tx.doneThisPhoneCanNowBe;
+final String recoveryKeyOffline = Tx.theBackupServerCouldNotBe;

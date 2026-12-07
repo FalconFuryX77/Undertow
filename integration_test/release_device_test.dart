@@ -68,7 +68,7 @@ void main() {
     var s = await svc.create(pin: pb('release-d1'), initialChunks: 512);
     final container = await svc.containerFile();
 
-    VaultItem item(String id, String title, String mime, VaultCategory c) => VaultItem(
+    VaultItem item(String id, String title, String mime, ItemKind c) => VaultItem(
           id: id,
           title: title,
           category: c,
@@ -81,8 +81,8 @@ void main() {
     final png = await photoPng();
     final mp4 = base64.decode(clipMp4Base64);
     final originals = {'photo': png, 'clip': Uint8List.fromList(mp4)};
-    await s.importBytes(png, item('photo', 'street.png', 'image/png', VaultCategory.image));
-    await s.importBytes(Uint8List.fromList(mp4), item('clip', 'clip.mp4', 'video/mp4', VaultCategory.video));
+    await s.importBytes(png, item('photo', 'street.png', 'image/png', ItemKind.image));
+    await s.importBytes(Uint8List.fromList(mp4), item('clip', 'clip.mp4', 'video/mp4', ItemKind.video));
     for (final e in originals.entries) {
       say('in ${e.key} ${e.value.length} B sha256 ${await sha256Hex(e.value)}');
     }

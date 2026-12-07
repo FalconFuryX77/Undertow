@@ -90,7 +90,7 @@ void main() {
   }
 
   testWidgets('recovery words get no suggestions, autocorrect or keyboard learning', (t) async {
-    await t.pumpWidget(app(const NoteEditorScreen(category: VaultCategory.keySecret)));
+    await t.pumpWidget(app(const NoteEditorScreen(category: ItemKind.keySecret)));
     await t.pump();
     final words = t.widgetList<TextField>(find.byType(TextField)).last;
     expect(words.enableSuggestions, isFalse);

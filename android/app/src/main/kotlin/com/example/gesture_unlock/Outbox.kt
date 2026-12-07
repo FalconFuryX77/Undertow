@@ -101,10 +101,25 @@ class Outbox(context: Context) {
             stored(
                 WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
                     WORK,
-                    ExistingPeriodicWorkPolicy.KEEP,
+                    // UPDATE, not KEEP: a job stored by an earlier version may
+                    // name the worker class by its old package (before Stage 5
+                    // moved it), which WorkManager could no longer start.
+                    ExistingPeriodicWorkPolicy.UPDATE,
                     PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
                 ),
             )
+        }
+
+        /**
+         * At start: if the job is stored, store it again with this version's
+         * worker class (see [scheduleJob]). Never on the main thread.
+         */
+        fun refreshJob(ctx: Context) {
+            try {
+                val infos = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(WORK).get(5, TimeUnit.SECONDS)
+                if (infos.any { !it.state.isFinished }) scheduleJob(ctx)
+            } catch (_: Exception) {
+            }
         }
 
         /**
@@ -228,7 +243,7 @@ class Outbox(context: Context) {
             try {
                 // Asking Orbot waits up to seconds for its answer: not under
                 // the queue's lock, which the background job also takes.
-                val out: Any? = if (call.method == "orbot") {
+                val out: Any? = if (call.method == Tx.orbot) {
                     TorProxy.query(ctx, call.argument<String>("signer"))
                 } else if (call.method == "checkin") {
                     // Stage 4d: the open vault was told this phone is revoked:
@@ -693,7 +708,7 @@ class Outbox(context: Context) {
             // Nothing goes through it; noted for the vault, tried again later
             // (as a refused certificate).
             TorProxy.Decision.OtherApp -> {
-                refuse("orbot")
+                refuse(Tx.orbot)
                 throw TorNotUsable()
             }
             // Not installed or not running: as with no network, later.
@@ -1039,7 +1054,7 @@ class OutboxWorker(context: Context, params: WorkerParameters) : Worker(context,
  */
 object Pins {
     /** The server's key is not one of the pins. */
-    class Mismatch : CertificateException("the server key is not the one this vault was given")
+    class Mismatch : CertificateException(Tx.theServerKeyIsNotThe)
 
     /** base64 or base64url, padding optional; anything else is dropped. */
     fun decode(pins: List<String>): List<ByteArray> = pins.mapNotNull { p ->

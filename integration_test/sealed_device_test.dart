@@ -58,7 +58,7 @@ void main() {
     final svc = VaultService(storageDir: () async => dir);
     final session = await svc.create(pin: pb('sealdev1'), initialChunks: 512);
 
-    VaultItem meta(String id, String title, String mime, VaultCategory c, {bool favourite = false}) => VaultItem(
+    VaultItem meta(String id, String title, String mime, ItemKind c, {bool favourite = false}) => VaultItem(
           id: id,
           title: title,
           category: c,
@@ -72,9 +72,9 @@ void main() {
     final rng = Random(2026);
     Uint8List random(int n) => Uint8List.fromList(List.generate(n, (_) => rng.nextInt(256)));
     final files = {
-      'river crossing.mp4': (random(3 * 1024 * 1024 + 777), 'video/mp4', VaultCategory.video, false),
-      'statement.pdf': (random(400000), 'application/pdf', VaultCategory.document, false),
-      'keep this one.jpg': (random(1100000), 'image/jpeg', VaultCategory.image, true),
+      'river crossing.mp4': (random(3 * 1024 * 1024 + 777), 'video/mp4', ItemKind.video, false),
+      'statement.pdf': (random(400000), 'application/pdf', ItemKind.document, false),
+      'keep this one.jpg': (random(1100000), 'image/jpeg', ItemKind.image, true),
     };
     var i = 0;
     for (final MapEntry(key: name, value: (data, mime, cat, fav)) in files.entries) {
@@ -82,7 +82,7 @@ void main() {
       say('sha256 $name ${await sha256Hex(data)}');
     }
     const note = 'Met at the bridge. Not sealed: notes stay on the phone.';
-    await session.upsertItem(meta('note-1', 'Field notes', 'text/plain', VaultCategory.note).copyWith(content: note));
+    await session.upsertItem(meta('note-1', 'Field notes', 'text/plain', ItemKind.note).copyWith(content: note));
     say('sha256 Field notes ${await sha256Hex(utf8.encode(note))}');
 
     final sync = VaultSync();

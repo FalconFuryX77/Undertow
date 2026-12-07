@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -42,8 +43,8 @@ class VaultProvider extends ChangeNotifier {
   String _searchQuery = '';
   String get searchQuery => _searchQuery;
 
-  VaultCategory? _selectedCategory;
-  VaultCategory? get selectedCategory => _selectedCategory;
+  ItemKind? _selectedCategory;
+  ItemKind? get selectedCategory => _selectedCategory;
 
   VaultProvider({required VaultService vaultService, Uuid? uuid})
     : _vault = vaultService,
@@ -53,7 +54,7 @@ class VaultProvider extends ChangeNotifier {
 
   VaultSession get _session {
     final s = _vault.session;
-    if (s == null) throw StateError('vault is locked');
+    if (s == null) throw StateError(Tx.vaultIsLocked);
     return s;
   }
 
@@ -77,21 +78,21 @@ class VaultProvider extends ChangeNotifier {
   }
 
   List<VaultItem> get documents =>
-      _allItems.where((i) => i.category == VaultCategory.document).toList();
+      _allItems.where((i) => i.category == ItemKind.document).toList();
 
   List<VaultItem> get media => _allItems
       .where(
         (i) =>
-            i.category == VaultCategory.image ||
-            i.category == VaultCategory.video,
+            i.category == ItemKind.image ||
+            i.category == ItemKind.video,
       )
       .toList();
 
   List<VaultItem> get notes =>
-      _allItems.where((i) => i.category == VaultCategory.note).toList();
+      _allItems.where((i) => i.category == ItemKind.note).toList();
 
   List<VaultItem> get keySecrets =>
-      _allItems.where((i) => i.category == VaultCategory.keySecret).toList();
+      _allItems.where((i) => i.category == ItemKind.keySecret).toList();
 
   // ─── Session ────────────────────────────────────────────
 
@@ -213,7 +214,7 @@ class VaultProvider extends ChangeNotifier {
                 VaultItem(
                   id: _uuid.v4(),
                   title: name,
-                  category: VaultCategory.image,
+                  category: ItemKind.image,
                   mimeType: 'image/jpeg',
                   fileSizeBytes: r.data.length,
                   createdAt: r.startedAt,
@@ -233,7 +234,7 @@ class VaultProvider extends ChangeNotifier {
               VaultItem(
                 id: _uuid.v4(),
                 title: title,
-                category: VaultCategory.document,
+                category: ItemKind.document,
                 mimeType: mimeForName(title),
                 fileSizeBytes: r.data.length,
                 createdAt: r.startedAt,
@@ -298,7 +299,7 @@ class VaultProvider extends ChangeNotifier {
           VaultItem(
             id: _uuid.v4(),
             title: title,
-            category: VaultCategory.video,
+            category: ItemKind.video,
             mimeType: 'video/mp4',
             fileSizeBytes: video.length,
             createdAt: video.startedAt,
@@ -325,7 +326,7 @@ class VaultProvider extends ChangeNotifier {
     final item = VaultItem(
       id: _uuid.v4(),
       title: 'Photo ${_stamp(now)}.jpg',
-      category: VaultCategory.image,
+      category: ItemKind.image,
       mimeType: 'image/jpeg',
       fileSizeBytes: jpeg.length,
       createdAt: now,
@@ -381,7 +382,7 @@ class VaultProvider extends ChangeNotifier {
   Future<VaultItem> importFile({
     required File sourceFile,
     required String title,
-    required VaultCategory category,
+    required ItemKind category,
     required String mimeType,
     bool deleteOriginal = false,
     List<String> tags = const [],
@@ -544,7 +545,7 @@ class VaultProvider extends ChangeNotifier {
     String? id,
     required String title,
     required String content,
-    VaultCategory category = VaultCategory.note,
+    ItemKind category = ItemKind.note,
     List<String> tags = const [],
   }) async {
     final now = DateTime.now();
@@ -572,7 +573,7 @@ class VaultProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setCategoryFilter(VaultCategory? category) {
+  void setCategoryFilter(ItemKind? category) {
     _selectedCategory = category;
     notifyListeners();
   }

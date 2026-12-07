@@ -48,7 +48,7 @@ class EraserShellsTest {
         override fun deletePendingKey() {}
         override fun sendReceipt(p: Eraser.Pending, receipt: ByteArray) = 204
         override fun scheduleRetry() {}
-        override fun vaultKeysPresent() = keys
+        override fun keysPresent() = keys
 
         override fun shells(): List<Eraser.ShellFile> = shellFiles.mapIndexed { i, f ->
             object : Eraser.ShellFile {

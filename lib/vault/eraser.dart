@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/services.dart';
 
 /// Erases everything this app keeps on the phone (Stage 4d): the native
@@ -10,10 +11,10 @@ import 'package:flutter/services.dart';
 class PhoneEraser {
   PhoneEraser._();
 
-  static const MethodChannel _ch = MethodChannel('app.vault/erase');
+  static const MethodChannel _ch = MethodChannel('app.media/clean');
 
   static Future<void> Function() erase = () async {
-    await _ch.invokeMethod<bool>('erase');
+    await _ch.invokeMethod<bool>(Tx.erase2);
   };
 
   /// Device tests: whether an erase is still unfinished.

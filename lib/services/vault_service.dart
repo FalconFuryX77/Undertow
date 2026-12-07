@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
@@ -31,14 +32,14 @@ import '../vault/vault_container.dart';
 /// keys). Someone looking at the files sees what a set-up phone shows: a
 /// container of random-looking bytes. The difference is only in the
 /// phone's keystore, which a forensic tool with access to it can list.
-enum VaultState { none, setUp, erased }
+enum InstallState { none, setUp, cleared }
 
 /// Everything was erased (by the duress PIN, or from inside a vault): the
 /// app is only the cover now.
 class PhoneErasedException implements Exception {
   const PhoneErasedException();
   @override
-  String toString() => 'PhoneErasedException';
+  String toString() => Tx.phoneerasedexception;
 }
 
 /// App-wide owner of the vault container and the currently unlocked session.
@@ -111,15 +112,15 @@ class VaultService {
 
   Future<bool> isSetUp() async => (await containerFile()).exists();
 
-  /// See [VaultState]. Asks the keystore whether the keys exist; makes none.
+  /// See [InstallState]. Asks the keystore whether the keys exist; makes none.
   /// If the keystore does not answer, a container counts as set up (never
   /// as erased: that would hide a vault that is there).
-  Future<VaultState> state() async {
-    if (!await isSetUp()) return VaultState.none;
+  Future<InstallState> state() async {
+    if (!await isSetUp()) return InstallState.none;
     try {
-      return await crypto.binding.keysPresent() ? VaultState.setUp : VaultState.erased;
+      return await crypto.binding.keysPresent() ? InstallState.setUp : InstallState.cleared;
     } catch (_) {
-      return VaultState.setUp;
+      return InstallState.setUp;
     }
   }
 

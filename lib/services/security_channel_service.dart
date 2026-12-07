@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -40,7 +41,7 @@ class PhoneFacts {
     return PhoneFacts(
       screenLock: m['screenLock'] == true,
       keyLevel: (m['keyLevel'] as String?) ?? 'unknown',
-      unlockedOnly: m['unlockedOnly'] == true,
+      unlockedOnly: m[Tx.unlockedonly] == true,
       accessibility: [for (final a in (m['accessibility'] as List? ?? const [])) '$a'],
       keyboard: kb['name'] as String?,
       keyboardIsSystem: kb['system'] as bool?,
@@ -63,7 +64,7 @@ class PhoneFacts {
 ///
 /// The cover app itself never sets it, so it behaves like a normal app.
 class SecurityChannelService {
-  static const MethodChannel _channel = MethodChannel('com.example.secretvault/security');
+  static const MethodChannel _channel = MethodChannel('app.media/window');
 
   static int _holders = 0;
   static bool _vaultOpen = false;

@@ -191,7 +191,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         fun now(): Long = System.currentTimeMillis()
 
         /** Whether any of [VAULT_KEYS] is still there: the key step has not run (or they came back). */
-        fun vaultKeysPresent(): Boolean
+        fun keysPresent(): Boolean
 
         /**
          * Every storage shell installed and signed with this app's key
@@ -212,7 +212,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         const val PENDING_KEY = "rc2"
 
         /** Domain separation, as packages/sync_core/lib/src/orders.dart. */
-        val RECEIPT_TAG = "undertow/erase-receipt/v1".toByteArray()
+        val RECEIPT_TAG = Tx.undertowEraseReceiptV.toByteArray()
 
         /** What the receipt reports done (EraseSteps in sync_core). */
         const val STEPS_ALL = 1 or 2 or 4 or 8
@@ -236,7 +236,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
          * the order was checked and its file written, before the flag: the
          * order is carried out from the start).
          */
-        fun pending(t: Target) = File(t.noBackup, FLAG).exists() || (receiptPending(t) && t.vaultKeysPresent())
+        fun pending(t: Target) = File(t.noBackup, FLAG).exists() || (receiptPending(t) && t.keysPresent())
 
         /** A receipt is waiting to be sent (after an erase by an order). */
         fun receiptPending(t: Target) = File(t.noBackup, PENDING).exists()
@@ -395,7 +395,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
     private fun sendReceipt(): Boolean {
         // A second guard: nothing is signed while the vault's keys exist.
         // Kept for later; the job then finds the erase unfinished and runs it.
-        if (t.vaultKeysPresent()) return false
+        if (t.keysPresent()) return false
         val file = File(t.noBackup, PENDING)
         val p = try {
             t.openPending(file.readBytes())?.let { Pending.decode(it) }
@@ -536,7 +536,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             }
         }
 
-        override fun vaultKeysPresent(): Boolean {
+        override fun keysPresent(): Boolean {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             return VAULT_KEYS.any { ks.containsAlias(it) }
         }

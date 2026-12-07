@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../services/vault_clipboard.dart';
@@ -11,12 +12,12 @@ import '../theme/ui.dart';
 /// Encrypted Note & Crypto Seed Editor.
 class NoteEditorScreen extends StatefulWidget {
   final VaultItem? existingItem;
-  final VaultCategory category;
+  final ItemKind category;
 
   const NoteEditorScreen({
     super.key,
     this.existingItem,
-    this.category = VaultCategory.note,
+    this.category = ItemKind.note,
   });
 
   @override
@@ -83,8 +84,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
       await context.read<VaultProvider>().saveNote(
         id: _noteId,
         title: title.isEmpty
-            ? (widget.category == VaultCategory.keySecret
-                  ? 'Recovery words'
+            ? (widget.category == ItemKind.keySecret
+                  ? Tx.recoveryWords
                   : 'Untitled note')
             : title,
         content: content,
@@ -104,7 +105,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isSeed = widget.category == VaultCategory.keySecret;
+    final isSeed = widget.category == ItemKind.keySecret;
 
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
@@ -117,7 +118,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
             tooltip: 'Back',
             onPressed: _saveAndPop,
           ),
-          title: Text(isSeed ? 'Recovery words' : 'Note'),
+          title: Text(isSeed ? Tx.recoveryWords : 'Note'),
           actions: [
             IconButton(
               icon: const Icon(Icons.check_rounded, color: Ui.signal),

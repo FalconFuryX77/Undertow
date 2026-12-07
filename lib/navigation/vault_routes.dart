@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 
 /// The app's root navigator.
@@ -9,7 +10,7 @@ final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMes
 
 /// Route names that mark the vault's own screens (lock screen, setup, the
 /// vault itself). Everything the vault pushes sits above one of these.
-const String vaultRoutePrefix = 'vault/';
+final String vaultRoutePrefix = Tx.vault;
 
 /// Tracks the root navigator's routes, so locking can remove every vault
 /// screen at once, without a transition.

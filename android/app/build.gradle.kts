@@ -77,7 +77,7 @@ flutter {
 
 // The storage shells (docs/SHELLS_DESIGN.md §6), built by :shell with the
 // same signing as this build type, copied into this app's assets as
-// shells/s<N>.apk. Profile builds are signed like debug ones, so they get
+// packs/s<N>.apk. Profile builds are signed like debug ones, so they get
 // the debug shells.
 val shellCount = 10
 for ((type, shellType) in listOf("debug" to "Debug", "profile" to "Debug", "release" to "Release")) {
@@ -91,7 +91,7 @@ for ((type, shellType) in listOf("debug" to "Debug", "profile" to "Debug", "rele
                 rename { "s$i.apk" }
             }
         }
-        into(out.map { it.dir("shells") })
+        into(out.map { it.dir("packs") })
     }
     android.sourceSets.findByName(type)?.assets?.srcDir(out)
     tasks.matching { it.name == "merge${cap}Assets" || it.name == "generate${cap}Assets" }.configureEach { dependsOn(copy) }

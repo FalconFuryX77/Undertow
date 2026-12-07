@@ -131,7 +131,7 @@ object RecordingFormat {
     }
 
     /** K_h: hides a v2 file's header and segment lengths. */
-    fun headerKey(vaultPublic: ByteArray, salt: ByteArray): ByteArray = hkdf(vaultPublic, HEADER_INFO, salt)
+    fun headerKey(recPublic: ByteArray, salt: ByteArray): ByteArray = hkdf(recPublic, HEADER_INFO, salt)
 
     /** HKDF-SHA256, 32 bytes of output ([salt] defaults to 32 zero bytes). */
     private fun hkdf(ikm: ByteArray, info: ByteArray, salt: ByteArray = ByteArray(32)): ByteArray {
@@ -205,7 +205,7 @@ object RecordingFormat {
  */
 class SegmentWriter(
     private val file: File,
-    vaultPublicKey: ByteArray,
+    recPublicKey: ByteArray,
     /** Tests only: write the v2.1.0 format, to test that it's still read. */
     private val v1: Boolean = false,
 ) {
@@ -233,9 +233,9 @@ class SegmentWriter(
         g.initialize(ECGenParameterSpec("secp256r1"))
         val eph = g.generateKeyPair()
         val ephPub = eph.public.encoded
-        key = RecordingFormat.fileKey(eph.private, RecordingFormat.publicKey(vaultPublicKey), ephPub, v2 = !v1)
+        key = RecordingFormat.fileKey(eph.private, RecordingFormat.publicKey(recPublicKey), ephPub, v2 = !v1)
         val salt = RecordingFormat.randomBytes(RecordingFormat.SALT_LEN)
-        headerKey = RecordingFormat.headerKey(vaultPublicKey, salt)
+        headerKey = RecordingFormat.headerKey(recPublicKey, salt)
         val header = if (v1) {
             ByteBuffer.allocate(2 + ephPub.size).putShort(ephPub.size.toShort()).put(ephPub).array()
         } else {
@@ -304,8 +304,8 @@ class SegmentWriter(
 }
 
 /** Writes one encrypted audio recording (AAC frames). Not thread-safe. */
-class RecordingWriter(file: File, vaultPublicKey: ByteArray, v1: Boolean = false) {
-    private val w = SegmentWriter(file, vaultPublicKey, v1)
+class RecordingWriter(file: File, recPublicKey: ByteArray, v1: Boolean = false) {
+    private val w = SegmentWriter(file, recPublicKey, v1)
 
     val closed: Boolean get() = w.closed
 

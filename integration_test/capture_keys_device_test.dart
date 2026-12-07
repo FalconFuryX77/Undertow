@@ -142,7 +142,7 @@ void main() {
     final taken = photos - photos0;
     expect(await vault.importRecordings(), taken + videos);
     final items = svc.session!.entries.map((e) => e.item).toList();
-    final shots = items.where((i) => i.category == VaultCategory.image).toList();
+    final shots = items.where((i) => i.category == ItemKind.image).toList();
     expect(shots, hasLength(taken));
     for (final shot in shots) {
       expect(shot.title, contains(VaultProvider.whileLocked), reason: 'the vault did not see it being taken');
@@ -155,7 +155,7 @@ void main() {
       frame.image.dispose();
     }
     expect(items.where((i) => i.tags.contains('recording')), isEmpty, reason: 'an audio-only recording was made');
-    final clips = items.where((i) => i.category == VaultCategory.video).toList();
+    final clips = items.where((i) => i.category == ItemKind.video).toList();
     expect(clips, hasLength(videos));
     expect(items, hasLength(taken + videos), reason: 'something other than photos and videos moved in');
     for (final v in clips) {

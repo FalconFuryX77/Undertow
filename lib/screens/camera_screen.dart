@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -149,8 +150,8 @@ class _CameraScreenState extends State<CameraScreen> {
       await _vault.importPhoto(p.data);
       _saved++;
       _say(p.located
-          ? 'Photo saved to the vault, with where it was taken.'
-          : 'Photo saved to the vault. No location yet: allow it, or wait for a fix, to record where.');
+          ? Tx.photoSavedToTheVaultWith
+          : Tx.photoSavedToTheVaultNo);
     } catch (e) {
       _say("The photo wasn't saved: $e", error: true);
     } finally {
@@ -175,7 +176,7 @@ class _CameraScreenState extends State<CameraScreen> {
       _tick = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() {});
       });
-      _say(started.audio ? 'Recording. Encrypted as it goes.' : 'Recording without sound (the microphone is busy or not allowed).');
+      _say(started.audio ? Tx.recordingEncryptedAsItGoes : 'Recording without sound (the microphone is busy or not allowed).');
     } catch (e) {
       _say("The video couldn't start: $e", error: true);
     } finally {
@@ -189,17 +190,17 @@ class _CameraScreenState extends State<CameraScreen> {
     try {
       final r = await VaultCamera.stopVideo();
       if (mounted) setState(() => _recording = false);
-      _say('Saving the video to the vault…');
+      _say(Tx.savingTheVideoToTheVault);
       final moved = await _vault.importRecordings(startedHere: true);
       if (moved == 0) {
-        _say("The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.", error: true);
+        _say(Tx.theVideoWasnTMovedIn, error: true);
         return;
       }
       _saved++;
-      _say(r?.error == null ? 'Video saved to the vault.' : 'Video saved (it stopped early: ${r!.error}).',
+      _say(r?.error == null ? Tx.videoSavedToTheVault : 'Video saved (it stopped early: ${r!.error}).',
           error: r?.error != null);
     } catch (e) {
-      _say("The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.", error: true);
+      _say(Tx.theVideoWasnTMovedIn, error: true);
     } finally {
       _releaseLock();
       if (mounted) {
@@ -323,7 +324,7 @@ class _CameraScreenState extends State<CameraScreen> {
                                 child: LinearProgressIndicator(value: progress, color: _accent),
                               ),
                               const SizedBox(height: 12),
-                              Text('Moving the video into the vault…',
+                              Text(Tx.movingTheVideoIntoTheVault,
                                   style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
                             ],
                           ),

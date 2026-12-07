@@ -51,7 +51,7 @@ class CameraInfo {
 /// recorded and staged like hidden recordings, then moved in by
 /// [VaultProvider.importRecordings].
 class VaultCamera {
-  static const MethodChannel _channel = MethodChannel('app.vault/camera');
+  static const MethodChannel _channel = MethodChannel('app.media/camera');
 
   static bool get isAvailable => Platform.isAndroid;
 

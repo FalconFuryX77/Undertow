@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -235,7 +236,7 @@ class BackupDevice {
   final bool serverErases;
 
   /// What [order]'s receipt says, checked against [receiptKey].
-  final EraseStatus eraseStatus;
+  final OrderStatus eraseStatus;
 
   /// Sealed mode: the reader program on a computer (it published a reader
   /// key the recovery code signed), not a phone. Offered none of the
@@ -254,7 +255,7 @@ class BackupDevice {
     this.order,
     this.receiptKey,
     this.serverErases = false,
-    this.eraseStatus = EraseStatus.none,
+    this.eraseStatus = OrderStatus.none,
     this.isReader = false,
   });
 
@@ -267,7 +268,7 @@ class BackupDevice {
 }
 
 /// Where an erase order for another phone stands, as this phone can tell.
-enum EraseStatus {
+enum OrderStatus {
   none,
 
   /// Ordered; not yet handed to that phone.
@@ -346,8 +347,7 @@ class BackupFileHistory {
 class ReleasedItemsException extends SyncSetupException {
   final int count;
   ReleasedItemsException(this.count, String what)
-      : super('$count ${count == 1 ? 'item has its' : 'items have their'} full size only in the backup. '
-            'Fetch everything back to this phone before $what.');
+      : super(Tx.xXFullSizeOnlyIn2(count, count == 1 ? 'item has its' : 'items have their', what));
 }
 
 /// Sealed mode: what was asked needs content that is sealed to the reader
@@ -404,63 +404,31 @@ class BackupAlarm {
   const BackupAlarm(this.kind, this.count, this.at);
 
   String get message => switch (kind) {
-        'rollback' => 'The backup server is showing an older or changed history than this phone saw before. '
-            'Nothing was sent to it and nothing on this phone was changed. If the server was restored from an '
-            'old copy, use "Start over on a new account". If not, someone may be tampering with the server.',
-        'junk' => 'The server held something other than what this phone sent for $count '
-            '${count == 1 ? 'piece' : 'pieces'} of the backup. Someone with the upload login (or the server '
-            'itself) put it there. This phone sent the real ${count == 1 ? 'piece' : 'pieces'} again, and the '
-            'backup is complete.',
+        'rollback' => Tx.theBackupServerIsShowingAn,
+        'junk' => Tx.theServerHeldSomethingOtherThan(count, count == 1 ? 'piece' : 'pieces', count == 1 ? 'piece' : 'pieces'),
         'pin' => pinMessage,
         'cert' => 'While the phone was locked, a server answered with a certificate the phone does not accept '
             '(not valid, or not for this address), as a Wi-Fi login page does. Nothing was sent to it. The phone '
             'kept trying, and sends only to the real server.',
-        'orbot' => orbotMessage,
-        'unserved' => 'The backup server said it held $count '
-            '${count == 1 ? 'piece' : 'pieces'} of your files as this phone sent '
-            '${count == 1 ? 'it' : 'them'}, and then did not hand ${count == 1 ? 'it' : 'them'} over as stored. '
-            'Nothing on this phone was given up because of it. Keeping only previews on this phone is off '
-            'until you choose it again.',
+        final k when k == Tx.orbot => orbotMessage,
+        'unserved' => Tx.theBackupServerSaidItHeld(count, count == 1 ? 'piece' : 'pieces', count == 1 ? 'it' : 'them', count == 1 ? 'it' : 'them'),
         'revoked' => revokedMessage,
         'restricted' => restrictedMessage,
-        'order-refused' => 'The backup server handed this phone an erase order that was not made with your recovery '
-            'code, or not for this phone. It was ignored, and nothing was erased. Someone may be tampering with the '
-            'server.',
-        'erase-ordered' => 'An erase was ordered for another phone of this backup, with the recovery code. If that '
-            'was not you, someone has your recovery code: use "Start over on a new account" now, from a phone you '
-            'trust.',
-        'changed' => '$count ${count == 1 ? 'file' : 'files'} whose full size was kept only in the backup '
-            '${count == 1 ? 'was' : 'were'} changed or deleted there by another phone. Where the backup still '
-            'had the full size, it was brought back to this phone and kept. A file still marked '
-            '"Full size is in the backup" could not be fetched: only its preview is left.',
-        _ => 'The server holds something other than what this phone sent for $count '
-            '${count == 1 ? 'piece' : 'pieces'}, and would not take the real one. The files concerned are not '
-            'backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.',
+        'order-refused' => Tx.theBackupServerHandedThisPhone,
+        final k when k == Tx.eraseOrdered => Tx.anEraseWasOrderedForAnother,
+        'changed' => Tx.xXWhoseFullSizeWas(count, count == 1 ? 'file' : 'files', count == 1 ? 'was' : 'were'),
+        _ => Tx.theServerHoldsSomethingOtherThan(count, count == 1 ? 'piece' : 'pieces'),
       };
 
-  static const String revokedMessage = 'This phone was revoked from the backup account, with the recovery code, '
-      'on another phone. Nothing from this phone is sent to the backup any more, including anything it was still '
-      'waiting to send. The vault on this phone is not changed. Files kept here only as a preview ("Full size is in '
-      'the backup") can no longer be fetched to this phone: they are still in the backup. If this was not you, '
-      'someone has your recovery code: use "Start over on a new account" from a phone that still has access.';
+  static final String revokedMessage = Tx.thisPhoneWasRevokedFromThe;
 
-  static const String restrictedMessage = 'This phone is being revoked from the backup account: that was chosen with '
-      'the recovery code, on another phone. It may still finish sending what it saved while offline, for up to 14 '
-      'days, and is then refused. Already now it cannot read, change or back up anything there. Files kept here only '
-      'as a preview ("Full size is in the backup") can no longer be fetched to this phone: they are still in the '
-      'backup. If this was not you, someone has your recovery code.';
+  static final String restrictedMessage = Tx.thisPhoneIsBeingRevokedFrom;
 
-  static const String pinMessage = 'The backup server answered with a key that is not the one this vault was '
-      'given. Nothing was sent to it. Someone may be intercepting the connection, or whoever runs the server '
-      'changed its key: ask them. If they did, disconnect and connect again with the new address.';
+  static final String pinMessage = Tx.theBackupServerAnsweredWithA;
 
-  static const String certMessage = 'The backup server presented a certificate this phone does not accept: '
-      'it is not valid, or not for this address. Nothing was sent. This is not a network problem: check the '
-      'address, or ask whoever runs the server.';
+  static final String certMessage = Tx.theBackupServerPresentedACertificate;
 
-  static const String orbotMessage = 'Nothing was sent through Tor: the Orbot app on this phone is not the one '
-      'that was there when Tor was turned on for this vault. If you reinstalled Orbot from another source, '
-      'turn Tor off and on again here.';
+  static final String orbotMessage = Tx.nothingWasSentThroughTorThe;
 
   Map<String, dynamic> toJson() => {'kind': kind, 'n': count, 'at': at.toIso8601String()};
   static BackupAlarm? fromJson(Object? j) => j is Map
@@ -513,13 +481,13 @@ abstract class OrbotProbe {
 }
 
 class PlatformOrbotProbe implements OrbotProbe {
-  static const MethodChannel _ch = MethodChannel('app.vault/outbox');
+  static const MethodChannel _ch = MethodChannel('app.media/sync');
   const PlatformOrbotProbe();
 
   @override
   Future<OrbotInfo> query({String? expectedSigner}) async {
     try {
-      final m = await _ch.invokeMapMethod<String, Object?>('orbot', {'signer': expectedSigner}) ?? const {};
+      final m = await _ch.invokeMapMethod<String, Object?>(Tx.orbot, {'signer': expectedSigner}) ?? const {};
       return OrbotInfo(
         installed: m['installed'] == true,
         signer: m['signer'] as String?,
@@ -917,7 +885,7 @@ class VaultSync {
     final jobs = (j['jobs'] as Map?) ?? const {};
     for (final key in [id, previewId(id)]) {
       final job = jobs[key];
-      if (job is Map) job['meta'] = {'sealed': true};
+      if (job is Map) job['meta'] = {Tx.sealed2: true};
     }
     await journal.save(j);
   }
@@ -950,8 +918,7 @@ class VaultSync {
       final cert = _certificateProblem(e);
       if (cert != null) throw cert;
       if (_isNetworkError(e) || (e is ApiException && isTransient(e))) {
-        throw SyncSetupException('Only the preview is on this phone. The backup could not be reached; try again '
-            'with a connection.', e);
+        throw SyncSetupException(Tx.onlyThePreviewIsOnThis, e);
       }
       rethrow;
     } finally {
@@ -1173,9 +1140,9 @@ class VaultSync {
     torProxyPort = null;
     torPortConfirmed = false;
     return switch (info.decision) {
-      'notInstalled' => "Orbot (the Tor app) isn't installed. Install it from a source you trust, start it, then try again.",
+      'notInstalled' => Tx.orbotTheTorAppIsnT,
       'otherApp' => BackupAlarm.orbotMessage,
-      _ => "Orbot isn't running. Start Orbot (the Tor app), then try again.",
+      _ => Tx.orbotIsnTRunningStartOrbot,
     };
   }
 
@@ -1193,7 +1160,7 @@ class VaultSync {
     final expected = session.extras[_torSignerKey] as String?;
     final problem = await findTor(expectedSigner: expected);
     if (problem == BackupAlarm.orbotMessage) {
-      await _raise(session, 'orbot', 1);
+      await _raise(session, Tx.orbot, 1);
       throw SyncSetupException(problem!);
     }
     if (problem == null && expected == null && session.isOpen) {
@@ -1358,7 +1325,7 @@ class VaultSync {
         throw SyncSetupException('Could not reach the server. Check the address and your connection.', e);
       }
       // Anything else is a fault on our side; don't dress it up as a network problem.
-      throw SyncSetupException('Backup could not be set up on this phone (${e.runtimeType}).', e);
+      throw SyncSetupException(Tx.backupCouldNotBeSetUp(e.runtimeType), e);
     } finally {
       api.close();
     }
@@ -1374,7 +1341,7 @@ class VaultSync {
 
   SyncIdentity _identity(VaultSession session) {
     final cfg = session.extras[_configKey] as Map?;
-    if (cfg == null) throw SyncSetupException('Backup is not set up for this vault.');
+    if (cfg == null) throw SyncSetupException(Tx.backupIsNotSetUpFor);
     return SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map));
   }
 
@@ -1409,17 +1376,14 @@ class VaultSync {
     try {
       final accounts = await findAccounts(api, recoverySecret);
       if (accounts.isEmpty) {
-        throw SyncSetupException('No backup on that server opens with this recovery code.');
+        throw SyncSetupException(Tx.noBackupOnThatServerOpens);
       }
       // One code opens one account: "start over" makes a new code for the
       // new account (since Stage 4a). If the server offers several, it
       // would be the server choosing which one comes back (an old one it
       // kept, say), so nothing is restored.
       if (accounts.length > 1) {
-        throw SyncSetupException('This recovery code opens ${accounts.length} backups on that server, and nothing '
-            'in them says which is the right one, so none was restored. This happens when "Start over" was used '
-            'with an app older than version 3.4, or when the server is not behaving. Use the recovery code of the '
-            'newest backup, or ask whoever runs the server to close the old one.');
+        throw SyncSetupException(Tx.thisRecoveryCodeOpensXBackups(accounts.length));
       }
       final identity = await recoverAccess(api, accounts.single, recoverySecret);
       await session.putExtras({
@@ -1702,13 +1666,13 @@ class VaultSync {
         return engine.prune(retention: Duration(days: retentionDays(session)), recovery: rk.signing, keyIndex: slot, now: now);
       });
     } on ApiException catch (e) {
-      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
     } on RollbackException catch (e, st) {
       return _alarmFor(session, e, st);
     } on IntegrityException catch (e) {
-      if (e.message.contains('recovery')) throw SyncSetupException("That recovery code doesn't match this backup.", e);
-      throw SyncSetupException("The backup's history didn't pass its checks, so nothing was removed.", e);
+      if (e.message.contains(Tx.recovery)) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
+      throw SyncSetupException(Tx.theBackupSHistoryDidnT, e);
     } finally {
       api.close();
     }
@@ -1729,7 +1693,7 @@ class VaultSync {
     Uint8List recoverySecret,
   ) async {
     if (session.entryById(file.fileId) != null) {
-      throw SyncSetupException('This file is still in the vault. Delete it there first.');
+      throw SyncSetupException(Tx.thisFileIsStillInThe);
     }
     final identity = _identity(session);
     await _prepareTor(session);
@@ -1749,8 +1713,7 @@ class VaultSync {
           } on StateError catch (e) {
             if (id != file.fileId) continue; // no preview, or not deleted: left alone
             if ('$e'.contains('still current')) {
-              throw SyncSetupException('The backup still has this file as current. Back up first, so the '
-                  'deletion reaches the server, then remove it.', e);
+              throw SyncSetupException(Tx.theBackupStillHasThisFile, e);
             }
             rethrow;
           }
@@ -1758,13 +1721,13 @@ class VaultSync {
         return (versions: versions, piecesDeleted: pieces);
       });
     } on ApiException catch (e) {
-      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
     } on RollbackException catch (e, st) {
       return _alarmFor(session, e, st);
     } on IntegrityException catch (e) {
-      if (e.message.contains('recovery')) throw SyncSetupException("That recovery code doesn't match this backup.", e);
-      throw SyncSetupException("The backup's history didn't pass its checks, so nothing was removed.", e);
+      if (e.message.contains(Tx.recovery)) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
+      throw SyncSetupException(Tx.theBackupSHistoryDidnT, e);
     } finally {
       api.close();
     }
@@ -1822,8 +1785,7 @@ class VaultSync {
 
   // ── Sealed mode (docs/SEALED_DESIGN.md) ──
 
-  static const String sealedFetchMessage = 'This item is sealed: its full size is in the backup, and only the reader '
-      'on your computer can open it. This phone cannot bring it back.';
+  static final String sealedFetchMessage = Tx.thisItemIsSealedItsFull;
 
   /// At each online backup: the newest reader-key announcement in the log
   /// that the recovery public key this vault holds signed. One that would
@@ -1891,26 +1853,26 @@ class VaultSync {
 
   // ── Remote erase (Stage 4d) ──
 
-  static Future<EraseStatus> _eraseStatus(String account, String device, ServerOrder? o, Uint8List? key) async {
-    if (o == null) return EraseStatus.none;
-    if (o.cancelled != null) return EraseStatus.cancelled;
+  static Future<OrderStatus> _eraseStatus(String account, String device, ServerOrder? o, Uint8List? key) async {
+    if (o == null) return OrderStatus.none;
+    if (o.cancelled != null) return OrderStatus.cancelled;
     final r = o.receipt;
     if (r != null) {
-      if (key == null) return EraseStatus.badReceipt;
+      if (key == null) return OrderStatus.badReceipt;
       try {
         final ok = await EraseReceipt.parse(r).verify(receiptPublicKey: key, account: account, device: device, orderId: o.id);
-        return ok ? EraseStatus.confirmed : EraseStatus.badReceipt;
+        return ok ? OrderStatus.confirmed : OrderStatus.badReceipt;
       } on FormatException {
-        return EraseStatus.badReceipt;
+        return OrderStatus.badReceipt;
       }
     }
-    return o.delivered != null ? EraseStatus.delivered : EraseStatus.ordered;
+    return o.delivered != null ? OrderStatus.delivered : OrderStatus.ordered;
   }
 
   /// How long an order stays valid (the last day it can act is shown).
   static const int orderValidDays = 365;
 
-  static const String _eraseKey = 'sync.erase';
+  static final String _eraseKey = Tx.syncErase;
   static const String _receiptKey = 'sync.receipt';
 
   /// This phone's own remote-erase settings (kept in the vault, handed to
@@ -1958,10 +1920,10 @@ class VaultSync {
       await recoverySlot(api, identity.account, rk);
       await _noteRecoveryKey(session, rk.publicKey);
     } on ApiException catch (e) {
-      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       rethrow;
     } on IntegrityException catch (e) {
-      throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
     } finally {
       api.close();
     }
@@ -1998,7 +1960,7 @@ class VaultSync {
     final seen = Set<String>.from((s.extras['$_eraseKey.seen'] as List?) ?? const []);
     final fresh = [for (final d in rows) if (d.id != me && d.order != null && !seen.contains(d.order!.id)) d.order!.id];
     if (fresh.isEmpty) return;
-    await _raise(s, 'erase-ordered', fresh.length);
+    await _raise(s, Tx.eraseOrdered, fresh.length);
     await s.putExtra('$_eraseKey.seen', [...seen, ...fresh]);
   }
 
@@ -2077,10 +2039,10 @@ class VaultSync {
       if (now.isNotEmpty) await revokeDevices(api, identity.account, recoverySecret, now);
       await _noteRecoveryKey(session, await recoveryPublicKey(recoverySecret));
     } on ApiException catch (e) {
-      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       rethrow;
     } on IntegrityException catch (e) {
-      throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
     } finally {
       api.close();
     }
@@ -2096,10 +2058,10 @@ class VaultSync {
       await revokeDevices(api, identity.account, recoverySecret, others);
       await _noteRecoveryKey(session, await recoveryPublicKey(recoverySecret));
     } on ApiException catch (e) {
-      if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       rethrow;
     } on IntegrityException catch (e) {
-      throw SyncSetupException("That recovery code doesn't match this backup.", e);
+      throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
     } finally {
       api.close();
     }
@@ -2152,9 +2114,7 @@ class VaultSync {
     // one: they must be on the phone before it can be closed.
     final sealedNow = sealedCount(session);
     if (sealedNow > 0) {
-      throw SealedItemsException('$sealedNow ${sealedNow == 1 ? 'item is' : 'items are'} sealed: only the reader can open '
-          '${sealedNow == 1 ? 'it' : 'them'}, so this phone cannot move ${sealedNow == 1 ? 'it' : 'them'} to a new '
-          'account. Starting over is not possible from this phone.');
+      throw SealedItemsException(Tx.xXSealedOnlyTheReader(sealedNow, sealedNow == 1 ? 'item is' : 'items are', sealedNow == 1 ? 'it' : 'them', sealedNow == 1 ? 'it' : 'them'));
     }
     final released = releasedCount(session);
     if (released > 0) throw ReleasedItemsException(released, 'starting over');
@@ -2170,11 +2130,11 @@ class VaultSync {
         // Check the code against the old account before anything changes.
         await recoverySlot(api, old, await RecoveryKeys.fromSecret(oldSecret));
       } on ApiException catch (e) {
-        if (e.status == 401) throw SyncSetupException("That recovery code doesn't match this backup.", e);
+        if (e.status == 401) throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
         if (e.status != 404 || !resuming) rethrow;
         oldClosed = true; // closed by the earlier run, just before it stopped
       } on IntegrityException catch (e) {
-        throw SyncSetupException("That recovery code doesn't match this backup.", e);
+        throw SyncSetupException(Tx.thatRecoveryCodeDoesnTMatch, e);
       }
       // Decisions an earlier run of this start over already took.
       final kept = Map<String, dynamic>.from((session.extras[_retireKey] as Map?) ?? const {});
@@ -2197,8 +2157,7 @@ class VaultSync {
             final r = await _restore(api, cur, session, excludeDevices: exclude);
             broughtBack = r.restored;
             if (r.failed.isNotEmpty) {
-              throw SyncSetupException('${r.failed.length} ${r.failed.length == 1 ? 'file' : 'files'} in the backup '
-                  "could not be brought back to this phone, so nothing was changed. The old backup is untouched.");
+              throw SyncSetupException(Tx.xXInTheBackupCould(r.failed.length, r.failed.length == 1 ? 'file' : 'files'));
             }
             // What would go with the old account: files current in it, as
             // anyone wrote them, still not in the vault.
@@ -2214,7 +2173,7 @@ class VaultSync {
         if (leftBehind > 0 && revokedFiles == null) throw StartOverLeavesFiles(leftBehind);
         if (newSecret == null) throw const StartOverNeedsNewCode();
         if (_sameBytes(newSecret, oldSecret)) {
-          throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
+          throw SyncSetupException(Tx.theNewRecoveryCodeMustBe);
         }
         await session.putExtra(_retireKey, {
           'account': old,
@@ -2230,7 +2189,7 @@ class VaultSync {
         // The new account doesn't exist yet.
         if (newSecret == null) throw const StartOverNeedsNewCode();
         if (_sameBytes(newSecret, oldSecret)) {
-          throw SyncSetupException('The new recovery code must be a new one, not the old code again.');
+          throw SyncSetupException(Tx.theNewRecoveryCodeMustBe);
         }
         // The upload queue and its login belong to the old account.
         final c = _locked(session);
@@ -2248,8 +2207,7 @@ class VaultSync {
           await connect(session, server: server.toString(), invite: invite ?? keptInvite, recoverySecret: newSecret);
         } on SyncSetupException catch (e) {
           if (e.message.contains('invite')) {
-            throw SyncSetupException('The server needs an invite code to make the new account. The old backup is '
-                'untouched; start over again and give the invite code.', e);
+            throw SyncSetupException(Tx.theServerNeedsAnInviteCode, e);
           }
           rethrow;
         }
@@ -2258,9 +2216,7 @@ class VaultSync {
       final summary = await backupAll(session, onProgress: onProgress, holdForWifi: false);
       final missing = await _incomplete(session);
       if (missing > 0) {
-        throw SyncSetupException('The new backup is still missing $missing '
-            '${missing == 1 ? 'item' : 'items'}, so the old one was kept. Use "Finish starting over" again '
-            'with a good connection.');
+        throw SyncSetupException(Tx.theNewBackupIsStillMissing(missing, missing == 1 ? 'item' : 'items'));
       }
       if (!oldClosed) {
         try {
@@ -2439,8 +2395,8 @@ class VaultSync {
     final map = item.toMap()
       ..remove('content')
       ..remove('thumbnailBase64')
-      ..remove('encryptedFilePath')
-      ..remove('isDecoy');
+      ..remove(Tx.encryptedfilepath)
+      ..remove(Tx.isdecoy);
     // By what the entry is, not by whether its key is there: a file whose
     // key is missing is still a file, never an empty note.
     map['kind'] = entry.isFile ? 'file' : 'note';
@@ -2486,7 +2442,7 @@ class VaultSync {
     bool holdForWifi = true,
   }) async {
     final cfg = session.extras[_configKey] as Map?;
-    if (cfg == null) throw SyncSetupException('Backup is not set up for this vault.');
+    if (cfg == null) throw SyncSetupException(Tx.backupIsNotSetUpFor);
     final identity = SyncIdentity.fromJson(Map<String, dynamic>.from(cfg['identity'] as Map));
     if (!offline) await _prepareTor(session);
     final api = _api(Uri.parse(cfg['server'] as String), tor: usesTor(session));
@@ -2969,16 +2925,14 @@ class VaultSync {
 /// Stage 4d: the server takes no erase orders (it is older than Stage 4d).
 class EraseUnsupported extends SyncSetupException {
   EraseUnsupported([Object? cause])
-      : super('This backup server can not pass on an erase order: it is older than the version that can. Nothing was '
-            'changed.', cause);
+      : super(Tx.thisBackupServerCanNotPass, cause);
 }
 
 /// Stage 4d: the server can only revoke at once (it is older than Stage
 /// 4d): "after it has sent what it holds" can't be done there.
 class RestrictUnsupported extends SyncSetupException {
   RestrictUnsupported([Object? cause])
-      : super('This backup server can only revoke a phone at once: it is older than the version that can let a '
-            'phone finish sending first. Nothing was changed.', cause);
+      : super(Tx.thisBackupServerCanOnlyRevoke2, cause);
 }
 
 /// One phone's remote-erase settings (Stage 4d), kept in its vault and

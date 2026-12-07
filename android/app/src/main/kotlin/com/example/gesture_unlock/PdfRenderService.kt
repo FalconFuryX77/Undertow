@@ -41,7 +41,7 @@ import kotlin.math.sqrt
  */
 class PdfRenderService : Service() {
     companion object {
-        const val DESCRIPTOR = "app.vault.render"
+        const val DESCRIPTOR = "app.media.render"
         const val OPEN = IBinder.FIRST_CALL_TRANSACTION
         const val RENDER = IBinder.FIRST_CALL_TRANSACTION + 1
         const val CLOSE = IBinder.FIRST_CALL_TRANSACTION + 2

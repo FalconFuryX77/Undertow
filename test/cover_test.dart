@@ -349,7 +349,7 @@ void main() {
       Map<Key, Rect> where() => {for (final k in keys) k: t.getRect(find.byKey(k))};
       final night = where();
       final pictures = <Uint8List>[await picture(t)];
-      for (final theme in [CoverTheme.paper, CoverTheme.moss]) {
+      for (final theme in [GalleryTheme.paper, GalleryTheme.moss]) {
         await CoverSettings.instance.setTheme(theme);
         await t.pump();
         expect(where(), night, reason: theme.name);
@@ -364,10 +364,10 @@ void main() {
       await t.pump();
       await t.tap(find.byKey(const Key('cover-theme-moss')));
       await t.pump();
-      expect(CoverSettings.instance.theme, CoverTheme.moss);
+      expect(CoverSettings.instance.theme, GalleryTheme.moss);
       final again = CoverSettings(CoverSettings.instance.store);
       await again.load(askSkin: false);
-      expect(again.theme, CoverTheme.moss);
+      expect(again.theme, GalleryTheme.moss);
     });
   });
 

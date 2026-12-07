@@ -13,7 +13,7 @@ import '../theme/ui.dart';
 /// the vault's keys: a booby-trapped image that exploits a decoder gets a
 /// process with no permissions, no files and no keys.
 class ImageSandbox {
-  static const MethodChannel _channel = MethodChannel('app.vault/pdf');
+  static const MethodChannel _channel = MethodChannel('app.media/doc');
 
   /// Largest decoded image: big enough to zoom into a 12-megapixel photo,
   /// small enough not to exhaust memory. Larger images are scaled down.

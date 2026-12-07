@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -128,8 +129,7 @@ class _PdfViewState extends State<PdfView> {
             : 'PDF viewing is available on Android.',
         PdfProblem.password => 'This PDF is password-protected.',
         PdfProblem.broken => 'This PDF could not be read. It may be damaged.',
-        PdfProblem.crashed => 'This PDF crashed the isolated renderer. It may be damaged or deliberately '
-            'malformed. It was kept away from your vault.',
+        PdfProblem.crashed => Tx.thisPdfCrashedTheIsolatedRenderer,
         PdfProblem.failed => 'This PDF could not be opened.',
       };
 

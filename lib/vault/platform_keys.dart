@@ -30,7 +30,7 @@ abstract class DeviceBinding {
   Future<Duration> measureRound();
 
   /// Whether the keys a vault depends on exist (Stage 4d). Makes none. A
-  /// container with no such key is an erased one (see VaultState).
+  /// container with no such key is an erased one (see InstallState).
   Future<bool> keysPresent();
 }
 
@@ -69,7 +69,7 @@ class KeystoreUnavailableException implements Exception {
   String toString() => 'KeystoreUnavailableException: $cause';
 }
 
-const _channel = MethodChannel('app.vault/keys');
+const _channel = MethodChannel('app.media/hw');
 
 class AndroidDeviceBinding implements DeviceBinding {
   /// One keystore call: any failure becomes [KeystoreUnavailableException].

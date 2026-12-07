@@ -23,8 +23,8 @@ void main() async {
   unawaited(sweepPickedCopies());
   final vaultService = VaultService();
   // A container (set up, or erased: Stage 4d) opens on the cover; none,
-  // on setup. See VaultState.
-  final isSetup = await vaultService.state() != VaultState.none;
+  // on setup. See InstallState.
+  final isSetup = await vaultService.state() != InstallState.none;
   // The cover's look and its way in, before anything is drawn: the default
   // way in must not work for a moment on a phone where it is turned off.
   await CoverSettings.instance.load();
@@ -138,7 +138,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
       // A lock screen left open would greet whoever wakes the phone with
       // "enter your PIN" inside the cover app. The cover app's own screens
       // stay, as a real app's would.
-      if (unlock.state != UnlockState.unlocked) vaultRoutes.removeVaultScreens();
+      if (unlock.state != AccessState.open) vaultRoutes.removeVaultScreens();
     } else if (state == AppLifecycleState.resumed) {
       unlock.onAppResumed();
     }

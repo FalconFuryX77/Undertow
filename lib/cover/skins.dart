@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/services.dart';
 
 /// A skin: the name and icon the phone's launcher shows for the app. Each
@@ -11,11 +12,11 @@ class Skin {
   /// The alias's class name, as in the manifest.
   final String alias;
 
-  const Skin(this.id, this.label, this.alias);
+  Skin(this.id, this.label, this.alias);
 
-  static const String _pkg = 'com.example.gesture_unlock';
+  static final String _pkg = Tx.comExampleGestureUnlock;
 
-  static const List<Skin> all = [
+  static List<Skin> all = [
     Skin('pictures', 'Pictures', '$_pkg.Pictures'),
     Skin('album', 'Photo Album', '$_pkg.PhotoAlbum'),
     Skin('snapshots', 'Snapshots', '$_pkg.Snapshots'),
@@ -24,9 +25,9 @@ class Skin {
 
   /// The app's own name, the same whatever the skin: Android's Settings,
   /// its permission prompts and its list of assistant apps show this one.
-  static const String appName = 'Pictures';
+  static final String appName = 'Pictures';
 
-  static const Skin defaultSkin = Skin('pictures', 'Pictures', '$_pkg.Pictures');
+  static Skin defaultSkin = Skin('pictures', 'Pictures', '$_pkg.Pictures');
 
   static Skin byId(String? id) => all.firstWhere((s) => s.id == id, orElse: () => defaultSkin);
 

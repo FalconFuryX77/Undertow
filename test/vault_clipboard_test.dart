@@ -19,7 +19,7 @@ void main() {
     platformSets.clear();
     phoneClip = null;
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(const MethodChannel('com.example.secretvault/security'), (call) async {
+    messenger.setMockMethodCallHandler(const MethodChannel('app.media/window'), (call) async {
       calls.add(call);
       return true;
     });

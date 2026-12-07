@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -127,7 +128,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _exportFile() async {
     // An export is of the full size: fetched first.
     if (_released) {
-      if (!await _askFetchFirst('Export needs the full size, which is in the backup. Fetch it first?') || !mounted) return;
+      if (!await _askFetchFirst(Tx.exportNeedsTheFullSizeWhich) || !mounted) return;
       await _fetch();
       if (!mounted || _released) return;
     }
@@ -253,7 +254,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.delete_outline_rounded, size: 21),
-            tooltip: 'Shred',
+            tooltip: Tx.shred,
             onPressed: _deleteAndExit,
           ),
           const SizedBox(width: 4),
@@ -336,7 +337,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         const SizedBox(width: 10),
         Expanded(
           child: Text(
-            s == null ? 'Full size is in the backup.' : fetchPrompt(s),
+            s == null ? Tx.fullSizeIsInTheBackup2 : fetchPrompt(s),
             key: const Key('released-text'),
             style: Ui.detail(),
           ),
@@ -375,7 +376,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${formatBytes(bytes.length)} · stored encrypted',
+              Tx.xStoredEncrypted(formatBytes(bytes.length)),
               style: AppFonts.ui(fontSize: 12, color: Ui.ink2),
             ),
             const SizedBox(height: 16),

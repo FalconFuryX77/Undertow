@@ -50,7 +50,7 @@ class _CoverSettingsScreenState extends State<CoverSettingsScreen> {
               padding: const EdgeInsets.symmetric(vertical: 8),
               children: [
                 _label(p, 'Theme'),
-                for (final t in CoverTheme.values)
+                for (final t in GalleryTheme.values)
                   ListTile(
                     key: Key('cover-theme-${t.name}'),
                     leading: _swatch(t.palette),

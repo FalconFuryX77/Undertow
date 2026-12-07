@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:convert';
 import 'dart:io' show HttpClient, SecurityContext;
 import 'dart:typed_data';
@@ -140,7 +141,7 @@ class SyncApi {
 
   Future<String> createAccount({required List<Uint8List> recoveryKeys, required List<Uint8List> escrow, String? invite}) async {
     final r = await _json('POST', '/v1/accounts', body: {
-      'recovery_keys': recoveryKeys.map(base64Encode).toList(),
+      Tx.recoveryKeys: recoveryKeys.map(base64Encode).toList(),
       'escrow': escrow.map(base64Encode).toList(),
       if (invite != null) 'invite_code': invite,
     }, expect: 201);
@@ -153,7 +154,7 @@ class SyncApi {
   Future<Map<String, String>> recoveryHeader(String account, SimpleKeyPair key, String op, List<int> body, {int keyIndex = 0}) async {
     final nonce = await challenge(account);
     final sig = await Ed25519().sign(await _signedMessage(op, account, nonce, body), keyPair: key);
-    return {'X-Recovery-Auth': '$keyIndex.$nonce.${base64Encode(sig.bytes)}'};
+    return {Tx.xRecoveryAuth: '$keyIndex.$nonce.${base64Encode(sig.bytes)}'};
   }
 
   Future<String> addDevice(String account, SimpleKeyPair recovery, Uint8List devicePublicKey, {int keyIndex = 0}) async {
@@ -172,19 +173,19 @@ class SyncApi {
     final pub = base64Encode((await recovery.extractPublicKey()).bytes);
     String? nonce;
     try {
-      nonce = (await _json('POST', '/v1/recovery/challenge', body: const {}))['nonce'] as String;
+      nonce = (await _json('POST', Tx.vRecoveryChallenge, body: const {}))['nonce'] as String;
     } on ApiException catch (e) {
       if (e.status != 404 && e.status != 405) rethrow;
     }
     if (nonce != null) {
       final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', nonce, const []), keyPair: recovery);
-      final r = await _json('POST', '/v1/recovery/lookup',
+      final r = await _json('POST', Tx.vRecoveryLookup,
           body: {'public_key': pub, 'nonce': nonce, 'signature': base64Encode(sig.bytes)});
       return (r['accounts'] as List).cast<String>();
     }
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', '$ts', const []), keyPair: recovery);
-    final r = await _json('POST', '/v1/recovery/lookup',
+    final r = await _json('POST', Tx.vRecoveryLookup,
         body: {'public_key': pub, 'ts': ts, 'signature': base64Encode(sig.bytes)});
     return (r['accounts'] as List).cast<String>();
   }

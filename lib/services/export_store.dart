@@ -61,7 +61,7 @@ enum DeleteOutcome {
 /// and deleting them again. See ExportWriter.kt.
 class SafExports {
   SafExports._();
-  static const MethodChannel _ch = MethodChannel('app.vault/export');
+  static const MethodChannel _ch = MethodChannel('app.media/out');
 
   /// Asks where to put a copy named [name]; null if the user cancelled.
   static Future<String?> pick(String name, String mime) => _ch.invokeMethod<String>('pick', {'name': name, 'mime': mime});
@@ -81,7 +81,7 @@ class SafExports {
 
 /// An export into a document the user picked.
 class SafExportSink implements ExportSink {
-  static const MethodChannel _ch = MethodChannel('app.vault/export');
+  static const MethodChannel _ch = MethodChannel('app.media/out');
   final String location;
   int? _handle;
   SafExportSink(this.location);

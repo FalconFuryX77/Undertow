@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -21,8 +22,8 @@ Future<void> Function(
 /// What the fetch action says: plainly, or, after the server failed to
 /// hand a file over, that it did.
 String fetchPrompt(VaultSession s) => VaultSync.alarms(s).any((a) => a.kind == 'unserved')
-    ? 'The backup server did not hand a file over last time.'
-    : 'Full size is in the backup. This is a smaller copy.';
+    ? Tx.theBackupServerDidNotHand
+    : Tx.fullSizeIsInTheBackup;
 
 String fetchActionLabel(VaultSession s) =>
     VaultSync.alarms(s).any((a) => a.kind == 'unserved') ? 'Try again' : 'Fetch full size';

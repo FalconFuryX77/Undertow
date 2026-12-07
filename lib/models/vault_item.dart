@@ -1,6 +1,7 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:convert';
 
-enum VaultCategory {
+enum ItemKind {
   document,
   image,
   video,
@@ -13,7 +14,7 @@ enum VaultCategory {
 class VaultItem {
   final String id;
   final String title;
-  final VaultCategory category;
+  final ItemKind category;
   final String? encryptedFilePath; // Relative path in sandbox vault_storage/
   final String? content; // Encrypted text content for notes / keys
   final String mimeType;
@@ -44,7 +45,7 @@ class VaultItem {
   VaultItem copyWith({
     String? id,
     String? title,
-    VaultCategory? category,
+    ItemKind? category,
     String? encryptedFilePath,
     String? content,
     String? mimeType,
@@ -77,13 +78,13 @@ class VaultItem {
         'id': id,
         'title': title,
         'category': category.name,
-        'encryptedFilePath': encryptedFilePath,
+        Tx.encryptedfilepath: encryptedFilePath,
         'content': content,
         'mimeType': mimeType,
         'fileSizeBytes': fileSizeBytes,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
-        'isDecoy': isDecoy ? 1 : 0,
+        Tx.isdecoy: isDecoy ? 1 : 0,
         'thumbnailBase64': thumbnailBase64,
         'tags': jsonEncode(tags),
         'isFavorite': isFavorite ? 1 : 0,
@@ -103,17 +104,17 @@ class VaultItem {
     return VaultItem(
       id: map['id'] as String,
       title: map['title'] as String,
-      category: VaultCategory.values.firstWhere(
+      category: ItemKind.values.firstWhere(
         (c) => c.name == map['category'],
-        orElse: () => VaultCategory.note,
+        orElse: () => ItemKind.note,
       ),
-      encryptedFilePath: map['encryptedFilePath'] as String?,
+      encryptedFilePath: map[Tx.encryptedfilepath] as String?,
       content: map['content'] as String?,
       mimeType: map['mimeType'] as String? ?? 'application/octet-stream',
       fileSizeBytes: (map['fileSizeBytes'] as num?)?.toInt() ?? 0,
       createdAt: DateTime.parse(map['createdAt'] as String),
       updatedAt: DateTime.parse(map['updatedAt'] as String),
-      isDecoy: (map['isDecoy'] as num?) == 1,
+      isDecoy: (map[Tx.isdecoy] as num?) == 1,
       thumbnailBase64: map['thumbnailBase64'] as String?,
       tags: parsedTags,
       isFavorite: (map['isFavorite'] as num?) == 1,

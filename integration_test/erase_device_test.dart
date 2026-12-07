@@ -44,7 +44,7 @@ void say(String s) {
 VaultItem item(String id, String title, {String? content}) => VaultItem(
       id: id,
       title: title,
-      category: content != null ? VaultCategory.note : VaultCategory.image,
+      category: content != null ? ItemKind.note : ItemKind.image,
       mimeType: content != null ? 'text/plain' : 'image/png',
       fileSizeBytes: 0,
       createdAt: DateTime(2026, 12, 1),
@@ -146,14 +146,14 @@ void main() {
   /// the staging area and an armed upload queue. Returns the container.
   Future<File> fillPhone() async {
     final vault = VaultService();
-    expect(await vault.state(), VaultState.none, reason: 'starts from a fresh install');
+    expect(await vault.state(), InstallState.none, reason: 'starts from a fresh install');
     final s = await vault.create(pin: pb(realPin), initialChunks: 256);
     await s.importBytes(Uint8List.fromList(List.generate(300000, (i) => (i * 13) & 0xff)), item('p', 'evidence.png'));
     await s.upsertItem(item('n', 'Contacts', content: 'meet at 6'));
     await s.createDecoy(pin: pb(decoyPin));
     await s.setDuressPin(pb(duressPin));
     await vault.lock();
-    final staging = await const MethodChannel('app.vault/recorder').invokeMethod<String>('stagingPath');
+    final staging = await const MethodChannel('app.media/rec').invokeMethod<String>('stagingPath');
     await File('$staging/rec-test').writeAsBytes(Uint8List(5000));
     await const PlatformOutbox().arm(
       server: 'https://backup.invalid',
@@ -185,10 +185,10 @@ void main() {
     }
     expect(await PhoneEraser.pending(), isFalse, reason: 'the erase finished');
     expect(await AndroidDeviceBinding().keysPresent(), isFalse, reason: 'the hardware keys are gone');
-    expect(await VaultService().state(), VaultState.erased);
+    expect(await VaultService().state(), InstallState.cleared);
     expect(await container.length(), size, reason: 'the container is kept at its size');
     expect(await head(container), isNot(before), reason: 'and overwritten');
-    final staging = await const MethodChannel('app.vault/recorder').invokeMethod<String>('stagingPath');
+    final staging = await const MethodChannel('app.media/rec').invokeMethod<String>('stagingPath');
     expect(Directory(staging!).listSync().whereType<File>(), isEmpty, reason: 'no staged recording');
     expect((await const PlatformOutbox().status()).armed, isFalse, reason: 'no queue state');
     final files = await listing();
@@ -228,7 +228,7 @@ void main() {
     await container.delete();
     await const FlutterSecureStorage().deleteAll();
     final v = VaultService();
-    expect(await v.state(), VaultState.none);
+    expect(await v.state(), InstallState.none);
     await v.create(pin: pb('11223344'), initialChunks: 64);
     await v.lock();
     expect(await v.unlockWithPin(pb('11223344')), isNotNull, reason: 'a working fresh app');
@@ -283,7 +283,7 @@ void main() {
   });
 
   testWidgets('an erase stopped right after the keys went is finished at the next start', skip: scenario != 'resume', (t) async {
-    const ch = MethodChannel('app.vault/erase');
+    const ch = MethodChannel('app.media/clean');
     final container = await fillPhone();
     final size = await container.length();
     final before = await head(container);
@@ -293,8 +293,8 @@ void main() {
     await ch.invokeMethod<bool>('eraseThroughKeys');
     expect(await PhoneEraser.pending(), isTrue);
     expect(await AndroidDeviceBinding().keysPresent(), isFalse, reason: 'the keys went first');
-    expect(await VaultService().state(), VaultState.erased, reason: 'already nothing opens');
-    final staging = await const MethodChannel('app.vault/recorder').invokeMethod<String>('stagingPath');
+    expect(await VaultService().state(), InstallState.cleared, reason: 'already nothing opens');
+    final staging = await const MethodChannel('app.media/rec').invokeMethod<String>('stagingPath');
     expect(File('$staging/rec-test').existsSync(), isTrue, reason: 'stopped before the files were shredded');
     final mid = await head(container);
     say('stopped after the keys: pending, keys gone, files not yet shredded');
@@ -308,7 +308,7 @@ void main() {
   });
 
   testWidgets('an erase stopped right after the keys went is finished by the upload job alone', skip: scenario != 'job', (t) async {
-    const ch = MethodChannel('app.vault/erase');
+    const ch = MethodChannel('app.media/clean');
     final container = await fillPhone(); // the queue is armed: its job is scheduled
     final size = await container.length();
     final before = await head(container);

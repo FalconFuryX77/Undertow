@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -39,7 +40,7 @@ class SyncKeys {
       await k('manifest'),
       await k('log'),
       await k('nonce'),
-      await k('sealed-mask'),
+      await k(Tx.sealedMask),
     );
   }
 }
@@ -56,7 +57,7 @@ class RecoveryKeys {
 
   static Future<RecoveryKeys> fromSecret(Uint8List rs) async {
     final wrap = await hkdf(rs, 'sync/srk-wrap');
-    final seed = await hkdf(rs, 'sync/recovery-signing');
+    final seed = await hkdf(rs, Tx.syncRecoverySigning);
     final kp = await Ed25519().newKeyPairFromSeed(seed);
     final pub = Uint8List.fromList((await kp.extractPublicKey()).bytes);
     return RecoveryKeys._(wrap, kp, pub);

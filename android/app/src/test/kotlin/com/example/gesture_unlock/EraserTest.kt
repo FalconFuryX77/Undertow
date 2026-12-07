@@ -140,7 +140,7 @@ class EraserTest {
 
         override fun now(): Long = clock
 
-        override fun vaultKeysPresent() = keys
+        override fun keysPresent() = keys
 
         fun checkErased() {
             val c = File(files, Eraser.CONTAINER)

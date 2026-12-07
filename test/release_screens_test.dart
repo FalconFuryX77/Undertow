@@ -107,7 +107,7 @@ void main() {
   VaultItem photoItem() => VaultItem(
         id: 'p',
         title: 'photo.jpg',
-        category: VaultCategory.image,
+        category: ItemKind.image,
         mimeType: 'image/jpeg',
         fileSizeBytes: photo.length,
         createdAt: DateTime(2026, 1, 1),

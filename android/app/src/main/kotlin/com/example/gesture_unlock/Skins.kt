@@ -17,7 +17,7 @@ import android.content.pm.PackageManager
  * open can make Android close it.
  */
 object Skins {
-    const val PKG = "com.example.gesture_unlock"
+    val PKG = Tx.comExampleGestureUnlock
 
     /** Skin id → alias class name. The first is the manifest's default. */
     val ALIASES = linkedMapOf(

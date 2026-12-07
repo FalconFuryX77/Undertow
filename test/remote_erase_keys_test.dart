@@ -25,7 +25,7 @@ import 'support/real_server.dart';
 VaultItem note(String id) => VaultItem(
       id: id,
       title: id,
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: DateTime(2026, 12, 1),

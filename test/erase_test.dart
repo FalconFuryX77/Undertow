@@ -80,7 +80,7 @@ void main() {
     await s.upsertItem(VaultItem(
       id: 'n',
       title: 'note',
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: DateTime(2026),
@@ -100,12 +100,12 @@ void main() {
 
   group('the three states', () {
     test('never set up, set up, erased; and back to never set up when the data is cleared', () async {
-      expect(await vault.state(), VaultState.none);
+      expect(await vault.state(), InstallState.none);
       await setUpVault();
-      expect(await vault.state(), VaultState.setUp);
+      expect(await vault.state(), InstallState.setUp);
       final size = await (await vault.containerFile()).length();
       await vault.eraseEverything();
-      expect(await vault.state(), VaultState.erased);
+      expect(await vault.state(), InstallState.cleared);
       expect(await (await vault.containerFile()).length(), size, reason: 'the container is kept at its size');
       // No PIN opens anything: the keys it was made with are gone.
       for (final p in [realPin, decoyPin, duressPin]) {
@@ -113,11 +113,11 @@ void main() {
       }
       // "Clear data" / reinstall: no container, no keys. A fresh app.
       await (await vault.containerFile()).delete();
-      expect(await vault.state(), VaultState.none);
+      expect(await vault.state(), InstallState.none);
       final s = await vault.create(pin: pb('20262027'), initialChunks: 16);
       await vault.lock();
       expect(s.isOpen, isFalse);
-      expect(await vault.state(), VaultState.setUp);
+      expect(await vault.state(), InstallState.setUp);
       expect(await vault.unlockWithPin(pb('20262027')), isNotNull, reason: 'a working fresh app');
     });
 
@@ -127,7 +127,7 @@ void main() {
         crypto: VaultCrypto(binding: _Silent(), pinParams: KdfParams.testing),
         storageDir: () async => tmp,
       );
-      expect(await v.state(), VaultState.setUp);
+      expect(await v.state(), InstallState.setUp);
     });
   });
 
@@ -142,11 +142,11 @@ void main() {
       expect(vault.session, isNull);
       expect(u.isErased, isTrue);
       expect(u.isSetupComplete, isTrue, reason: 'the cover stays; setup is not offered');
-      expect(u.state, UnlockState.locked, reason: 'not "failed": no wrong-PIN feedback');
+      expect(u.state, AccessState.locked, reason: 'not "failed": no wrong-PIN feedback');
       expect(await auth.getFailedAttempts(), 0, reason: 'nothing written for the lock screen');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(processEnds, 1);
-      expect(await vault.state(), VaultState.erased);
+      expect(await vault.state(), InstallState.cleared);
       expect(await vault.unlockWithPin(pb(realPin)), isNull);
       u.dispose();
     });

@@ -109,7 +109,7 @@ void main() {
       return f.evaluate().isEmpty ? '' : (t.widget<Text>(f).data ?? '');
     }
 
-    List<VaultItem> items(VaultCategory c) => svc.session!.entries.map((e) => e.item).where((i) => i.category == c).toList();
+    List<VaultItem> items(ItemKind c) => svc.session!.entries.map((e) => e.item).where((i) => i.category == c).toList();
 
     Future<void> shot(String name) async {
       await hold(2);
@@ -125,7 +125,7 @@ void main() {
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the photo');
     expect(status(), contains('Photo saved'));
-    final photo = items(VaultCategory.image).single;
+    final photo = items(ItemKind.image).single;
     final jpeg = await svc.session!.readAll(svc.session!.entryById(photo.id)!);
     expect(jpeg.sublist(0, 2), [0xFF, 0xD8]);
     // The camera's EXIF is kept, and says where when the phone knew it.
@@ -197,7 +197,7 @@ void main() {
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => status().contains('Video saved') || status().contains("wasn't"), 'the video to move in', seconds: 90);
     expect(status(), contains('Video saved'));
-    final video = items(VaultCategory.video).single;
+    final video = items(ItemKind.video).single;
     expect(video.title, endsWith('.mp4'));
     final mp4 = await svc.session!.readAll(svc.session!.entryById(video.id)!);
     final probe = await VaultRecorder.probeMedia(mp4);
@@ -243,7 +243,7 @@ void main() {
       await shot('front-photo');
       await t.tap(find.byKey(const Key('camera-shutter')));
       await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the front photo');
-      expect(items(VaultCategory.image), hasLength(2));
+      expect(items(ItemKind.image), hasLength(2));
     }
 
     // ── 4. A video cut off by a lock moves in at the next unlock ──
@@ -260,8 +260,8 @@ void main() {
     expect(await VaultRecorder.pending(), hasLength(1), reason: 'the cut-off video waits, encrypted');
     await svc.unlockWithPin(pb(pin));
     expect(await vault.importRecordings(), 1);
-    expect(items(VaultCategory.video), hasLength(2));
-    final second = items(VaultCategory.video).firstWhere((i) => i.id != video.id);
+    expect(items(ItemKind.video), hasLength(2));
+    final second = items(ItemKind.video).firstWhere((i) => i.id != video.id);
     final probe2 = await VaultRecorder.probeMedia(await svc.session!.readAll(svc.session!.entryById(second.id)!));
     // ignore: avoid_print
     print('[cam] cut-off video: ${second.title}: $probe2');

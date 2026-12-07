@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -131,7 +132,7 @@ class _StorageScreenState extends State<StorageScreen> {
     final fill = s?.pieceFillSetting;
     final choices = [...PieceSizes.choices, if (kDebugMode) 8 * 1024 * 1024];
     String name(PieceInfo p) => p.shell < 0 ? 'This app' : ShellApps.labels[p.shell];
-    String role(PieceInfo p) => switch (p.role) { 'main' || 'data' => 'holds part of the vault', _ => 'holds the spare copy that repairs missing pieces' };
+    String role(PieceInfo p) => switch (p.role) { 'main' || 'data' => Tx.holdsPartOfTheVault, _ => 'holds the spare copy that repairs missing pieces' };
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(icon: const Icon(Icons.arrow_back_rounded, size: 22), tooltip: 'Back', onPressed: () => Navigator.pop(context)),
@@ -143,11 +144,10 @@ class _StorageScreenState extends State<StorageScreen> {
           UiGroup(label: 'Why', dividerIndent: 16, children: [
             UiRow(
               title: 'No file over 4 GB',
-              detail: 'A large vault is spread over small add-on apps that this app installs, one tap each. '
-                  'Any two of them can go missing and nothing is lost. They are listed in the phone\'s Settings, under Apps, like any app.',
+              detail: Tx.aLargeVaultIsSpreadOver,
               chevron: false,
             ),
-            UiRow(title: 'This vault', value: formatBytes(_size), chevron: false),
+            UiRow(title: Tx.thisVault, value: formatBytes(_size), chevron: false),
             if (!(s?.hasShells ?? false) && _size >= 2000000000)
               const UiRow(title: 'Over 2 GB', detail: 'Add storage pieces now, before this app runs out of room.', chevron: false),
           ]),

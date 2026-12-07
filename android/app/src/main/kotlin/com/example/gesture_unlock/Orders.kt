@@ -16,7 +16,7 @@ package com.example.gesture_unlock
  * made; it can hold one back, or hand one out late (until its day).
  */
 object Orders {
-    val ORDER_TAG = "undertow/erase-order/v1".toByteArray()
+    val ORDER_TAG = Tx.undertowEraseOrderV.toByteArray()
     const val BODY = 54
     const val LENGTH = BODY + 64
 

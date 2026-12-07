@@ -1,0 +1,39 @@
+# Texts kept out of the built app as plain text (tool/texts.py).
+# name: text, with {0} {1} for values; \n is a line break.
+# After editing: python tool/texts.py gen
+recoveryKeys: recovery_keys
+xRecoveryAuth: X-Recovery-Auth
+vRecoveryChallenge: /v1/recovery/challenge
+vRecoveryLookup: /v1/recovery/lookup
+pieceXOnTheServerIs: piece {0} on the server is not what this phone sealed: {1}
+backupXXXPiecesSent: backup {0}: {1}/{2} pieces sent, {3}B on the wire for {4}B ({5}x), {6} retr{7}, {8} ms
+sealed: sealed
+xIsSealedToAReader: {0} is sealed to a reader key
+xWasNeverBackedUpFrom: {0} was never backed up from this phone
+xChangedInTheBackupSince: {0} changed in the backup since this phone committed it
+theBackupHasNeverHeldX: the backup has never held {0}
+xIsStillCurrentInThe: {0} is still current in the backup
+sealedMask: sealed-mask
+syncRecoverySigning: sync/recovery-signing
+readerKey: ~reader-key
+pinmismatchexceptionTheKeyOfXIs: PinMismatchException: the key of {0} is not the one this vault was given
+undertowReaderStateV: undertow/reader-state/v1
+reader: reader
+thePassphraseIsEmpty: the passphrase is empty
+notAReaderKeyFile: not a reader key file
+sealedexceptionX: SealedException: {0}
+aReaderKeyIsBytes: a reader key is 32 bytes
+undertowReaderFpV: undertow/reader-fp/v1
+theReaderKeyIsNotA: the reader key is not a usable X25519 key
+undertowSealedEphV: undertow/sealed-eph/v1
+undertowSealedMaskV: undertow/sealed-mask/v1
+undertowSealedVX: undertow/sealed/v1 {0}
+sealedBoxTooShort: sealed box too short
+sealedToNoReaderKeyHeld: sealed to no reader key held here
+unknownSealedDetailsFormat: unknown sealed details format
+badSealedDetailsLength: bad sealed details length
+undertowReaderKeyV: undertow/reader-key/v1
+readerpublic: readerPublic
+recoverySecretMustBeBytes: recovery secret must be 32 bytes
+recoveryKeyAcceptedButNoEscrow: recovery key accepted but no escrow slot opens
+recoverySecretDoesNotMatchThis: recovery secret does not match this account

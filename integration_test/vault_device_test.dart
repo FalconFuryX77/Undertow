@@ -40,7 +40,7 @@ void main() {
   VaultItem meta(String id, String title) => VaultItem(
         id: id,
         title: title,
-        category: VaultCategory.document,
+        category: ItemKind.document,
         mimeType: 'application/octet-stream',
         fileSizeBytes: 0,
         createdAt: DateTime.now(),
@@ -184,7 +184,7 @@ void main() {
     final session = await svc.create(pin: pb(pin), initialChunks: 16);
     final realSrc = File('${dir.path}/real.bin')..writeAsBytesSync(List.generate(300000, (i) => (i * 7) % 256));
     await session.importFile(realSrc, meta('real', 'real.bin'));
-    await session.upsertItem(meta('note', 'real note').copyWith(category: VaultCategory.note, content: 'evidence'));
+    await session.upsertItem(meta('note', 'real note').copyWith(category: ItemKind.note, content: 'evidence'));
     await timed('create decoy (one Argon2id + index)', () => session.createDecoy(pin: pb('decoy-p22')));
     await svc.lock();
 

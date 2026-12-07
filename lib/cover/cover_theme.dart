@@ -4,19 +4,19 @@ import '../theme/app_fonts.dart';
 
 /// The cover's three looks. They change colours only: every screen keeps
 /// the same layout, controls and places in each.
-enum CoverTheme {
+enum GalleryTheme {
   night('Night'),
   paper('Paper'),
   moss('Moss');
 
   final String label;
-  const CoverTheme(this.label);
+  const GalleryTheme(this.label);
 
-  static CoverTheme byName(String? name) =>
-      CoverTheme.values.firstWhere((t) => t.name == name, orElse: () => CoverTheme.night);
+  static GalleryTheme byName(String? name) =>
+      GalleryTheme.values.firstWhere((t) => t.name == name, orElse: () => GalleryTheme.night);
 
   CoverPalette get palette => switch (this) {
-        CoverTheme.night => const CoverPalette(
+        GalleryTheme.night => const CoverPalette(
             brightness: Brightness.dark,
             background: Color(0xFF111316),
             surface: Color(0xFF1B1E23),
@@ -27,7 +27,7 @@ enum CoverTheme {
             onAccent: Color(0xFF0C1626),
             empty: Color(0xFF22262D),
           ),
-        CoverTheme.paper => const CoverPalette(
+        GalleryTheme.paper => const CoverPalette(
             brightness: Brightness.light,
             background: Color(0xFFF7F5F0),
             surface: Color(0xFFFFFFFF),
@@ -38,7 +38,7 @@ enum CoverTheme {
             onAccent: Color(0xFFFFFFFF),
             empty: Color(0xFFE6E2DA),
           ),
-        CoverTheme.moss => const CoverPalette(
+        GalleryTheme.moss => const CoverPalette(
             brightness: Brightness.dark,
             background: Color(0xFF131913),
             surface: Color(0xFF1C241D),
@@ -78,7 +78,7 @@ class CoverPalette {
   });
 
   static CoverPalette of(BuildContext context) =>
-      Theme.of(context).extension<CoverColors>()?.palette ?? CoverTheme.night.palette;
+      Theme.of(context).extension<CoverColors>()?.palette ?? GalleryTheme.night.palette;
 
   ThemeData themeData() {
     final scheme = ColorScheme(

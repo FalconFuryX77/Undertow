@@ -1,0 +1,19 @@
+# Texts kept out of the built app as plain text (tool/texts.py).
+# name: text, with {0} {1} for values; \n is a line break.
+# After editing: python tool/texts.py gen
+erasetest: eraseTest
+shellstest: shellsTest
+erasedByRule: erased by rule
+shellsProbeTxt: shells_probe.txt
+erase: erase
+erasethroughkeys: eraseThroughKeys
+sealed: sealed
+undertowEraseOrderV: undertow/erase-order/v1
+orbot: orbot
+theServerKeyIsNotThe: the server key is not the one this vault was given
+unlockedonly: unlockedOnly
+shellsSXApk: packs/s{0}.apk
+shellApk: pack.apk
+comExampleGestureUnlock: com.example.gesture_unlock
+undertowEraseReceiptV: undertow/erase-receipt/v1
+cancelledTheVaultWasLocked: cancelled: the vault was locked

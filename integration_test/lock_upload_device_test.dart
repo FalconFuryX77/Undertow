@@ -109,7 +109,7 @@ void main() {
         final now = DateTime.now();
         await s.importBytes(
           data,
-          VaultItem(id: 'big$i', title: 'big$i.bin', category: VaultCategory.document, mimeType: 'application/octet-stream',
+          VaultItem(id: 'big$i', title: 'big$i.bin', category: ItemKind.document, mimeType: 'application/octet-stream',
               fileSizeBytes: data.length, createdAt: now, updatedAt: now),
         );
       }

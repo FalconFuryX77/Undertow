@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 
 import '../services/security_channel_service.dart';
@@ -64,8 +65,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
     } else if (f.unlockedOnly) {
       // Set when the key is made; a key made before an update to 15 keeps
       // working while locked, and this can't be read back from the key.
-      locked = ' On Android 15 and later the app makes this key so that it works only while the phone is '
-          'unlocked (a key made before the phone was updated to 15 keeps working while it is locked).';
+      locked = Tx.onAndroidAndLaterTheApp;
     } else {
       locked = ' On this Android version the key keeps working while the phone is locked; Android 15 and later '
           'can stop that.';
@@ -110,14 +110,13 @@ class _PhoneScreenState extends State<PhoneScreen> {
                         key: const Key('phone-screen-lock'),
                         title: f.screenLock ? 'Screen lock: set' : 'Screen lock: none',
                         detail: f.screenLock
-                            ? "The phone's own lock keeps people out of the phone, and its storage encryption depends on it."
-                            : "Without a PIN, pattern or password on the phone, anyone holding it can use it, and the phone's "
-                                'storage encryption protects nothing.',
+                            ? Tx.thePhoneSOwnLockKeeps
+                            : Tx.withoutAPinPatternOrPassword,
                         chevron: false,
                       ),
                       UiRow(
                         key: const Key('phone-key-level'),
-                        title: 'Vault key: ${keyWhere(f.keyLevel)}',
+                        title: Tx.vaultKeyX(keyWhere(f.keyLevel)),
                         detail: keyWhy(f),
                         chevron: false,
                       ),
@@ -130,8 +129,7 @@ class _PhoneScreenState extends State<PhoneScreen> {
                             : 'Accessibility services: ${f.accessibility.join(', ')}',
                         detail: f.accessibility.isEmpty
                             ? 'No app has permission to read the screen or act on it for you.'
-                            : 'These apps can read what is on the screen and tap for you, in the vault too. Switch off '
-                                'any you do not recognise (Settings, Accessibility).',
+                            : Tx.theseAppsCanReadWhatIs,
                         chevron: false,
                       ),
                       UiRow(
@@ -139,10 +137,8 @@ class _PhoneScreenState extends State<PhoneScreen> {
                         title: 'Keyboard: ${f.keyboard ?? 'unknown'}'
                             '${f.keyboardIsSystem == null ? '' : (f.keyboardIsSystem! ? ' (came with the phone)' : ' (installed separately)')}',
                         detail: f.keyboardIsSystem == false
-                            ? 'A keyboard app sees everything typed with it. PINs use the vault\'s own keypad, but notes and '
-                                'names in the vault are typed with this keyboard.'
-                            : 'A keyboard app sees everything typed with it. PINs use the vault\'s own keypad; notes and '
-                                'names are typed with this keyboard.',
+                            ? Tx.aKeyboardAppSeesEverythingTyped
+                            : Tx.aKeyboardAppSeesEverythingTyped2,
                         chevron: false,
                       ),
                     ]),

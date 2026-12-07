@@ -127,8 +127,8 @@ class Shells(private val ctx: Context) {
             params.setAppPackageName(packageOf(slot))
             val id = pi.createSession(params)
             pi.openSession(id).use { s ->
-                ctx.assets.open("shells/s$slot.apk").use { input ->
-                    s.openWrite("shell.apk", 0, -1).use { out ->
+                ctx.assets.open(Tx.shellsSXApk(slot)).use { input ->
+                    s.openWrite(Tx.shellApk, 0, -1).use { out ->
                         input.copyTo(out)
                         s.fsync(out)
                     }

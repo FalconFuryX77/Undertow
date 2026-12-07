@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -78,9 +79,7 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('No other way in'),
         content: Text(
-          'From now on only this order on the strip opens the lock screen; three taps on the title do nothing. '
-          'If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. '
-          'Only a backup, restored with your recovery code, would bring your files back.',
+          Tx.fromNowOnOnlyThisOrder,
           style: Ui.detail(),
         ),
         actions: [
@@ -132,7 +131,7 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
               style: Ui.detail(color: Ui.ink3),
             ),
           ),
-          UiGroup(label: 'Way in to this lock screen', children: [
+          UiGroup(label: Tx.wayInToThisLockScreen, children: [
             UiRow(
               key: const Key('door-title'),
               title: 'Three quick taps on the title',
