@@ -545,16 +545,20 @@ class Outbox(context: Context) {
                         now / 86_400_000L,
                     )
                     if (ok != null) {
+                        // The opt-in notification (OrderNotice), before the
+                        // erase takes the state with it.
+                        if (OrderNotice.shouldPost(l, ok.orderId)) OrderNotice.post(ctx, OrderNotice.TEXT_DONE)
                         startErase(s, l, ok)
                         return Run.DONE
                     }
-                    synchronized(lock) {
+                    val post = synchronized(lock) {
                         val s2 = load() ?: return Run.DONE
                         val l2 = s2.optJSONObject("listen") ?: return Run.DONE
-                        l2.put("ignored", Orders.parse(bytes)?.orderId ?: "unreadable")
-                        l2.put("last", now)
+                        val post = OrderNotice.recordIgnored(l2, Orders.parse(bytes)?.orderId ?: "unreadable", now)
                         save(s2)
+                        post
                     }
+                    if (post) OrderNotice.post(ctx, OrderNotice.TEXT_IGNORED)
                     return Run.DONE
                 }
                 synchronized(lock) {

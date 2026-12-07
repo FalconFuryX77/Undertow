@@ -18,6 +18,7 @@ import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 import '../vault/crypto_primitives.dart';
 import 'export_log_screen.dart';
+import '../services/security_channel_service.dart';
 import 'phone_screen.dart';
 import 'storage_screen.dart';
 import 'cover_choices_screen.dart';
@@ -328,6 +329,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onTap: () => pick<int>(Tx.keepListeningWithoutTheVaultOpened,
               [for (final d in const [30, 90, 180, 365]) (d, hours(d * 24))], e.listenDays, (d) => save(e.copyWith(listenDays: d))),
         ),
+        UiRow(
+          key: Key(Tx.eraseNotify),
+          icon: Icons.notifications_none_outlined,
+          title: Tx.phoneNotificationAboutEraseOrdersNot,
+          detail: remoteEraseNotifyDetail,
+          chevron: false,
+          trailing: Switch(
+            value: e.notify,
+            onChanged: (v) async {
+              if (v) await SecurityChannelService.askNotifications();
+              await save(e.copyWith(notify: v));
+            },
+          ),
+        ),
       ],
     ]);
   }
@@ -338,6 +353,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static final String remoteEraseOffDetail = Tx.withThisOnAnEraseOrder;
   static final String remoteEraseCheckinDetail = Tx.whileTheVaultIsLockedThis;
   static final String remoteEraseRetryDetail = Tx.afterAnEraseHowLongThis;
+  static final String remoteEraseNotifyDetail = Tx.offWhenTheLockedPhoneMeets;
   static final String remoteEraseListenDetail = Tx.afterThisLongWithoutTheVault;
 
   /// What a duress PIN does, shown before one is set.
@@ -388,6 +404,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _moveOut() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
+    // Stage 4e: a vault spread over storage pieces can't be moved as a
+    // file yet; said before anything is picked or written.
+    if (vaults.session?.hasShells ?? false) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('move-spread-refused'),
+          title: const Text('Move to another phone or app'),
+          content: Text(MoveSpreadVaultException.message, style: AppFonts.ui(color: Ui.ink2, fontSize: 13)),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(

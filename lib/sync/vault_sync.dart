@@ -2891,6 +2891,8 @@ class VaultSync {
             'seed': base64Encode(seed),
             'checkinMinutes': settings.checkinHours * 60,
             'retryHours': settings.retryHours,
+            // The opt-in Android notification (OrderNotice.kt).
+            if (settings.notify) 'notify': true,
           };
           c['listenUntil'] = o.expires.millisecondsSinceEpoch;
         } on ApiException catch (e) {
@@ -2955,9 +2957,11 @@ class EraseSettings {
   /// "This phone cannot be erased remotely".
   final bool notErasable;
 
-  /// An Android notification when another phone of the account is ordered
-  /// erased (opt-in, not recommended); otherwise only a notice inside the
-  /// vault.
+  /// An Android notification when the locked phone meets an erase order
+  /// for itself: one it ignores (another key, another phone, past its day)
+  /// or one it carries out (OrderNotice.kt). Opt-in, not recommended (it
+  /// shows on the lock screen that this app has something to say);
+  /// otherwise a notice inside the vault only. Its words are the cover's.
   final bool notify;
 
   /// The "type your code once" prompt was answered or put away.
@@ -3005,5 +3009,5 @@ class EraseSettings {
       );
 
   /// What the locked queue's listener depends on: armed again when it changes.
-  String get signature => '$checkinHours/$retryHours/$listenDays';
+  String get signature => '$checkinHours/$retryHours/$listenDays${notify ? '/n' : ''}';
 }

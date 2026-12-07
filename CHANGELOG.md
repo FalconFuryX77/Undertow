@@ -104,7 +104,10 @@ Security-relevant changes are marked **security**.
   size, and the app's manifest names them and asks to install apps. If more
   than two are missing the vault does not open, and the lock screen counts
   that as a wrong PIN. The stop code does not wipe shells. A vault spread
-  over shells can't be moved to another phone.
+  over shells can't be moved to another phone as a file: the app says so
+  before anything is written, and gives the route that works (restore
+  from the backup with the recovery code on the other phone, adding
+  storage pieces there if it needs them).
 - Checked on the emulator with 8 MiB pieces (`tool/shells_test.sh`); not
   on a real phone, with a release build or at the production sizes.
 
@@ -112,7 +115,7 @@ Security-relevant changes are marked **security**.
 
 - **security** A text search of the app file (`strings`, or a scanner
   looking for words) no longer finds what the app is. The texts that say
-  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 433 of them
+  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 437 of them
   in Dart and Kotlin) are kept XOR-ed with a key made fresh at each
   release build and decoded when shown (`tool/texts.py`, from readable
   `texts.txt` files). Release builds obfuscate Dart names
@@ -131,6 +134,15 @@ Security-relevant changes are marked **security**.
   again (it returns to Pictures), and re-add a home-screen shortcut.
 
 ## Stage 4d (unreleased): erasing a phone remotely
+
+- **Phone notification about erase orders** (Settings, Remote erase; off
+  by default, marked not recommended): when the locked phone meets an
+  erase order for itself, Android shows one short notification under the
+  app's name, in the cover's words ("A request could not be completed."
+  for an order it ignores, "Cleanup started." for one it carries out).
+  Off, orders are mentioned only inside the vault, as before. On, it can
+  show on the lock screen that the app has something to say. Android 13
+  and later ask to allow notifications when it is turned on.
 
 - **security** When you revoke another phone (after a restore, from the
   Backup screen's phone rows), you can also **erase this app's data on

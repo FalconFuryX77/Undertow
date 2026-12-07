@@ -19,7 +19,7 @@ import 'shells/piece_table.dart';
 import 'vault_index.dart';
 
 export 'pin_policy.dart' show PinTooShortException;
-export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo;
+export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo, MoveSpreadVaultException;
 
 /// On-disk layout of the vault container.
 ///
@@ -906,11 +906,17 @@ class VaultSession {
   int? get pieceFillSetting => _r.index.extras[pieceFillKey] as int?;
   static final String pieceFillKey = Tx.shellsFill;
 
+  /// The hard limit for every piece in this build (4 GB; small in tests).
+  int get pieceCap => _crypto.pieceSizes.cap;
+
   Future<void> setPieceFill(int? bytes) => _locked(() async {
         if (bytes != null) _crypto.pieceSizes.withFill(bytes); // checks it fits the cap
         _r.index.extras[pieceFillKey] = bytes;
         await _commit(_r);
       });
+
+  /// Every shell installed and usable now, used or not.
+  Future<List<int>> installedShells() async => await _crypto.shells?.installed() ?? const [];
 
   /// Installed shells this container doesn't use yet.
   Future<List<int>> freeShells() async {
@@ -2190,7 +2196,7 @@ class VaultSession {
       if (_closing) throw lockedDuring('copy out');
       // Not built for a vault spread over shells (SHELLS_DESIGN §9): the
       // copy would hold only the main piece.
-      if (hasShells) throw UnsupportedError(Tx.movingAVaultSpreadOverStorage);
+      if (hasShells) throw const MoveSpreadVaultException();
       final root = _r;
       final code = CryptoPrimitives.randomBytes(16);
       final vaults = [

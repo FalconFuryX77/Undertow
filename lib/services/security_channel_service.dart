@@ -155,6 +155,15 @@ class SecurityChannelService {
     }
   }
 
+  /// Asks Android (13 and later) to allow this app's notifications: for
+  /// the opt-in notice about erase orders. Nothing to ask elsewhere.
+  static Future<void> askNotifications() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('askNotifications');
+    } catch (_) {}
+  }
+
   /// What the "This phone" panel shows, read from the system now (see
   /// PhoneInfo.kt). Null where unavailable (not Android).
   static Future<PhoneFacts?> phoneInfo() async {

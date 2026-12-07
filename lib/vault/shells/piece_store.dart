@@ -26,6 +26,16 @@ class ShellsMissingException implements Exception {
   String toString() => Tx.shellsmissingexceptionX(missing);
 }
 
+/// Moving a vault spread over storage shells to another phone is not
+/// built (SHELLS_DESIGN §9): the move copies the main file only. The
+/// message gives the route that works.
+class MoveSpreadVaultException implements Exception {
+  const MoveSpreadVaultException();
+  static final String message = Tx.thisVaultIsSpreadOverStorage;
+  @override
+  String toString() => message;
+}
+
 /// What one piece is, for the vault's settings.
 class PieceInfo {
   /// -1: the main piece; else the shell number.

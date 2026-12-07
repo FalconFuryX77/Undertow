@@ -41,6 +41,29 @@ class AndroidShellHost implements ShellHost {
   static Future<String?> testPhase() => _ch.invokeMethod<String>('testPhase');
 }
 
+/// Installing shells (the Storage pieces screen): Android's installer on
+/// the phone, a stand-in in tests.
+abstract class ShellInstaller {
+  /// Whether Android lets this app install apps ("Install unknown apps").
+  Future<bool> canInstall();
+
+  /// Opens Android's switch for that.
+  Future<void> allowInstalls();
+
+  /// "installed", "cancelled" or "failed: …".
+  Future<String> install(int shell);
+}
+
+class AndroidShellInstaller implements ShellInstaller {
+  const AndroidShellInstaller();
+  @override
+  Future<bool> canInstall() => AndroidShellHost.canInstall();
+  @override
+  Future<void> allowInstalls() => AndroidShellHost.allowInstalls();
+  @override
+  Future<String> install(int shell) => AndroidShellHost.install(shell);
+}
+
 ShellHost? defaultShellHost() => Platform.isAndroid ? const AndroidShellHost() : null;
 
 /// A shell's file through a descriptor the shell handed over: positioned

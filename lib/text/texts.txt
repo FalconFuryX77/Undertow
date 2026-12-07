@@ -383,3 +383,7 @@ xXInThisBackupX: {0} {1} in this backup {2} sealed: only the reader on your comp
 restoreSealed: restore-sealed
 sealedFiles: Sealed files
 restoreSealedOk: restore-sealed-ok
+eraseNotify: erase-notify
+phoneNotificationAboutEraseOrdersNot: Phone notification about erase orders (not recommended)
+offWhenTheLockedPhoneMeets: Off: when the locked phone meets an erase order it does not carry out, this vault says so the next time it is opened, and nothing else shows. On: Android also shows a short notification under this app's name ("A request could not be completed.", or "Cleanup started." when an order is carried out). It never mentions the vault, but it can appear on the lock screen, and it shows that this app has something to say.
+thisVaultIsSpreadOverStorage: This vault is spread over storage pieces, and moving it as a file is not possible yet. To move it: back it up (Settings, Backup), then on the other phone choose "Restore from a backup" when setting up and type your recovery code. If that phone runs out of room past 3 GB, add storage pieces there (Settings, Storage pieces) and use "Restore files from the backup" again.

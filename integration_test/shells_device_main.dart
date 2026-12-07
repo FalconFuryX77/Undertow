@@ -9,7 +9,10 @@ import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/shells/android_shells.dart';
 import 'package:gesture_unlock/vault/shells/piece_sizes.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'package:gesture_unlock/screens/storage_screen.dart';
+import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 
 /// Stage 4e device check, driven by tool/shells_test.sh (not `flutter
 /// test`: that uninstalls the app between runs, and these phases need the
@@ -21,6 +24,7 @@ import 'package:path_provider/path_provider.dart';
 /// Small pieces (cap 8 MiB, fill 6 MiB, growth 1 MiB) so a few tens of MB
 /// span many shells on the 12 GB emulator.
 const pin = '48291377';
+const duressPin = '99887766';
 const mb = 1024 * 1024;
 
 Future<void> main() async {
@@ -151,6 +155,42 @@ Future<String> run(String phase, File c, Directory dir) async {
       }
       if (await PhoneEraser.pending()) throw StateError('erase still pending');
       return 'erased';
+    case 'setDuress':
+      final s = await open(c);
+      await s.setDuressPin(Uint8List.fromList(duressPin.codeUnits));
+      await s.close();
+      return 'duress PIN set';
+    case 'duress':
+      // What the lock screen does with a PIN (UnlockProvider.verifyPin):
+      // VaultService.unlockWithPin, which erases on the duress PIN.
+      final v = VaultService(crypto: crypto, storageDir: () async => dir);
+      try {
+        await v.unlockWithPin(Uint8List.fromList(duressPin.codeUnits));
+        throw StateError('the duress PIN opened something');
+      } on PhoneErasedException {
+        // expected
+      }
+      for (var i = 0; i < 600 && await PhoneEraser.pending(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (await PhoneEraser.pending()) throw StateError('erase still pending');
+      return 'duress PIN erased';
+    case 'screen':
+      // Settings > Storage pieces on screen; the script taps "Add storage
+      // pieces" and Android's Install three times.
+      if (await c.exists()) await c.delete();
+      final v = VaultService(crypto: crypto, storageDir: () async => dir);
+      await v.create(pin: Uint8List.fromList(pin.codeUnits), initialChunks: 2);
+      runApp(Provider<VaultService>.value(value: v, child: const MaterialApp(home: StorageScreen())));
+      for (var i = 0; i < 360 && !(v.session?.hasShells ?? false); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      final s = v.session!;
+      if (!s.hasShells) throw StateError('no shells taken in from the screen');
+      await add(s, 'g0', 500, 3 * mb);
+      final d = describe(s);
+      await v.lock();
+      return 'the screen added storage; $d';
     case 'opensNothing':
       try {
         final s = await VaultContainer(c, crypto).unlockWithPin(Uint8List.fromList(pin.codeUnits));

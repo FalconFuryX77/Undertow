@@ -293,9 +293,16 @@ any shell can be read on any phone; the overwrite is a second layer, with
 the same flash-storage limits (`CONTAINER_FORMAT.md` §13).
 
 The duress PIN, "Erase everything on this phone" and an erase order all run
-this eraser, so all of them wipe the shells. **The stop code does not**: it
-stops the locked upload queue and touches no vault data, the main piece
-included (§9, decisions).
+this eraser, so all of them wipe the shells.
+
+**The stop code does not wipe the shells, and erases nothing.** The owner's
+note asked that the stop code wipe every shell. Today the stop code only
+stops the uploads made while the phone is locked (the queue, its login
+and its key go); it leaves the vault alone, in the main app and in every
+shell. Wiping the shells alone would leave a vault that is half there (its
+first 3 GB in the main app, the rest gone), which helps no one. If the stop
+code should erase, it should run the whole eraser above; that is a
+decision for the owner, not built.
 
 ## 8. What an examiner sees
 
@@ -323,7 +330,8 @@ them through Android, the erase step, and Settings > Storage pieces (with
 the piece-size setting). An import refused for lack of room says to add
 storage pieces.
 
-**Checked on this computer** (`flutter test`): every combination of two
+**Checked on this computer** (`flutter test`; the Storage pieces screen in
+`test/storage_screen_test.dart`): every combination of two
 lost pieces rebuilt byte for byte; 7 GB splits 3 + 3 + 1; no piece over the
 cap for any vault size or setting; a vault over shells with every pair of
 shells lost, written while two are missing, rebuilt; three lost refused;
@@ -342,12 +350,32 @@ opened whole; killed (kill -9) twice in the middle of writes: it opened
 and read; one shell installed by the app through Android's installer (the
 script tapped "Install", after granting the install switch with `appops`);
 an erase overwrote every shell at its size, and the PIN opened nothing
-after.
+after. A second run (same day) added: the duress PIN, passed to
+the same call the lock screen uses, overwrote every shell in use at its
+size and nothing opened after; and Settings > Storage pieces on the phone,
+"Add storage pieces" tapped, Android's Install tapped three times: three
+shells installed and taken in.
 
 **Not built, or limits:**
-- Moving a vault spread over shells to another phone (§8.4 of
-  `CONTAINER_FORMAT.md`) is refused: the copy would hold only the main
-  piece.
+- Moving a vault spread over shells to another phone as a file (§8.4 of
+  `CONTAINER_FORMAT.md`) is refused, before anything is picked or
+  written, and the app says the route that works: back the vault up, then
+  on the other phone "Restore from a backup" with the recovery code; past
+  3 GB there, add storage pieces and use "Restore files from the backup"
+  again (files that did not fit are counted as not restored, and come
+  back then). Why not built yet: the move copies the container natively,
+  as one file, by its path (`FileMover.kt`), and the other phone copies
+  it in as one file; a vault over shells is larger than the cap, so both
+  ends need new native code (reading and writing a picked file in parts),
+  which this round could not touch. The design for it: the sender reads
+  the logical container through the piece layer (lost shells rebuilt on
+  the fly) into parts of at most 3 GB, each a separate file the user
+  picks, with the transfer slot in the first part also sealing each
+  part's length and hash; the receiver reads the first part, says how
+  many storage pieces it needs, installs and takes them in before
+  anything else is written, then writes the parts through the piece layer
+  into a container being moved in, which becomes the vault only at the
+  end.
 - When more than two shells are missing the vault does not open, and the
   lock screen treats it like a wrong PIN (a failed attempt); it does not
   say that pieces are missing.
