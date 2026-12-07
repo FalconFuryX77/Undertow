@@ -10,6 +10,7 @@ import 'package:gesture_unlock/vault/shells/android_shells.dart';
 import 'package:gesture_unlock/vault/shells/piece_sizes.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/screens/storage_screen.dart';
+import 'package:gesture_unlock/services/vault_mover.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -175,6 +176,42 @@ Future<String> run(String phase, File c, Directory dir) async {
       }
       if (await PhoneEraser.pending()) throw StateError('erase still pending');
       return 'duress PIN erased';
+    case 'move':
+      // Stage 4e: a vault spread over the shells moved out in parts through
+      // the native writer (file:// stands in for the picked places), then
+      // in again as another install would: its container gone, the same
+      // shells taken again, the parts copied in through the native copy.
+      if (await c.exists()) await c.delete();
+      final a = VaultService(crypto: crypto, storageDir: () async => dir);
+      final s = await a.create(pin: Uint8List.fromList(pin.codeUnits), initialChunks: 2);
+      for (var i = 0; i < 6; i++) {
+        await add(s, 'm$i', 300 + i, 4 * mb + 777 * i);
+      }
+      final before = describe(s);
+      final count = s.movePartCount;
+      final out = Directory('${(await getTemporaryDirectory()).path}/move_parts')..createSync(recursive: true);
+      final uris = [for (var k = 0; k < count; k++) Uri.file('${out.path}/part${k + 1}.bak').toString()];
+      final code = await VaultMover.moveOutParts(a, uris);
+      final sizes = [for (var k = 0; k < count; k++) File('${out.path}/part${k + 1}.bak').lengthSync()];
+      if (sizes.any((n) => n > crypto.pieceSizes.cap)) throw StateError('a part over the cap: $sizes');
+      await a.lock();
+      await c.delete();
+      final dirB = Directory('${dir.path}/moved_in')..createSync(recursive: true);
+      final b = VaultService(crypto: crypto, storageDir: () async => dirB);
+      final copy = await VaultMover.copyIn(b, uris[0]);
+      final info = await VaultContainer.transferInfo(copy, code);
+      final needed = VaultContainer.shellsNeededFor(info.parts!, crypto);
+      await VaultContainer.completePartsTransfer(copy, await b.containerFile(), crypto, code, [Uint8List.fromList('moved-in-55'.codeUnits)],
+          (k, n) => VaultMover.copyPartIn(b, uris[k]));
+      final moved = (await b.unlockWithPin(Uint8List.fromList('moved-in-55'.codeUnits)))!;
+      final n = await verify(moved);
+      final after = describe(moved);
+      await b.lock();
+      final left = [...out.listSync(), ...dirB.listSync()].map((e) => e.path.split('/').last).toList();
+      out.deleteSync(recursive: true);
+      dirB.deleteSync(recursive: true);
+      if (n != 6) throw StateError('$n items after the move');
+      return 'moved in $count parts $sizes (needed $needed pieces); verified $n items; before $before; after $after; left $left';
     case 'screen':
       // Settings > Storage pieces on screen; the script taps "Add storage
       // pieces" and Android's Install three times.

@@ -26,14 +26,13 @@ class ShellsMissingException implements Exception {
   String toString() => Tx.shellsmissingexceptionX(missing);
 }
 
-/// Moving a vault spread over storage shells to another phone is not
-/// built (SHELLS_DESIGN §9): the move copies the main file only. The
-/// message gives the route that works.
+/// A vault spread over storage shells moves in parts
+/// (VaultSession.exportPartsForTransfer), never as one file: one file would
+/// be larger than the cap, and hold only the main piece if copied natively.
 class MoveSpreadVaultException implements Exception {
   const MoveSpreadVaultException();
-  static final String message = Tx.thisVaultIsSpreadOverStorage;
   @override
-  String toString() => message;
+  String toString() => 'moved in parts only';
 }
 
 /// What one piece is, for the vault's settings.
@@ -89,6 +88,9 @@ class PieceStore implements RandomAccessFile {
   // ─── Geometry ───────────────────────────────────────────────────
 
   int get _mainEnd => header + table.data[0].$2;
+
+  /// Where the main piece ends in the container (chunk 0 and its data).
+  int get mainEnd => _mainEnd;
   int get _shellCount => table.data.length - 1;
   int _capOf(int j) => table.data[j + 1].$2;
   int _startOf(int j) {

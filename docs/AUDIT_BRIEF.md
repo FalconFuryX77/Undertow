@@ -142,7 +142,7 @@ and in each design document. In short:
   flash storage; the deleted keys are what protects.
 - Shells are listed in Android's Settings with their sizes, and the main
   app's manifest names them and asks to install apps. The stop code does not
-  wipe shells. A vault over shells can't be moved to another phone. More
+  wipe shells. A vault over shells moves to another phone in parts of at most 3 GB. More
   than two missing shells and the vault does not open, which the lock
   screen counts as a wrong PIN.
 - The cover fools a glance, not a tool: the package name, the signing
