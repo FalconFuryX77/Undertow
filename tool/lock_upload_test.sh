@@ -52,7 +52,7 @@ diag() {
     echo "== deviceidle"; sh dumpsys deviceidle | grep -E "mState|mLightState|mScreenOn|mCharging|mForceIdle" || true
     echo "== battery saver"; sh settings get global low_power
     echo "== battery"; sh dumpsys battery | grep -E "AC powered|USB powered|level|status" || true
-    echo "== network"; sh dumpsys connectivity | grep -E "Active default network|NetworkAgentInfo" | head -n 5 || true
+    echo "== network (validated or not)"; sh dumpsys connectivity | grep -E "Active default network|NetworkAgentInfo|VALIDATED" | head -n 8 || true
     echo "== jobscheduler ($PKG)"; sh dumpsys jobscheduler "$PKG"
   } > "$f" 2>&1
 }
@@ -104,6 +104,8 @@ flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
 grant_media "$ADB" "$DEVICE" "$PKG"
+diag start
+if sh dumpsys connectivity | grep -q "IS_VALIDATED\|&VALIDATED"; then say "network: validated"; else say "network: NOT validated (a job needing a network may not run)"; fi
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -G 16M >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c
