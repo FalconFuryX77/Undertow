@@ -138,8 +138,10 @@ A **manifest** describes one version of one file. It is sealed under
 }
 ```
 
-`mac` lets a restore verify the reassembled file end to end. Notes under
-16 KiB are inlined in the manifest, which saves a round trip.
+`mac` lets a restore verify the reassembled file end to end. A note's
+text goes up as pieces like any file's content. (An earlier version of
+this document said notes under 16 KiB were inlined in the manifest; the
+code does not do that.)
 
 **Previews** are separate files with `role: "preview"`, made on the phone
 before upload. Rough targets, to be tuned by measurement:
