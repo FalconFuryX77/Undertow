@@ -96,7 +96,16 @@ void main() {
         if (listEquals(VaultSync.alarms(vault.session!).map((a) => a.kind).toList(), kinds)) break;
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 50)); // the setState that follows the write
+    }
+
+    // Then waits for the screen itself: a short real delay (for the write and
+    // the setState after it) and a frame, until [gone] is off it (10 s at most).
+    Future<void> untilGone(Finder gone) async {
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      while (gone.evaluate().isNotEmpty && DateTime.now().isBefore(end)) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await t.pump();
+      }
     }
 
     final readCert = find.descendant(of: cert, matching: find.byKey(const Key('backup-alarm-dismiss')));
@@ -104,7 +113,7 @@ void main() {
       await t.tap(readCert);
       await untilAlarms(['rollback']);
     });
-    await t.pump();
+    await untilGone(cert);
     expect(cert, findsNothing);
     expect(rollback, findsOneWidget, reason: 'reading one alarm leaves the other');
     expect(VaultSync.alarms(vault.session!).map((a) => a.kind), ['rollback']);
@@ -114,7 +123,7 @@ void main() {
       await t.tap(readRollback);
       await untilAlarms([]);
     });
-    await t.pump();
+    await untilGone(find.byKey(const Key('backup-alarm')));
     expect(find.byKey(const Key('backup-alarm')), findsNothing);
     expect(VaultSync.alarms(vault.session!), isEmpty);
 
