@@ -22,6 +22,7 @@
 #
 # Usage: tool/shells_test.sh [device-id]   (default emulator-5554)
 #        SKIP_BUILD=1 tool/shells_test.sh …   (APK already built as above)
+#        ONLY_MOVE=1 tool/shells_test.sh …    (only the move in parts)
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
@@ -80,6 +81,8 @@ grant_media "$ADB" "$DEVICE" "$PKG"
 for i in 0 1 2 3 4 5 6 7 8; do install_shell "$i"; done
 echo "installed the app and shells 0-8 ($(stat -c %s "$ROOT/build/app/generated/shellAssets/debug/packs/s0.apk") bytes each)"
 
+# ONLY_MOVE=1: only step 10 (the move in parts), after the install.
+if [ "${ONLY_MOVE:-0}" != "1" ]; then
 # 2. Not in the launcher.
 launch="$(sh_ cmd package query-activities -a android.intent.action.MAIN -c android.intent.category.LAUNCHER | grep -o "packageName=$PKG[.a-z]*" | sort -u)"
 echo "launcher activities of ours: $launch"
@@ -206,6 +209,8 @@ case "$r" in OK*) ;; *) fail "the Storage pieces screen: $r" ;; esac
 n="$(sh_ pm list packages | grep -c "package:$PKG\.")"
 [ "$n" = 3 ] || fail "$n shells installed from the screen, not 3"
 sh_ am force-stop "$PKG"
+
+fi # ONLY_MOVE
 
 # 10. Moving a vault spread over shells, in parts, out and in again
 # (the shells installed again first: the screen step left only three).

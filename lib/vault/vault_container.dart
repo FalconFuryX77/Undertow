@@ -478,8 +478,12 @@ class VaultContainer {
     final (_, firstEnd) = parts.rangeOf(0);
     if (firstEnd > crypto.pieceSizes.cap) throw StateError('the first part is larger than this phone allows');
     if (await copy.length() != firstEnd) throw const FormatException('the first part is incomplete');
-    final session = await VaultContainer(copy, crypto)._openSession();
+    final session = await VaultContainer(copy, crypto)._openSession(pieces: false);
     try {
+      // The sending install's piece table goes first: random bytes, as in
+      // a container that never had one.
+      await session._fillRandom(PieceTable.slotOffsets[0], PieceTable.slotOffsets[1] + PieceTable.slotLen - PieceTable.slotOffsets[0]);
+      await session._raf.flush();
       if (needed > 0) {
         final key = session._mapKey ?? (throw StateError('the hardware key is not available'));
         session._raf = await PieceStore.create(
@@ -558,7 +562,7 @@ class VaultContainer {
     Uint8List code,
     List<Uint8List> pins,
   ) async {
-    final session = await VaultContainer(copy, crypto)._openSession();
+    final session = await VaultContainer(copy, crypto)._openSession(pieces: false);
     try {
       // A copy in parts needs completePartsTransfer.
       if ((await _readTransferAll(session._raf, code)).$2 != null) throw ArgumentError('a copy in parts');
@@ -787,7 +791,10 @@ class VaultContainer {
     }
   }
 
-  Future<VaultSession> _openSession() async {
+  /// [pieces]: false for a copy being moved in. Its piece table, if any,
+  /// is the sending install's and must never be used here (on the same
+  /// phone, as for a renamed app, it would even open).
+  Future<VaultSession> _openSession({bool pieces = true}) async {
     final raf = await file.open(mode: FileMode.append);
     final salt = _readAt(raf, 0, ContainerLayout.saltLen);
     final session = VaultSession._(this, raf, salt);
@@ -795,7 +802,7 @@ class VaultContainer {
       if (!crypto.legacyWrites) {
         try {
           session._rounds = await session._readHwSlot();
-          await session._openPieces();
+          if (pieces) await session._openPieces();
         } on KeystoreUnavailableException catch (e) {
           // Unknown, not absent: the slot may be there and unreadable just
           // now. Only the pre-3.4 key is tried, nothing is upgraded, and no

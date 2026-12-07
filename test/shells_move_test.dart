@@ -172,6 +172,23 @@ void main() {
     await again.close();
   });
 
+  test('moved in on the same phone (a renamed or reinstalled app): the piece table of the sending install is never used there', () async {
+    // The same hardware key on both sides: the sender's table would open.
+    b = VaultCrypto(
+      binding: FixedDeviceBinding(Uint8List(32)..fillRange(0, 32, 1)),
+      pinParams: KdfParams.testing,
+      growChunks: 4,
+      shells: hostB,
+      pieceSizes: PieceSizes(capBytes: 2 * mb),
+    );
+    final s = await spread();
+    final (parts, code) = await export(s);
+    await s.close();
+    installB(VaultContainer.shellsNeededFor((await VaultContainer.transferInfo(parts[0], code)).parts!, b));
+    await receive(parts, code);
+    await checkB();
+  });
+
   test('two shells lost on the sending phone: rebuilt on the fly while exporting', () async {
     final s = await spread();
     final used = [for (final p in s.storagePieces) if (p.shell >= 0 && p.bytes > 0) p.shell];
