@@ -11,6 +11,7 @@
 //      Home (a lock in the background, which ends the process) mid-upload;
 //   1  (started by the script only once the queue on disk is empty) unlock
 //      and back up: everything must already be on the server.
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/config/features.dart';
 import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
@@ -93,6 +95,14 @@ void main() {
       await t.tap(find.text('Create vault'));
       await waitFor(t, find.byTooltip('Lock'));
       await idle(t, const Duration(seconds: 1));
+      // What follows (connect, 24 MB in, two backups, the job getting
+      // part-way) is the app working with nobody touching the screen. On a
+      // busy PC it took longer than the 30 s idle lock, which locked the
+      // vault mid-backup ("vault is locked"): the vault is held open, as a
+      // long task in the app does, until the script presses Home.
+      final busy = Completer<void>();
+      unawaited(Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false)
+          .holdingInactivityLock(() => busy.future));
 
       final s = vaults(t).session!;
       final sync = VaultSync(retry: fast);
@@ -139,6 +149,7 @@ void main() {
         left = (await outbox.status()).count;
       }
       await phaseF.writeAsString('1');
+      busy.complete();
       say('phase0 uploading remaining=$left of $total pid=$pid');
       // The script presses Home now: the vault locks and the process ends.
       await idle(t, const Duration(seconds: 30));
