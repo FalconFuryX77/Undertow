@@ -197,7 +197,8 @@ Future<void> main(List<String> argv) async {
 
     case 'fingerprint':
       final (_, s) = await _open(keyFile);
-      stdout.writeln(await readerFingerprint(s.key.publicKey));
+      stdout.writeln('fingerprint:  ${await readerFingerprint(s.key.publicKey)}');
+      stdout.writeln('public key:   ${hex(s.key.publicKey)}');
 
     default:
       usage('unknown command $cmd');
