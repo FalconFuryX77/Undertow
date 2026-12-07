@@ -24,6 +24,7 @@ import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:sync_core/sync_core.dart';
+import 'support/pins.dart';
 
 Uint8List noise(int n, int seed) {
   final r = Random(seed);
@@ -46,7 +47,7 @@ void main() {
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('vault_sync');
-    crypto = VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 16);
+    crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 16);
   });
 
   tearDown(() async {
@@ -56,7 +57,7 @@ void main() {
   });
 
   Future<VaultSession> newVault() =>
-      VaultContainer.create(File('${tmp.path}/c.bin'), crypto, pin: '482913', initialChunks: 64);
+      VaultContainer.create(File('${tmp.path}/c.bin'), crypto, pin: pb('482913'), initialChunks: 64);
 
   group('vault building blocks for backup', () {
     test('readRange returns exactly the requested bytes across chunk boundaries', () async {
@@ -83,21 +84,21 @@ void main() {
     test('per-vault settings are encrypted with the vault and survive a lock', () async {
       final s = await newVault();
       await s.putExtra('sync.config', {'server': 'https://SERVERMARKER.example', 'n': 3});
-      await s.createDecoy(pin: '111222');
+      await s.createDecoy(pin: pb('111222'));
       await s.close();
 
       final raw = latin1.decode(await File('${tmp.path}/c.bin').readAsBytes());
       expect(raw.contains('SERVERMARKER'), isFalse);
 
       final c = VaultContainer(File('${tmp.path}/c.bin'), crypto);
-      final real = (await c.unlockWithPin('482913'))!;
+      final real = (await c.unlockWithPin(pb('482913')))!;
       expect(real.extras['sync.config'], {'server': 'https://SERVERMARKER.example', 'n': 3});
       await real.putExtra('sync.config', null);
       expect(real.extras.containsKey('sync.config'), isFalse);
       await real.close();
 
       // The decoy sees none of the real vault's settings.
-      final decoy = (await c.unlockWithPin('111222'))!;
+      final decoy = (await c.unlockWithPin(pb('111222')))!;
       expect(decoy.extras, isEmpty);
       await decoy.close();
     });
@@ -263,7 +264,7 @@ void main() {
       VaultSync.torProxyPort = proxy.port;
       try {
         expect(await VaultSync.torAvailable(), isTrue);
-        final s = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: '333444', initialChunks: 64);
+        final s = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: pb('333444'), initialChunks: 64);
         final sync = VaultSync();
         await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret(), tor: true);
         expect(VaultSync.usesTor(s), isTrue);
@@ -301,7 +302,7 @@ void main() {
         afterChangeQueued: const Duration(milliseconds: 300),
         afterUnlock: const Duration(milliseconds: 300),
       );
-      var s = await vaults.create(pin: '482913', initialChunks: 64);
+      var s = await vaults.create(pin: pb('482913'), initialChunks: 64);
       await s.upsertItem(fileItem('n1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       await vaults.lock();
@@ -319,7 +320,7 @@ void main() {
         fail('timed out waiting for $what');
       }
 
-      s = (await vaults.unlockWithPin('482913'))!;
+      s = (await vaults.unlockWithPin(pb('482913')))!;
       await until(() async => await backedUp() == 1, 'the backup after unlocking');
       await until(() async => !auto.state.value.running, 'the run to finish');
       await s.upsertItem(fileItem('n2', 'Two', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
@@ -353,7 +354,7 @@ void main() {
         afterChangeQueued: const Duration(milliseconds: 300),
         afterUnlock: const Duration(milliseconds: 300),
       );
-      final s = await vaults.create(pin: '482913', initialChunks: 64);
+      final s = await vaults.create(pin: pb('482913'), initialChunks: 64);
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       Future<int> backedUp() async {
         final j = (s.extras['sync.journal'] as Map?) ?? const {};
@@ -395,7 +396,7 @@ void main() {
 
       // New phone: a fresh vault, the server address and the code. No
       // account id, nothing else.
-      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: '111222', initialChunks: 64);
+      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: pb('111222'), initialChunks: 64);
       final summary = await sync.recoverInto(b, server: serverUrl.toString(), recoverySecret: rs);
       expect(summary.restored, 2);
       expect(summary.failed, isEmpty);
@@ -511,7 +512,7 @@ void main() {
       expect(fake.made, ['vid']);
 
       // A new phone now: the preview stands in for the original.
-      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: '111222', initialChunks: 64);
+      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: pb('111222'), initialChunks: 64);
       final syncB = VaultSync(previews: fake);
       expect((await syncB.recoverInto(b, server: serverUrl.toString(), recoverySecret: rs)).restored, 2);
       final pv = b.entryById(VaultSync.previewId('vid'))!;
@@ -528,7 +529,7 @@ void main() {
       expect(fake.made, ['vid']);
 
       // A restore now brings the original and skips the preview.
-      final c = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: '333444', initialChunks: 64);
+      final c = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: pb('333444'), initialChunks: 64);
       expect((await VaultSync(previews: fake).recoverInto(c, server: serverUrl.toString(), recoverySecret: rs)).restored, 2);
       expect(await c.readAll(c.entryById('vid')!), video);
       expect(c.entryById(VaultSync.previewId('vid')), isNull);
@@ -538,7 +539,7 @@ void main() {
       // Deleting the video deletes its preview from the backup too.
       await s.delete('vid');
       expect((await sync.backupAll(s)).removed, 2);
-      final d = await VaultContainer.create(File('${tmp.path}/c4.bin'), crypto, pin: '555666', initialChunks: 64);
+      final d = await VaultContainer.create(File('${tmp.path}/c4.bin'), crypto, pin: pb('555666'), initialChunks: 64);
       expect((await VaultSync(previews: fake).recoverInto(d, server: serverUrl.toString(), recoverySecret: rs)).restored, 1);
       expect(d.entries.single.item.id, 'note');
       for (final v in [s, b, c, d]) {
@@ -590,14 +591,14 @@ void main() {
       final settled = await sync.backupAll(s);
       expect(settled.uploaded, 0);
       expect(settled.unchanged, 2);
-      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: '111222', initialChunks: 64);
+      final b = await VaultContainer.create(File('${tmp.path}/c2.bin'), crypto, pin: pb('111222'), initialChunks: 64);
       expect((await VaultSync(outbox: MemoryOutbox()).recoverInto(b, server: serverUrl.toString(), recoverySecret: rs)).restored, 2);
       expect(await b.readAll(b.entryById('pic')!), photo);
       await b.close();
 
       // A stop code, typed on the lock screen, wipes the queue and its login.
-      await expectLater(sync.setStopCode(s, '482913'), throwsA(isA<CredentialInUseException>()));
-      await sync.setStopCode(s, 'stop-code-77');
+      await expectLater(sync.setStopCode(s, pb('482913')), throwsA(isA<CredentialInUseException>()));
+      await sync.setStopCode(s, pb('stop-code-77'));
       expect(VaultSync.hasStopCode(s), isTrue);
       expect((await outbox.status()).hasStopCode, isTrue);
       final token = outbox.state!['token'] as String;
@@ -606,21 +607,21 @@ void main() {
       expect((await sync.backupAll(s)).queued, 1);
       await s.close();
       final c = VaultContainer(File('${tmp.path}/c.bin'), crypto);
-      expect(await c.unlockWithPin('not-the-stop-code', onNoMatch: outbox.stopIfMatches), isNull);
+      expect(await c.unlockWithPin(pb('not-the-stop-code'), onNoMatch: outbox.stopIfMatches), isNull);
       expect((await outbox.status()).armed, isTrue);
-      expect(await c.unlockWithPin('stop-code-77', onNoMatch: outbox.stopIfMatches), isNull, reason: 'looks like a wrong PIN');
+      expect(await c.unlockWithPin(pb('stop-code-77'), onNoMatch: outbox.stopIfMatches), isNull, reason: 'looks like a wrong PIN');
       expect((await outbox.status()).armed, isFalse);
       expect(outbox.queue, isEmpty);
 
       // Next unlock, still offline: this vault finds its queue gone, with no
       // network needed. Locked upload stays on, and comes back by itself.
-      s = (await c.unlockWithPin('482913'))!;
+      s = (await c.unlockWithPin(pb('482913')))!;
       expect(await sync.claimQueue(s), isTrue);
       expect(VaultSync.lockedUpload(s), isTrue);
       expect(await sync.queueStatus(s), isNull);
       expect(await sync.claimQueue(s), isFalse, reason: 'once');
       // Until the queue exists again a stop code is saved, not in force.
-      expect(await sync.setStopCode(s, 'stop-code-77'), isFalse);
+      expect(await sync.setStopCode(s, pb('stop-code-77')), isFalse);
       // Online: what was queued goes directly, the old login no longer
       // works, and the queue is set up again with a new one and the code.
       await online(s);
@@ -630,7 +631,7 @@ void main() {
       old.close();
       expect(await sync.queueStatus(s), isNotNull);
       expect((await outbox.status()).hasStopCode, isTrue);
-      expect(await sync.setStopCode(s, 'stop-code-77'), isTrue);
+      expect(await sync.setStopCode(s, pb('stop-code-77')), isTrue);
 
       // The Tor switch reaches the queue's background sender at once.
       expect(outbox.state!['tor'], isFalse);
@@ -669,7 +670,7 @@ void main() {
       await s.upsertItem(fileItem('n4', 'Fourth', 'text/plain', VaultCategory.note).copyWith(content: 'q4'));
       expect((await sync.backupAll(s, offline: true)).queued, 1);
       final token3 = outbox.state!['token'] as String;
-      final d = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: '333444', initialChunks: 64);
+      final d = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: pb('333444'), initialChunks: 64);
       expect(await sync.claimQueue(d), isFalse, reason: 'it had none of its own to miss');
       expect((await outbox.status()).armed, isFalse, reason: 'a queue that points at another vault was left on the phone');
       expect(outbox.queue, isEmpty);
@@ -756,7 +757,7 @@ void main() {
       // The phone goes on backing up, and a new phone restores all of it.
       await s.upsertItem(fileItem('n2', 'Second', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
       await sync.backupAll(s);
-      final b = await VaultContainer.create(File('${tmp.path}/junk.bin'), crypto, pin: '777888', initialChunks: 64);
+      final b = await VaultContainer.create(File('${tmp.path}/junk.bin'), crypto, pin: pb('777888'), initialChunks: 64);
       final r = await VaultSync(outbox: MemoryOutbox()).recoverInto(b, server: serverUrl.toString(), recoverySecret: rs);
       expect(r.restored, 2);
       expect(r.failed, isEmpty);

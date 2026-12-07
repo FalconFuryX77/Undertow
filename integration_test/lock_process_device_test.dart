@@ -27,6 +27,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
+import 'support/pins.dart';
+
 const pin = 'lockproc-pin';
 
 void main() {
@@ -74,8 +76,7 @@ void main() {
       await t.pump();
     }
     await waitFor(t, find.text('Unlock'));
-    await t.enterText(find.byType(TextField).first, pin);
-    await t.pump();
+    await typePin(t, pin);
     await t.tap(find.text('Unlock'));
     await waitFor(t, find.byTooltip('Lock'));
     await idle(t, const Duration(seconds: 1));
@@ -93,9 +94,10 @@ void main() {
       await const FlutterSecureStorage().deleteAll();
       app.main();
       await waitFor(t, find.text('Set your vault PIN'));
-      final fields = find.byType(TextField);
-      await t.enterText(fields.at(0), pin);
-      await t.enterText(fields.at(1), pin);
+      await typePin(t, pin);
+      await t.tap(find.text('Next'));
+      await t.pump();
+      await typePin(t, pin);
       await t.tap(find.text('Create vault'));
       await waitFor(t, find.byTooltip('Lock'));
       await idle(t, const Duration(seconds: 1));

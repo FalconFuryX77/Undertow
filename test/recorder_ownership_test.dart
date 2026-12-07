@@ -17,6 +17,7 @@ import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'support/pins.dart';
 
 class FakeRecorder {
   Uint8List? armedKey;
@@ -113,7 +114,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     tmp = await Directory.systemTemp.createTemp('recorder_ownership');
     vault = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
     provider = VaultProvider(vaultService: vault);
@@ -121,9 +122,9 @@ void main() {
     VaultRecorder.debugAvailable = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('app.vault/recorder'), rec.handle);
-    final s = await vault.create(pin: realPin, initialChunks: 48);
-    await s.createDecoy(pin: decoyPin);
-    await s.setDuressPin(duressPin);
+    final s = await vault.create(pin: pb(realPin), initialChunks: 48);
+    await s.createDecoy(pin: pb(decoyPin));
+    await s.setDuressPin(pb(duressPin));
     await vault.lock();
   });
 
@@ -142,7 +143,7 @@ void main() {
   }
 
   Future<VaultSession> open(String pin) async {
-    final s = (await vault.unlockWithPin(pin))!;
+    final s = (await vault.unlockWithPin(pb(pin)))!;
     await provider.claimRecorder();
     return s;
   }
@@ -219,7 +220,7 @@ void main() {
     expect(d.openedByDuress, isTrue);
     expect(rec.armedKey, isNull);
     expect(rec.staged, isEmpty, reason: 'sealed recordings nobody can open still point at the vault that is gone');
-    expect(await vault.unlockWithPin(realPin), isNull, reason: 'the duress PIN must have destroyed the real vault');
+    expect(await vault.unlockWithPin(pb(realPin)), isNull, reason: 'the duress PIN must have destroyed the real vault');
   });
 
   test('a plain decoy unlock never shreds; a duress unlock keeps what the surviving vault can read', () async {

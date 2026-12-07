@@ -18,6 +18,7 @@ import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'support/pins.dart';
 
 /// The start of a JPEG and some bytes: the import does not decode it.
 final Uint8List fakeJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 0xFF, 0xD9]);
@@ -77,7 +78,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     tmp = await Directory.systemTemp.createTemp('capture_keys');
     vault = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
     provider = VaultProvider(vaultService: vault);
@@ -85,7 +86,7 @@ void main() {
     VaultRecorder.debugAvailable = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('app.vault/recorder'), rec.handle);
-    await vault.create(pin: pin, initialChunks: 48);
+    await vault.create(pin: pb(pin), initialChunks: 48);
   });
 
   tearDown(() async {
@@ -135,7 +136,7 @@ void main() {
     await keys.save(s);
     // Kept in the vault itself: still there after it is locked and opened.
     await vault.lock();
-    s = (await vault.unlockWithPin(pin))!;
+    s = (await vault.unlockWithPin(pb(pin)))!;
     final loaded = TriggerSettings.of(s);
     expect(loaded.capture, isTrue);
     expect(loaded, keys);

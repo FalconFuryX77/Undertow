@@ -28,6 +28,7 @@ import 'package:provider/provider.dart';
 
 import 'fixtures/media_fixtures.dart';
 import 'fixtures/office_fixtures.dart';
+import 'support/pins.dart';
 
 /// A 16 kHz mono 16-bit WAV: [seconds] of a tone, about 32 KB per second,
 /// so a 20 s file spans ten vault chunks.
@@ -136,7 +137,7 @@ void main() {
     final before = await appFiles(roots, dir);
 
     final svc = VaultService(storageDir: () async => dir);
-    final session = await svc.create(pin: 'viewers-test-1', initialChunks: 256);
+    final session = await svc.create(pin: pb('viewers-test-1'), initialChunks: 256);
     VaultItem meta(String title) => VaultItem(
           id: title,
           title: title,

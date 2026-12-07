@@ -84,8 +84,11 @@ after forcing an unlock of the phone itself, with time and tools.
 |---|---|
 | All vault data in one file of AES-256-GCM ciphertext and random filler; no headers, magic bytes or plaintext fields | Built |
 | File size reveals neither how much is stored nor how many vaults exist (pre-allocated, grows in 256 MiB random-filled steps) | Built |
-| The PIN is never stored; it derives keys via Argon2id and then an HMAC under a non-exportable hardware key (Android Keystore / StrongBox) | Built |
-| Offline brute force is impossible: every guess must run on this phone's secure hardware | Built |
+| The PIN is never stored; it derives keys via Argon2id and then a chain of HMAC operations under a non-exportable hardware key (Android Keystore, StrongBox where the phone has a fast enough one), measured to take about a second on the phone (v3.4) | Built |
+| Offline brute force is impossible: every guess must run on this phone's secure hardware, and since v3.4 each guess costs about a second of it, for right and wrong PINs alike | Built. On the test emulator: 146 to 240 rounds of about 4 to 7 ms each (its Keystore is software); not yet measured on a phone with a TEE or StrongBox |
+| On Android 15 and later the hardware key works only while the phone is unlocked (`setUnlockedDeviceRequired`), so no guess can be tried on a locked phone (v3.4) | Built; not set on Android 14 and older (see the limits below) |
+| PINs are typed on the app's own keypad: the keyboard app never sees them, nothing is offered to accessibility services, and a pressed key shows nothing on screen (v3.4) | Built |
+| New PINs (real, decoy, duress) need at least 8 digits; a shorter PIN set earlier still works, and the vault suggests a longer one | Built |
 | Deleted files' ciphertext and old index copies are overwritten with random data; their keys are dropped | Built |
 | App data excluded from Android cloud backup and device-to-device transfer | Built |
 | Viewing a file never writes a decrypted copy to storage: media is streamed from memory, documents are opened in memory (checked on a phone: no new files after every viewer ran) | Built |
@@ -118,10 +121,24 @@ after forcing an unlock of the phone itself, with time and tools.
   in the privacy log. No place is recorded for these hidden captures.
   Their photos and videos wait sealed to the vault's public key, like
   recordings, until the vault is next opened.
-- The keystore holds the device-binding key (`db0`), a key the settings
-  storage creates at first start, and, once upload-while-locked has been
-  used, its key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`,
-  are deleted on start.)
+- The keystore holds the device-binding keys (`db0`, made by every
+  version, and `db1`, made by v3.4 and later), a key the settings storage
+  creates at first start, and, once upload-while-locked has been used, its
+  key (`rc0`). (Keys from the old fingerprint unlock, `k0`–`k3`, are
+  deleted on start.)
+- **Exports.** Since v3.4 each export goes where the user picks, and the
+  vault lists it (inside the vault) so it can be deleted from there. To be
+  able to delete it after the app's process has ended, the app keeps
+  Android's lasting permission for that document until it is deleted from
+  the vault's list. Android keeps its own list of such permissions, outside
+  the app, and it names the exported documents (as the documents
+  themselves do) until then; a copy the user deletes or moves elsewhere
+  stays in Android's list until it is removed from the vault's list.
+  Exports made before v3.4 sit in the app's own folder on shared storage
+  (`Android/data/…/files/Download`), which the Files app doesn't show;
+  "What I exported" lists them and deletes them. They are listed in
+  **every vault, a decoy included**, because nothing says which vault made
+  them: someone shown the decoy sees their names.
 - If the phone is seized **while the vault is unlocked**, keys are in RAM:
   every file key, the decoy's keys, the backup keys and the recording keys
   are loaded when the vault opens (**not yet** loaded per file), and Dart
@@ -147,13 +164,44 @@ after forcing an unlock of the phone itself, with time and tools.
   is the exception: a lock waits for it.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
-- A weak PIN can still be guessed by someone with root on the phone. The
-  slow step (Argon2id) does not depend on the phone, so it can be computed
-  on other hardware; only a fast keyed step has to run on the phone itself.
-  Earlier versions of this page said working through all 1 million 6-digit
-  PINs takes "a few weeks". That was too optimistic: expect hours to days
-  (an estimate; it has not been measured). The app's lockout only slows the
-  app's own UI. Use a passphrase.
+- A weak PIN can still be guessed by someone with root on the phone,
+  through the phone's own hardware. Before v3.4 that was fast: the slow
+  step (Argon2id) could be computed on other hardware, and only one quick
+  keyed operation had to run on the phone, so all 1 million 6-digit PINs
+  could fall in hours to days (an estimate; never measured), not the "few
+  weeks" this page once said. Since v3.4 each guess also costs about a
+  second of sequential work in the phone's hardware, so 1 million guesses
+  take about 12 days of the phone doing nothing else, and 100 million
+  (8 digits) about three years. These are estimates from the emulator's
+  calibration target, not measurements on a phone. The app's lockout only
+  slows the app's own UI. Use a passphrase.
+- **Not yet upgraded.** A vault set up before v3.4 is upgraded the first
+  time its PIN is typed in v3.4. Until then, and for a decoy whose PIN
+  hasn't been typed or changed since, and for a duress PIN set before v3.4
+  (it can't be upgraded without being typed, which would destroy the
+  vault), guesses at that PIN still cost one fast hardware operation. The
+  vault suggests setting such a duress PIN again. A duress PIN that falls
+  opens the vault that set it, as its PIN would.
+- **A copy taken before the upgrade.** The old key `db0` stays on the
+  phone (the rollback guard's state file is sealed under it, and slots not
+  yet upgraded need it). So a copy of the vault file taken before the
+  upgrade, together with root on the same phone, can still be guessed at
+  the old speed: one fast `db0` operation per guess. The slow step protects
+  a PIN from the moment its slot is rewritten, and only copies made after
+  that.
+- **If the phone's keystore fails** on the new key (it refuses, or can't
+  make it), a vault set up before v3.4 still opens with its PIN, without
+  being upgraded, and is upgraded at a later unlock. Such a failure is
+  shown as an error ("The phone's key store did not answer") and is not
+  counted as a wrong PIN, so it never starts a lockout; it also means that
+  while the keystore keeps failing, PINs tried at the lock screen are not
+  counted either.
+- **Android 14 and older:** the hardware key keeps working while the phone
+  is locked, because Android's documentation lists bugs in Android 12 to 14
+  where keys made "unlocked only" were deleted when the screen lock was
+  removed, and with that key goes every vault on the phone. A key made on
+  Android 14 keeps working while locked after an update to 15 (the setting
+  is fixed when the key is made).
 - A hardware-keystore vulnerability on a given phone model would weaken the
   device binding back to "Argon2id only".
 
@@ -234,15 +282,18 @@ the 256-bit path in the URL they can't read from it.
   Nothing an app does survives that.
 - **Hardware attacks on the secure element** beyond what the vendor defends against.
 - **Being watched while unlocking** the real vault (camera, shoulder-surfing
-  the PIN). The PIN field hides what is typed, but the keyboard can be
-  observed. A long passphrase is harder to shoulder-surf than 6 digits.
+  the PIN). The PIN field shows only dots and the keypad shows nothing when
+  a key is pressed, but the fingers on the keypad can be watched. A long
+  passphrase is harder to shoulder-surf than 8 digits.
 - **Proving the decoy is the only vault.** Deniability means "can't be proven",
   not "will be believed".
 - **iOS.** There is no iOS version.
 
 ## 5. Assumptions
 
-- The phone has a secure lock screen, so the hardware keystore is protected at rest.
+- The phone has a secure lock screen, so the hardware keystore is protected at rest
+  (and, on Android 15 and later, the vault's hardware key can't be used while it is locked).
+  "This phone", in the vault's settings, says whether one is set.
 - The hardware keystore behaves as documented by the vendor.
 - The real and decoy PINs are different from each other and from the phone's
   own unlock PIN. (The app rejects a decoy PIN equal to the real one.)

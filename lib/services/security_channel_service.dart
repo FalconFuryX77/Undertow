@@ -4,6 +4,53 @@ import 'package:flutter/widgets.dart';
 
 import '../config/features.dart';
 
+/// What the system says about this phone, for the "This phone" panel.
+class PhoneFacts {
+  final bool screenLock;
+
+  /// Where the vault's hardware key lives: strongbox, tee, software,
+  /// secure (secure hardware of unknown kind), unknown, or none (not made).
+  final String keyLevel;
+
+  /// Android 15 or later: the key works only while the phone is unlocked.
+  final bool unlockedOnly;
+  final List<String> accessibility;
+  final String? keyboard;
+
+  /// Whether the keyboard came with the phone (null: can't tell).
+  final bool? keyboardIsSystem;
+  final String release;
+  final int sdk;
+  final String patch;
+
+  const PhoneFacts({
+    required this.screenLock,
+    required this.keyLevel,
+    required this.unlockedOnly,
+    required this.accessibility,
+    required this.keyboard,
+    required this.keyboardIsSystem,
+    required this.release,
+    required this.sdk,
+    required this.patch,
+  });
+
+  factory PhoneFacts.fromMap(Map<String, Object?> m) {
+    final kb = (m['keyboard'] as Map?)?.cast<String, Object?>() ?? const {};
+    return PhoneFacts(
+      screenLock: m['screenLock'] == true,
+      keyLevel: (m['keyLevel'] as String?) ?? 'unknown',
+      unlockedOnly: m['unlockedOnly'] == true,
+      accessibility: [for (final a in (m['accessibility'] as List? ?? const [])) '$a'],
+      keyboard: kb['name'] as String?,
+      keyboardIsSystem: kb['system'] as bool?,
+      release: (m['release'] as String?) ?? '',
+      sdk: (m['sdk'] as num?)?.toInt() ?? 0,
+      patch: (m['patch'] as String?) ?? '',
+    );
+  }
+}
+
 /// Controls Android's FLAG_SECURE (no screenshots, blank in recent apps).
 ///
 /// Protection is driven by *state*, not by which widgets happen to be alive:
@@ -105,6 +152,14 @@ class SecurityChannelService {
     } catch (e) {
       debugPrint('SecurityChannelService error: $e');
     }
+  }
+
+  /// What the "This phone" panel shows, read from the system now (see
+  /// PhoneInfo.kt). Null where unavailable (not Android).
+  static Future<PhoneFacts?> phoneInfo() async {
+    if (!Platform.isAndroid) return null;
+    final m = await _channel.invokeMapMethod<String, Object?>('phoneInfo');
+    return m == null ? null : PhoneFacts.fromMap(m);
   }
 
   /// Keeps the screen on while a video plays. Audio doesn't: when the

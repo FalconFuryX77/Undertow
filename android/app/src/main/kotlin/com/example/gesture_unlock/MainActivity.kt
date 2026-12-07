@@ -72,16 +72,33 @@ class MainActivity : FlutterActivity() {
 
     private class ChunkAuthException(val index: Int) : Exception()
 
+    // The hardware key chain (HardwareKey) on a thread of its own: a PIN
+    // check never waits behind bulk crypto, nor holds up the platform thread.
+    private val keyWorker = Executors.newSingleThreadExecutor()
+
+    private fun onKeyThread(result: MethodChannel.Result, block: () -> Any?) {
+        keyWorker.execute {
+            try {
+                val value = block()
+                mainHandler.post { result.success(value) }
+            } catch (e: Throwable) {
+                mainHandler.post { result.error("keystore", e.javaClass.simpleName, null) }
+            }
+        }
+    }
+
     private val pdfSandbox by lazy { PdfSandbox(this) }
     private val previews by lazy { PreviewMaker(applicationContext, pdfSandbox) }
     private val outbox by lazy { Outbox(applicationContext) }
     private var camera: VaultCamera? = null
     private val mover by lazy { FileMover(this) }
+    private val exportWriter by lazy { ExportWriter(this) }
     private val trimmer by lazy { VideoTrimmer(this) }
 
     @Deprecated("Deprecated in Android")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if (mover.onActivityResult(requestCode, resultCode, data)) return
+        if (exportWriter.onActivityResult(requestCode, resultCode, data)) return
         if (trimmer.onActivityResult(requestCode, resultCode, data)) return
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
@@ -244,6 +261,9 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                // The "This phone" panel: read now, from the system, nothing
+                // stored and nothing sent anywhere.
+                "phoneInfo" -> onKeyThread(result) { PhoneInfo.read(this, keyStore) }
                 "endProcess" -> {
                     result.success(true)
                     // After the reply has gone out, so Dart isn't left waiting.
@@ -344,6 +364,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "app.vault/move").setMethodCallHandler { call, result ->
             mover.handle(call, result)
         }
+        MethodChannel(messenger, "app.vault/export").setMethodCallHandler { call, result ->
+            exportWriter.handle(call, result)
+        }
         MethodChannel(messenger, "app.trim/video").setMethodCallHandler { call, result ->
             trimmer.handle(call, result)
         }
@@ -366,9 +389,11 @@ class MainActivity : FlutterActivity() {
             try {
                 when (call.method) {
                     "deviceHmac" -> result.success(deviceHmac(call.argument<ByteArray>("data")!!))
-                    "nfc" -> result.success(
-                        java.text.Normalizer.normalize(call.argument<String>("text")!!, java.text.Normalizer.Form.NFC),
-                    )
+                    // About a second of work: off the platform thread.
+                    "hwChain" -> onKeyThread(result) {
+                        HardwareKey.chain(keyStore, call.argument<ByteArray>("data")!!, call.argument<Int>("rounds")!!)
+                    }
+                    "hwMeasure" -> onKeyThread(result) { HardwareKey.measureRoundNanos(keyStore) }
                     "gcmSealChunks" -> inBackground(result) {
                         gcmSealChunks(
                             call.argument<ByteArray>("key")!!,
@@ -751,7 +776,14 @@ class MainActivity : FlutterActivity() {
     // offline on another machine.
 
     private fun deviceHmac(data: ByteArray): ByteArray {
-        val key = (keyStore.getKey(DEVICE_HMAC_ALIAS, null) as? SecretKey) ?: generateHmacKey()
+        // Made only if there is none: an existing db0 that can't be read is
+        // an error, never replaced (that would lose every vault it binds).
+        val key = KeyGuard.existingOrNew(
+            DEVICE_HMAC_ALIAS,
+            { keyStore.containsAlias(DEVICE_HMAC_ALIAS) },
+            { keyStore.getKey(DEVICE_HMAC_ALIAS, null) as? SecretKey },
+            ::generateHmacKey,
+        )
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(key)
         return mac.doFinal(data)

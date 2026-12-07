@@ -14,6 +14,7 @@ import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'support/pins.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -48,14 +49,14 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     tmp = await Directory.systemTemp.createTemp('queue_wiring');
     vault = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
     );
     outbox = MemoryOutbox();
     auto = AutoBackup(vaults: vault, sync: VaultSync(outbox: outbox));
-    final s = await vault.create(pin: realPin, initialChunks: 48);
-    await s.createDecoy(pin: decoyPin);
-    await s.setDuressPin(duressPin);
+    final s = await vault.create(pin: pb(realPin), initialChunks: 48);
+    await s.createDecoy(pin: pb(decoyPin));
+    await s.setDuressPin(pb(duressPin));
     await vault.lock();
   });
 
@@ -67,14 +68,14 @@ void main() {
 
   test('opening the decoy leaves no queue, login or stop code of another vault on the phone', () async {
     await leaveQueue();
-    expect(await vault.unlockWithPin(decoyPin), isNotNull);
+    expect(await vault.unlockWithPin(pb(decoyPin)), isNotNull);
     await eventually(() => outbox.state == null, 'the other vault’s queue to be wiped');
     expect(outbox.queue, isEmpty);
   });
 
   test('a duress PIN leaves none either', () async {
     await leaveQueue();
-    final d = await vault.unlockWithPin(duressPin);
+    final d = await vault.unlockWithPin(pb(duressPin));
     expect(d!.openedByDuress, isTrue);
     await eventually(() => outbox.state == null, 'the destroyed vault’s queue to be wiped');
     expect(outbox.queue, isEmpty);
@@ -82,7 +83,7 @@ void main() {
 
   test('a wrong PIN touches nothing', () async {
     await leaveQueue();
-    expect(await vault.unlockWithPin('000000'), isNull);
+    expect(await vault.unlockWithPin(pb('000000')), isNull);
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(outbox.state, isNotNull);
     expect(outbox.queue.length, 1);

@@ -14,6 +14,8 @@ import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
+import 'package:gesture_unlock/services/export_store.dart';
+import 'support/pins.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -48,14 +50,14 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('unlock_flow');
     auth = AuthService();
     vault = VaultService(
-      crypto: VaultCrypto(
+      crypto: VaultCrypto(minPinLength: 1, 
         binding: FixedDeviceBinding(),
         pinParams: KdfParams.testing,
         growChunks: 8,
       ),
       storageDir: () async => tmp,
     );
-    await vault.create(pin: pin, initialChunks: 16);
+    await vault.create(pin: pb(pin), initialChunks: 16);
     await vault.lock();
   });
 
@@ -68,7 +70,7 @@ void main() {
     final unlock = newUnlock();
     await settle();
     expect(vault.isUnlocked, isFalse);
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     expect(unlock.state, UnlockState.unlocked);
     expect(vault.isUnlocked, isTrue);
 
@@ -92,7 +94,7 @@ void main() {
     expect(unlock.state, UnlockState.locked);
     expect(notifications, 0);
 
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     expect(accel.hasListener, isTrue);
     accel.add(AccelerometerEvent(32.0, 18.0, 9.8));
     await eventually(() => !vault.isUnlocked, 'the shake to lock the vault');
@@ -105,7 +107,7 @@ void main() {
     final unlock = newUnlock();
     await settle();
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
-      await unlock.verifyPin('wrong$i');
+      await unlock.verifyPin(pb('wrong$i'));
       if (i < UnlockProvider.maxFailedAttempts - 1) {
         await eventually(() => unlock.state == UnlockState.locked, 'the failure message to clear');
       }
@@ -114,19 +116,19 @@ void main() {
     unlock.onAppPaused();
     unlock.onAppResumed();
     expect(unlock.state, UnlockState.lockout);
-    expect(await unlock.verifyPin(pin), isFalse);
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
     unlock.dispose();
   });
 
   test('an unlock that finishes after the app left the foreground is not left open', () async {
     final unlock = newUnlock();
     await settle();
-    final pending = unlock.verifyPin(pin);
+    final pending = unlock.verifyPin(pb(pin));
     unlock.onAppPaused();
     expect(await pending, isFalse);
     expect(vault.isUnlocked, isFalse);
     unlock.onAppResumed();
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     unlock.dispose();
   });
 
@@ -134,7 +136,7 @@ void main() {
     final unlock = newUnlock();
     await settle();
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
-      expect(await unlock.verifyPin('wrong$i'), isFalse);
+      expect(await unlock.verifyPin(pb('wrong$i')), isFalse);
       if (i < UnlockProvider.maxFailedAttempts - 1) {
         await eventually(() => unlock.state == UnlockState.locked, 'the failure message to clear');
       }
@@ -142,7 +144,7 @@ void main() {
     expect(unlock.state, UnlockState.lockout);
     expect(unlock.lockoutRemaining, inInclusiveRange(AuthService.baseLockoutSeconds - 3, AuthService.baseLockoutSeconds));
     // Even the right PIN is refused during lockout.
-    expect(await unlock.verifyPin(pin), isFalse);
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
     unlock.dispose();
 
     expect(await auth.beginLockout(), AuthService.baseLockoutSeconds * 2);
@@ -163,14 +165,14 @@ void main() {
   test('a refused PIN change counts as a failed attempt and can start a lockout', () async {
     final unlock = newUnlock();
     await settle();
-    expect(await unlock.verifyPin(pin), isTrue);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
       await unlock.registerRefusedPin();
     }
     expect(vault.isUnlocked, isTrue, reason: 'the open vault is left alone');
     unlock.lockVault();
     await settle();
-    expect(await unlock.verifyPin(pin), isFalse, reason: 'the lockout applies at the next unlock');
+    expect(await unlock.verifyPin(pb(pin)), isFalse, reason: 'the lockout applies at the next unlock');
     expect(unlock.state, UnlockState.lockout);
     unlock.dispose();
   });
@@ -178,7 +180,7 @@ void main() {
   test('panic lock wipes the session', () async {
     final unlock = newUnlock();
     await settle();
-    await unlock.verifyPin(pin);
+    await unlock.verifyPin(pb(pin));
     final session = vault.session!;
     unlock.triggerPanicLock();
     await settle();
@@ -193,7 +195,7 @@ void main() {
     test('notes, rename, favourite, search and delete', () async {
       final unlock = newUnlock();
       await settle();
-      await unlock.verifyPin(pin);
+      await unlock.verifyPin(pb(pin));
       final vp = VaultProvider(vaultService: vault);
       await vp.loadVault();
 
@@ -214,7 +216,7 @@ void main() {
       unlock.lockVault();
       await settle();
       expect(vp.allItems, isEmpty);
-      await unlock.verifyPin(pin);
+      await unlock.verifyPin(pb(pin));
       await vp.loadVault();
       expect(vp.notes.single.content, contains('🚀'));
 
@@ -226,7 +228,7 @@ void main() {
     test('import streams a file in and exports it back out', () async {
       final unlock = newUnlock();
       await settle();
-      await unlock.verifyPin(pin);
+      await unlock.verifyPin(pb(pin));
       final vp = VaultProvider(vaultService: vault);
       await vp.loadVault();
 
@@ -245,24 +247,29 @@ void main() {
       expect(progress.last, 1.0);
       expect(await vp.readDecryptedBytes(item), await src.readAsBytes());
 
-      final outDir = await Directory('${tmp.path}/out').create();
-      final out = await vp.exportFile(item, outDir);
-      expect(await out!.readAsBytes(), await src.readAsBytes());
+      final out = File('${tmp.path}/out.bin');
+      expect(await vp.exportFile(item, FileExportSink(out), location: out.uri.toString()), isTrue);
+      expect(await out.readAsBytes(), await src.readAsBytes());
+      // Listed in the vault, so it can be deleted from there later.
+      final listed = ExportLog.records(vault.session!).single;
+      expect(listed.title, 'doc.pdf');
+      expect(listed.location, out.uri.toString());
+      expect(listed.size, 200000);
       unlock.dispose();
     });
 
     test('decoy PIN shows only decoy content, through the same UI type path', () async {
       final unlock = newUnlock();
       await settle();
-      await unlock.verifyPin(pin);
+      await unlock.verifyPin(pb(pin));
       final vp = VaultProvider(vaultService: vault);
       await vp.saveNote(title: 'real secret', content: 'evidence');
-      await vault.session!.createDecoy(pin: 'groceries1');
+      await vault.session!.createDecoy(pin: pb('groceries1'));
       unlock.lockVault();
       await settle();
 
       await Future.delayed(const Duration(milliseconds: 100));
-      expect(await unlock.verifyPin('groceries1'), isTrue);
+      expect(await unlock.verifyPin(pb('groceries1')), isTrue);
       await vp.loadVault();
       expect(vp.allItems, isEmpty);
       // It could host a decoy of its own, like any vault.
@@ -274,7 +281,7 @@ void main() {
   test('a fresh install with no container reports not set up', () async {
     final empty = await Directory.systemTemp.createTemp('empty');
     final v = VaultService(
-      crypto: VaultCrypto(binding: FixedDeviceBinding()),
+      crypto: VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding()),
       storageDir: () async => empty,
     );
     expect(await v.isSetUp(), isFalse);
@@ -285,7 +292,7 @@ void main() {
     await auth.setInactivityTimeout(1);
     final unlock = newUnlock();
     await settle();
-    await unlock.verifyPin(pin);
+    await unlock.verifyPin(pb(pin));
     final release = vault.whileBusy(() => Future.delayed(const Duration(milliseconds: 1600)));
     await Future.delayed(const Duration(milliseconds: 1300));
     expect(vault.isUnlocked, isTrue, reason: 'busy: must not lock');
@@ -297,12 +304,12 @@ void main() {
 
   test('wrong-device binding means even the right PIN fails', () async {
     final other = VaultService(
-      crypto: VaultCrypto(
+      crypto: VaultCrypto(minPinLength: 1, 
         binding: FixedDeviceBinding(CryptoPrimitives.randomBytes(32)),
         pinParams: KdfParams.testing,
       ),
       storageDir: () async => tmp,
     );
-    expect(await other.unlockWithPin(pin), isNull);
+    expect(await other.unlockWithPin(pb(pin)), isNull);
   });
 }

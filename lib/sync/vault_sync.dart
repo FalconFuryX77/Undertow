@@ -226,7 +226,7 @@ class VaultSync {
   ///
   /// Returns whether the code is in force now. It isn't until this vault's
   /// queue exists, which takes one backup with a connection.
-  Future<bool> setStopCode(VaultSession s, String? code) async {
+  Future<bool> setStopCode(VaultSession s, Uint8List? code) async {
     final c = _locked(s);
     final tag = code == null ? null : await s.stopTag(code);
     if (tag == null) {

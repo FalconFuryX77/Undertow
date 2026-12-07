@@ -21,6 +21,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sync_core/sync_core.dart';
 
 import 'fixtures/media_fixtures.dart';
+import 'support/pins.dart';
 
 VaultItem _item(String id, String title, String mime, VaultCategory c) => VaultItem(
       id: id,
@@ -62,8 +63,8 @@ void main() {
   testWidgets('previews of a photo, a video and a recording, with no plaintext on disk', (t) async {
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/pv_${DateTime.now().microsecondsSinceEpoch}.bin');
-    final crypto = VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
-    final s = await VaultContainer.create(file, crypto, pin: 'preview-pin', initialChunks: 64);
+    final crypto = VaultCrypto(minPinLength: 1, binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8);
+    final s = await VaultContainer.create(file, crypto, pin: pb('preview-pin'), initialChunks: 64);
     final staging = Directory('${(await getApplicationSupportDirectory()).parent.path}/no_backup/pv');
     // Every size and saving accepted: the fixtures are tiny.
     const maker = PlatformPreviewMaker(imageMin: 0, videoMin: 0, audioMin: 0, maxRatio: 100);

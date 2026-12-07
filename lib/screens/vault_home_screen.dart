@@ -19,6 +19,34 @@ import 'file_viewer_screen.dart';
 import 'note_editor_screen.dart';
 import 'settings_screen.dart';
 import '../services/picked_copies.dart';
+import '../vault/pin_policy.dart';
+
+/// One plain line the user can dismiss: a suggestion, never a dialog.
+class _Suggestion extends StatelessWidget {
+  final String text;
+  final VoidCallback onDismiss;
+  const _Suggestion({super.key, required this.text, required this.onDismiss});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, 8, 12),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Icon(Icons.info_outline_rounded, size: 16, color: Ui.ink3),
+          ),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text, style: Ui.detail())),
+          IconButton(
+            key: const Key('suggestion-dismiss'),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close_rounded, size: 16, color: Ui.ink3),
+            tooltip: 'Dismiss',
+            onPressed: onDismiss,
+          ),
+        ]),
+      );
+}
 
 /// The open vault: what's in it, and the way to add more.
 class VaultHomeScreen extends StatefulWidget {
@@ -31,6 +59,7 @@ class VaultHomeScreen extends StatefulWidget {
 class _VaultHomeScreenState extends State<VaultHomeScreen> {
   final TextEditingController _searchController = TextEditingController();
   bool _isGridView = false;
+  bool _duressHintDismissed = false;
   StreamSubscription? _panicSub;
 
   @override
@@ -303,6 +332,20 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               parts: _kinds(items),
             ),
           ),
+          if (unlockProvider.shortPinSuggested)
+            _Suggestion(
+              key: const Key('short-pin-hint'),
+              text: 'Your PIN is shorter than ${PinPolicy.minLength} digits. A longer one is much harder to '
+                  'guess: Settings, Change PIN.',
+              onDismiss: unlockProvider.dismissShortPinSuggestion,
+            ),
+          if (!_duressHintDismissed && (context.read<VaultService>().session?.duressPinNeedsRenewal ?? false))
+            _Suggestion(
+              key: const Key('duress-renew-hint'),
+              text: 'Your duress PIN was set by an older version, which protected it less. Set it again in '
+                  'Settings to give it the same protection as your PIN.',
+              onDismiss: () => setState(() => _duressHintDismissed = true),
+            ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
             child: TextField(

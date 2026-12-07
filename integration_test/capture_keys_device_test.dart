@@ -18,6 +18,7 @@ import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'support/pins.dart';
 
 /// Hardware key events (an emulator with root, or a person): the phases
 /// that need a button held down, or the screen off.
@@ -35,7 +36,7 @@ void main() {
     final stagedBefore = staging.listSync().map((e) => e.path).toSet();
 
     final svc = VaultService(storageDir: () async => dir);
-    final session = await svc.create(pin: 'capture-test-1', initialChunks: 512);
+    final session = await svc.create(pin: pb('capture-test-1'), initialChunks: 512);
     final vault = VaultProvider(vaultService: svc);
     final pub = await RecordingKeys.publicKey(session);
     const keys = TriggerSettings(capture: true);

@@ -12,6 +12,8 @@ import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'support/pins.dart';
+
 const hold = Duration(seconds: int.fromEnvironment('HARD_HOLD', defaultValue: 10));
 
 void main() {
@@ -58,9 +60,10 @@ void main() {
     await holdFor(t, 'vault-screen');
 
     // Create a vault, lock it: the cover must behave like any app again.
-    final fields = find.byType(TextField);
-    await t.enterText(fields.at(0), 'hardening-pin');
-    await t.enterText(fields.at(1), 'hardening-pin');
+    await typePin(t, 'hardening-pin');
+    await t.tap(find.text('Next'));
+    await t.pump();
+    await typePin(t, 'hardening-pin');
     await t.tap(find.text('Create vault'));
     await waitFor(t, find.text('Add'));
     await Future<void>.delayed(const Duration(seconds: 1));

@@ -6,10 +6,12 @@ This describes the on-device storage format as implemented in
 composition of standard primitives. Nothing here is a new cipher, but the
 composition itself has not been externally reviewed.
 
-The file layout has not changed since v1. The **index format** is now 2
-(since v3.0): it no longer records which vault is "real", and any vault can
-host a decoy. Format 1 indexes are migrated the first time they're opened
-(§6.1).
+The file layout is v1's with two additions in v3.4: a **hardware-cost
+slot** in the header (§3, §4) and a **pending PIN slot** position in each
+record (§3, §5). The **index format** is 2 (since v3.0): it no longer
+records which vault is "real", and any vault can host a decoy. Format 1
+indexes are migrated the first time they're opened (§6.1). How a container
+written before v3.4 is upgraded: §4.1.
 
 ## 1. Goals
 
@@ -31,10 +33,11 @@ host a decoy. Format 1 indexes are migrated the first time they're opened
 |---|---|---|
 | Authenticated encryption | AES-256-GCM | 96-bit random nonce, 128-bit tag |
 | Password stretching | Argon2id | 64 MiB, 3 passes, p=1 · 32-byte output |
-| Device binding | HMAC-SHA256 under a non-exportable Android Keystore key (`db0`, StrongBox if available) | |
+| Device binding (since v3.4) | HMAC-SHA256 under a non-exportable Android Keystore key (`db1`), applied *n* times in a row (§4) | StrongBox if available and fast enough, else TEE; usable only while the phone is unlocked on Android 15+ |
+| Device binding (before v3.4) | One HMAC-SHA256 under a non-exportable Android Keystore key (`db0`, StrongBox if available) | still read (§4.1) |
 | Key derivation | HKDF-SHA256 | 32-byte output |
 | Random filler | AES-256-GCM keystream under a throwaway random key | |
-| PIN normalisation | Unicode NFC (Android's `java.text.Normalizer`) | |
+| PIN encoding | The bytes typed on the app's own keypad (printable ASCII) | |
 
 `seal(key, plaintext, aad)` produces `nonce(12) ‖ ciphertext ‖ tag(16)`, a
 28-byte overhead.
@@ -52,27 +55,36 @@ Chunk 0 (header, 65536 bytes)
   0x2040  record 1      8192 bytes
   0x4040  record 2      8192 bytes
   0x6040  record 3      8192 bytes
-  0x8040  (random)      to end of chunk
+  0x8040  hardware-cost slot  92 bytes   seal(K_hw, [1, n (u32 BE), 0…], aad="sv/hw-slot")  (§4)
+  0x809C  (random)      to end of chunk
   0x9000  transfer slot 2076 bytes   only in a copy made to move the vault (§8.4)
 
 Record r (8192 bytes, at 0x40 + r·8192)
   +0      PIN slot         60 bytes   seal(KEK_pin, VK, aad=[0x01, r])
   +64     Duress slot      60 bytes   seal(KEK_duress, VK, aad=[0x02, r])   (§8.3)
-  +124    (reserved)      132 bytes   random filler (see §12)
+  +124    (random)          4 bytes
+  +128    Pending PIN slot 60 bytes   a PIN slot being written (§5); random otherwise
+  +188    (reserved)       68 bytes   random filler (see §12)
   +256    Superblock A   2076 bytes   seal(K_super, S, aad=[0x03, r, 0])
   +2332   Superblock B   2076 bytes   seal(K_super, S, aad=[0x03, r, 1])
   rest    random
 ```
 
 Unused records and slots are random bytes, written when the container is
-created, and they can't be told apart from used ones.
+created, and they can't be told apart from used ones. The hardware-cost
+slot opens only with this phone's hardware key, and says nothing about how
+many vaults there are.
 
 ## 4. Keys
 
 ```
 salt          = header[0:32]
-KEK_pin       = HKDF( HMAC_device( Argon2id("p:" ‖ NFC(PIN), salt, pin params) ),
-                      salt, info="sv/pin-kek" )
+A             = Argon2id("p:" ‖ PIN, salt, pin params)
+chain(x, n)   = HMAC_db1( … HMAC_db1( HMAC_db1(x) ) … )     n times, each on the last output
+K_hw          = HKDF( chain(salt ‖ "sv/hw-slot", 1), salt, info="sv/hw-slot" )
+n             = from the hardware-cost slot (opened with K_hw)
+KEK_pin       = HKDF( chain(A, n), salt, info="sv/pin-kek/2" )          (since v3.4)
+KEK_pin_old   = HKDF( HMAC_db0(A), salt, info="sv/pin-kek" )            (before v3.4)
 KEK_duress    = the same, from the duress PIN
 VK            = 32 random bytes per vault (never stored in the clear)
 K_super       = HKDF(VK, salt="sv/vault", info="superblock")
@@ -80,20 +92,82 @@ K_index       = HKDF(VK, salt="sv/vault", info="index")
 K_file        = 32 random bytes per stored file, kept in the index
 ```
 
-PINs set before v2.2 were not normalised. Unlocking tries the normalised
-form first and, if the PIN changes under NFC and nothing opened, the PIN as
-typed; a match is re-stored under the normalised form.
+`PIN` is the bytes typed on the app's keypad. Each round of `chain` is one
+HMAC-SHA256 operation inside the phone's Keystore hardware, on the previous
+round's output, so the rounds can't run side by side, and the key can't
+leave the phone, so they can't run anywhere else.
+
+**The hardware cost `n`** is chosen once per container on the phone that
+writes it: one round is timed, and `n = round(1 s / one round)`, never fewer
+than 8 or more than 20,000. It is stored in the hardware-cost slot before
+any PIN slot depends on it, and never changed afterwards (PIN slots written
+under it would stop opening). On the test emulator one round cost about 4
+to 7 ms (its Keystore is software), giving 146 to 240 rounds, 0.75 to 1.2
+s. Phones with a TEE or StrongBox will differ; each sets its own `n`.
+
+**Keys.** `db1` is HMAC-SHA256, purpose sign, never bound to user
+authentication. StrongBox is asked for first; a StrongBox key whose single
+operation takes over 250 ms is replaced by a TEE key at once, before
+anything depends on it. On Android 15 and later it is made with
+`setUnlockedDeviceRequired(true)`: it works only while the phone is
+unlocked. It is not set on older versions, because Android's own
+documentation lists bugs in Android 12 to 14 where removing the screen lock
+deleted such keys, and losing `db1` loses every vault on the phone. `db0`
+(made by every earlier version) is kept: PIN slots not yet rewritten, and
+the rollback guard's state file, use it.
+
+Before v3.4 the app normalised the PIN text (Unicode NFC) first. PINs now
+come from the app's keypad, which types only printable ASCII, which NFC
+never changes, so the bytes are the same and existing PINs open as before.
+A passphrase set earlier with characters outside ASCII can't be typed on
+the keypad.
+
+### 4.1 Containers written before v3.4
+
+They have no hardware-cost slot (random bytes there), and their PIN and
+duress slots are under `KEK_pin_old`. Unlocking derives both keys from the
+same Argon2id output and tries both (§5). When a PIN slot opens under the
+old key, it is upgraded in place:
+
+1. the container gets its hardware cost: `n` measured, the slot written and
+   flushed;
+2. the PIN slot is written again under `KEK_pin` (the two-step write of §5).
+
+A crash at any point leaves a slot that opens: before step 1 completes
+nothing has changed; after it, the old slot still opens under the old key
+(tried at every unlock); during step 2, §5 applies. Each vault's PIN slot
+is upgraded when its own PIN is typed (a decoy's when the decoy is opened
+or its PIN changed); a duress slot only when the duress PIN is set again,
+because typing it destroys the vault. Until then those slots open with one
+fast hardware operation per guess, as before. A vault whose duress PIN was
+set before v3.4 says so in one line, and suggests setting it again
+(`duress.2` in its settings marks one set since).
+
+A stop code set before v3.4 is a MAC under its `KEK_pin_old`; a wrong PIN
+is checked against the upload queue with the tags of both keys.
 
 ## 5. Unlocking
 
-Derive `KEK_pin` once, then try to open the PIN slot of **all 4 records**.
-Every record is always tried, so timing doesn't reveal which one matched.
-The first success yields `(r, VK)`; then read both superblocks of record `r`
-and keep the valid one with the higher generation.
+Read `n` from the hardware-cost slot (one hardware HMAC), derive `A` once,
+then `KEK_pin` (the whole chain) and `KEK_pin_old` (one more HMAC), and try
+both against the PIN slot **and** the pending PIN slot of **all 4
+records**. Everything is always tried, so timing doesn't reveal which
+record matched or under which key. The first success yields `(r, VK)`;
+then read both superblocks of record `r` and keep the valid one with the
+higher generation. A slot that opened under `KEK_pin_old`, or only in the
+pending position, is written again (§4.1).
 
-If no PIN slot opens, the same key is tried against the **duress slots** of
-all 4 records (§8.3). A wrong PIN costs the same either way: one Argon2id
-and eight AES-GCM attempts.
+If no PIN slot opens, the same keys are tried against the **duress slots**
+of all 4 records (§8.3). A wrong PIN costs the same as a right one: one
+Argon2id, `n + 2` hardware HMACs, and the AES-GCM attempts. (A container
+with no hardware cost yet runs no chain until its first upgrade.)
+
+**Writing a PIN slot** (setup, a PIN change, a decoy, a move, an upgrade)
+never leaves a moment where neither the old nor the new slot is whole on
+disk: the new slot is written to the record's pending position and
+flushed, then over the PIN slot and flushed, then the pending position goes
+back to random bytes. Before v3.4 the slot was overwritten in place, so a
+write cut off half-way could leave a vault that no PIN opened.
 
 ## 6. Superblock and index
 
@@ -231,8 +305,11 @@ only the copy) carries a **transfer slot** at 0x9000 in chunk 0, inside its
 random tail: `seal(K_transfer, JSON {v, vaults: [{r, k}, …]}, aad="sv/transfer")`
 with `K_transfer = HKDF(code, salt, info="sv/transfer")` from a 16-byte
 transfer code shown once. It lists the moved vault and every vault below it.
-The new install opens the slot with the code, writes new PIN slots under its
-own hardware binding, and overwrites the slot.
+The new install opens the slot with the code, measures its own hardware
+cost (the copy's hardware-cost slot was written with the old phone's key
+and can't be read there), writes new PIN slots under its own hardware
+binding, and overwrites the slot. New PINs there follow the minimum length
+(8 digits).
 
 ## 9. Commits (crash safety)
 
@@ -287,7 +364,8 @@ a blob sealed under a key derived from a motion gesture, which a
 biometric-bound Android Keystore key (`k0`–`k3`) then unwrapped into VK.
 Gesture and fingerprint unlock were removed; unlock is PIN-only.
 
-Bytes +64 to +123 now hold the duress slot. A blob left there by the gesture
+Bytes +64 to +123 now hold the duress slot, and +128 to +187 the pending
+PIN slot (since v3.4). A blob left there by the gesture
 version can't open as a duress slot (different key and associated data), so
 it reads as an unused slot, and the app deletes the `k0`–`k3` keystore keys
 on startup, so the blob can no longer be opened by anyone.
