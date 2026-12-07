@@ -49,6 +49,7 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * **Keeps uploading while locked:** with no connection, what's left waits in a sealed queue that the phone sends when a network appears, even with the vault locked. The phone keeps only a login that can add to the backup, never read or delete it. In a tense moment, "Clear cache" in Video Trimmer's menu, or a stop code typed on the lock screen (it looks like a wrong PIN), wipes the queue and that login. So does opening a different vault: the queue belongs to the vault that was open last.
 * **Small previews first:** new photos, videos and recordings go up as a small copy, then in full; full-size originals can wait for Wi-Fi.
 * **Keep less on the phone** (off by default): once the backup is shown to hold them, the full size of photos, videos and recordings can go from the phone, keeping a smaller copy; fetch the full size back when you need it. The server then holds the only full copy, and the smaller copies stay on the phone, so it saves space but doesn't make the phone safer if it is taken. The vault file doesn't get smaller; the space is reused (since v3.4).
+* **Sealed mode** (since Stage 6, off unless set up): the backup is sealed to a key held by a reader program on your computer, so the phone can put material in but can't read it back; once the backup holds an item, nothing readable of it stays on the phone. The reader restores everything on the computer. [How it works and what it doesn't do](docs/SEALED_DESIGN.md).
 * **Restore in the app** with the recovery code: set up a new phone, bring back deleted files, or go back to how the backup was on a given day.
 * **Version history:** every version of every file, kept until you free up space (which needs the recovery code, so a taken phone can't erase the backup). A deleted file can be removed from the server at once.
 * **Phones with access:** see them, revoke a lost one, restore without what a revoked phone did, or start over on a fresh account with new keys and a new recovery code (the new backup is checked complete before the old one is closed).
@@ -68,12 +69,14 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * Unlock is PIN-only by design: a finger can be pressed to a sensor by force, and it can't tell the real vault from a decoy.
 * The hidden recorder shows up the way Android requires: the green microphone dot while recording (and the camera dot while the capture keys use the camera), and the app listed as running while armed. Photos and videos from the capture keys record no place. If music or a video is playing, the volume keys control that instead. On Samsung phones, set the app's battery use to Unrestricted.
 * A vault notices a backup server that rolls back or alters what it showed that vault before. A new phone being restored has seen nothing yet, so it can't tell an old copy of the backup from the current one.
+* Sealed mode leaves **notes and favourites readable** on the phone, and everything not yet shown to be on the server. **The decoy is not sealed** unless set up the same way. The phone can never bring a sealed item back, and can't "Start over" once items are sealed. Lose the reader's key file and its paper code and the sealed backup can't be opened (the recovery code can't). Use the server's **append-only mode** with it: advised, not enforced. The reader appears in the phone list as a reader.
 * On Android 7–10, images are decoded inside the app instead of the isolated process, and PDFs can't be opened.
 * Android only. There is no iOS version: iOS works too differently for this design to carry over, and it would need its own.
 
 ### Design docs
 * [Threat model](docs/THREAT_MODEL.md): who this protects against, what each adversary still learns, and what's out of scope.
 * [Container format](docs/CONTAINER_FORMAT.md): the on-device storage format, byte by byte.
+* [Sealed mode](docs/SEALED_DESIGN.md): a backup the phone can't read back, opened by a reader on a computer.
 * [Sync design](docs/SYNC_DESIGN.md): end-to-end encrypted, resumable backup for slow and intermittent connections, with [measurements](docs/SYNC_DESIGN.md#measured-2026-11-16).
 * [Audit brief](docs/AUDIT_BRIEF.md): what to check, and where.
 * [Changelog](CHANGELOG.md), [Roadmap](docs/ROADMAP.md) and [Releasing](docs/RELEASING.md).
@@ -106,6 +109,8 @@ flutter run
 | Previews | `bash tool/device_test.sh integration_test/preview_device_test.dart <device>` | Photo, video and recording previews, with no readable plaintext on disk |
 | Window protections | `bash tool/hardening_test.sh <device>` | From outside the app: screenshots blocked and other apps' floating windows hidden on vault screens and not on the cover, autofill off, launch switches from other apps ignored |
 | Lock ends the process | `bash tool/lock_process_test.sh <device>` | From outside the app, in a normal build: the lock button, Home, the screen going off and the panic button each end the app's main process; on screen the app comes back at the cover; the hidden recorder's own process stays, still armed; no crash dialog |
+| Sealed mode, PC only | `bash tool/sealed_reader_test.sh` | The reader program against the real server: a stand-in phone seals to the key it finds in the log, the reader restores every file byte for byte, the phone's own keys restore none of it, a wrong passphrase opens nothing, "off" is published |
+| Sealed mode, phone and PC | `bash tool/sealed_phone_test.sh <device>` | The phone seals exactly as the PC does (fixed vectors); a vault takes the reader key from its log, starts over sealed and releases what the backup holds, leaving no title anywhere in the vault; the reader on the PC restores every file byte for byte |
 | Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs (and a lock stopping a move at once, leaving no copy), the trimmer really trims |
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.

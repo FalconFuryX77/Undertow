@@ -7,7 +7,9 @@ import '../models/vault_item.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/export_store.dart';
 import '../services/vault_service.dart';
+import '../sync/sealed_mode.dart';
 import '../vault/vault_container.dart';
+import '../vault/vault_index.dart' show IndexEntry;
 import '../viewers/file_kind.dart';
 import '../viewers/vault_media_server.dart';
 
@@ -347,15 +349,24 @@ class VaultProvider extends ChangeNotifier {
   /// After something changed the vault outside this provider (a fetch).
   void refresh() => _refreshFromSession();
 
+  /// Sealed mode: items released while sealed. They are not listed (the
+  /// phone holds nothing of them to show); only their number is.
+  int _sealedCount = 0;
+  int get sealedCount => _sealedCount;
+
   void _refreshFromSession() {
     final s = _vault.session;
-    _allItems = s == null ? [] : s.entries.map((e) => e.item).toList();
+    final sealed = s == null ? const <String>{} : SealedSettings.sealedItems(s);
+    final all = s == null ? const <IndexEntry>[] : s.entries;
+    _allItems = [for (final e in all) if (!(e.isReleased && sealed.contains(e.item.id))) e.item];
+    _sealedCount = all.length - _allItems.length;
     _allItems.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     notifyListeners();
   }
 
   void clearVaultSession() {
     _allItems = [];
+    _sealedCount = 0;
     _searchQuery = '';
     _selectedCategory = null;
     _isLoading = false;

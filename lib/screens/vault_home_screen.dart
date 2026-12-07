@@ -358,7 +358,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             padding: const EdgeInsets.fromLTRB(Ui.gutter, 8, Ui.gutter, 18),
             child: UiMeter(
               total: formatBytes(totalBytes),
-              caption: '$count ${count == 1 ? 'item' : 'items'}',
+              caption: '$count ${count == 1 ? 'item' : 'items'}'
+                  '${vault.sealedCount == 0 ? '' : ' · ${vault.sealedCount} sealed'}',
               parts: _kinds(items),
             ),
           ),
