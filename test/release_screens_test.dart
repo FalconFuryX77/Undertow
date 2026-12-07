@@ -1,0 +1,340 @@
+// Stage 4c screens: the mark on a released item, the viewer's kept copy and
+// its fetch (done, offline, cancelled), the delete warning, the Backup
+// screen's "Keep on this phone" with its warning and hold, and the guards.
+// No server: fetching is a stand-in that writes the original back.
+
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
+import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/screens/backup_screen.dart';
+import 'package:gesture_unlock/screens/fetch_dialog.dart';
+import 'package:gesture_unlock/screens/file_viewer_screen.dart';
+import 'package:gesture_unlock/screens/vault_home_screen.dart';
+import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/shake_detector.dart';
+import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/sync/auto_backup.dart';
+import 'package:gesture_unlock/sync/keep_less.dart';
+import 'package:gesture_unlock/sync/vault_sync.dart';
+import 'package:gesture_unlock/vault/crypto_primitives.dart';
+import 'package:gesture_unlock/vault/platform_keys.dart';
+import 'package:gesture_unlock/vault/vault_container.dart';
+import 'package:gesture_unlock/vault/vault_index.dart';
+import 'package:provider/provider.dart';
+
+import 'support/pins.dart';
+
+final Uint8List macKey = Uint8List.fromList(List.generate(32, (i) => 3 * i));
+
+Uint8List noise(int n, int seed) {
+  final r = Random(seed);
+  return Uint8List.fromList(List.generate(n, (_) => r.nextInt(256)));
+}
+
+Future<String> macOf(Uint8List data) async {
+  final m = await Hmac.sha256().calculateMac(data, secretKey: SecretKeyData(macKey));
+  return m.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+}
+
+/// Lets work started inside the app (by a dialog opening) finish: the
+/// vault's file I/O runs outside the test's fake clock, its continuations
+/// inside it.
+Future<void> settle(WidgetTester t, {int rounds = 30}) async {
+  for (var i = 0; i < rounds; i++) {
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await t.pump(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  late Directory tmp;
+  late VaultService vault;
+  late UnlockProvider unlock;
+  late AutoBackup auto;
+  final photo = noise(300000, 1);
+  final defaultFetch = fetchOriginal;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    tmp = await Directory.systemTemp.createTemp('release_screens');
+    vault = VaultService(
+      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8, minPinLength: 6),
+      storageDir: () async => tmp,
+    );
+    unlock = UnlockProvider(
+      vaultService: vault,
+      authService: AuthService(),
+      shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+      afterLock: () async {},
+    );
+    auto = AutoBackup(vaults: vault);
+  });
+
+  tearDown(() async {
+    fetchOriginal = defaultFetch;
+    auto.dispose();
+    unlock.dispose();
+    // Each test locks the vault itself, on the test's clock (see done). A
+    // test that failed before that must not hang here.
+    if (vault.isUnlocked) await vault.lock().timeout(const Duration(seconds: 5), onTimeout: () {});
+    await tmp.delete(recursive: true);
+  });
+
+  void phone(WidgetTester t) {
+    t.view.physicalSize = const Size(1080, 12000); // tall enough that nothing scrolls
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+  }
+
+  Widget app(Widget home) => MultiProvider(
+        providers: [
+          Provider<VaultService>.value(value: vault),
+          ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
+          ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
+          Provider<AutoBackup>.value(value: auto),
+        ],
+        child: MaterialApp(home: home),
+      );
+
+  VaultItem photoItem() => VaultItem(
+        id: 'p',
+        title: 'photo.jpg',
+        category: VaultCategory.image,
+        mimeType: 'image/jpeg',
+        fileSizeBytes: photo.length,
+        createdAt: DateTime(2026, 1, 1),
+        updatedAt: DateTime(2026, 1, 1),
+      );
+
+  /// A vault with the photo released (kept copy: a few bytes), and a
+  /// second photo still full size; connected to a (pretend) backup.
+  Future<VaultSession> released() async {
+    await vault.create(pin: pb('12345678'), initialChunks: 16);
+    await vault.lock();
+    await unlock.verifyPin(pb('12345678'));
+    final s = vault.session!;
+    await s.importBytes(photo, photoItem());
+    await s.importBytes(noise(1000, 2), photoItem().copyWith(id: 'q', title: 'other.jpg'));
+    await s.release(
+      'p',
+      ReleasedRecord(manifestId: 'm', version: 'v', mac: await macOf(photo), size: photo.length),
+      macKey: macKey,
+      preview: KeptCopy.bytes(noise(800, 3), 'image/jpeg'),
+    );
+    await s.putExtra('sync.config', {
+      'server': 'https://backup.example.org/',
+      'identity': {'account': 'acct'},
+    });
+    return s;
+  }
+
+  /// Fetching as the real one does it: the original streamed back in.
+  Future<void> fakeFetch(VaultSession s, String id, {void Function(double)? onProgress, bool Function()? cancelled}) async {
+    var at = 0;
+    await s.rematerialize(id, length: photo.length, macKey: macKey, onProgress: onProgress, read: (max) async {
+      if (cancelled?.call() == true) throw const FetchCancelled();
+      final end = min<int>(photo.length, at + min<int>(max, 50000));
+      final out = Uint8List.sublistView(photo, at, end);
+      at = end;
+      return out;
+    });
+  }
+
+  /// Locks the vault, letting what the screen still had running finish
+  /// (its continuations run on the test's fake clock).
+  Future<void> done(WidgetTester t) async {
+    var closed = false;
+    unlock.lockVault();
+    vault.lock().then((_) => closed = true);
+    for (var i = 0; i < 100 && !closed; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+    }
+    expect(closed, isTrue, reason: 'the vault locked');
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  testWidgets('the list marks a released item, quietly, and only that one', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    await t.pumpWidget(app(const VaultHomeScreen()));
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('released-mark-p')), findsOneWidget);
+    expect(find.byKey(const Key('released-mark-q')), findsNothing);
+    expect(find.text('Full size is in the backup'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('the viewer: the kept copy with its line; fetched, the full size and no line', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    var calls = 0;
+    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+      calls++;
+      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    };
+    await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('released-banner')), findsOneWidget);
+    expect(find.text('Full size is in the backup. This is a smaller copy.'), findsOneWidget);
+    await t.tap(find.byKey(const Key('fetch-full')));
+    await settle(t);
+    expect(calls, 1);
+    expect(find.byKey(const Key('fetch-dialog')), findsNothing);
+    expect(find.byKey(const Key('released-banner')), findsNothing);
+    expect(vault.session!.entryById('p')!.isReleased, isFalse);
+    Uint8List? back;
+    vault.session!.readAll(vault.session!.entryById('p')!).then((b) => back = b);
+    await settle(t, rounds: 10);
+    expect(back, photo);
+    await done(t);
+  });
+
+  testWidgets('offline: "Only the preview is on this phone." and a retry that works once back online', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    var online = false;
+    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+      if (!online) {
+        throw SyncSetupException('Only the preview is on this phone. The backup could not be reached; try again '
+            'with a connection.');
+      }
+      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    };
+    await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+    await settle(t, rounds: 10);
+    await t.tap(find.byKey(const Key('fetch-full')));
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('fetch-error')), findsOneWidget);
+    expect(find.textContaining('Only the preview is on this phone.'), findsOneWidget);
+    expect(vault.session!.entryById('p')!.isReleased, isTrue);
+    online = true;
+    await t.tap(find.byKey(const Key('fetch-retry')));
+    await settle(t);
+    expect(find.byKey(const Key('fetch-dialog')), findsNothing);
+    expect(vault.session!.entryById('p')!.isReleased, isFalse);
+    await done(t);
+  });
+
+  testWidgets('cancelled: nothing changes, the kept copy is still shown', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+      while (cancelled?.call() != true) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    };
+    await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+    await settle(t, rounds: 10);
+    await t.tap(find.byKey(const Key('fetch-full')));
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const Key('fetch-progress')), findsOneWidget);
+    await t.tap(find.byKey(const Key('fetch-cancel')));
+    await settle(t);
+    await t.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const Key('fetch-dialog')), findsNothing);
+    expect(find.byKey(const Key('released-banner')), findsOneWidget);
+    expect(vault.session!.entryById('p')!.isReleased, isTrue);
+    await done(t);
+  });
+
+  testWidgets('after the server did not hand a file over, the line says so and offers to try again', (t) async {
+    phone(t);
+    await t.runAsync(() async {
+      final s = await released();
+      await s.putExtra('sync.alarm', [BackupAlarm('unserved', 1, DateTime.now()).toJson()]);
+    });
+    await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+    await settle(t, rounds: 10);
+    expect(find.text('The backup server did not hand a file over last time.'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('shredding a released item warns that the backup holds the only full copy', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+    await settle(t, rounds: 10);
+    await t.tap(find.byTooltip('Shred'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Its full size is only in the backup.'), findsOneWidget);
+    expect(find.textContaining('when the backup is next freed up'), findsOneWidget);
+    await done(t);
+  });
+
+  testWidgets('Backup screen: the setting, its warning before it is on, the hold, fetch everything, the guards', (t) async {
+    phone(t);
+    late VaultSession s;
+    await t.runAsync(() async => s = await released());
+    await t.pumpWidget(app(const BackupScreen()));
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('keep-setting')), findsOneWidget);
+    expect(find.text('Everything'), findsOneWidget);
+    expect(find.byKey(const Key('fetch-all')), findsOneWidget);
+    expect(find.textContaining('1 item has its full size only in the backup.'), findsOneWidget);
+
+    // Turning it on: the warning first, then the setting.
+    await t.tap(find.byKey(const Key('keep-setting')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('keep-previewsOnly')));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('keep-warning')), findsOneWidget);
+    for (final words in [
+      'The backup server then holds the only full copy',
+      'it does not make the phone safer if it is taken',
+      'The vault file on the phone does not get smaller',
+    ]) {
+      expect(find.textContaining(words), findsOneWidget, reason: words);
+    }
+    await t.tap(find.byKey(const Key('keep-confirm')));
+    await settle(t, rounds: 10);
+    expect(VaultSync.keepSettings(s).mode, KeepMode.previewsOnly);
+    expect(find.text('Previews only'), findsOneWidget);
+
+    // Cancelled at the warning: nothing changes.
+    await t.tap(find.byKey(const Key('keep-setting')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('keep-recent')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await settle(t, rounds: 5);
+    expect(VaultSync.keepSettings(s).mode, KeepMode.previewsOnly);
+
+    // The hold: visible, with how to lift it.
+    await t.runAsync(() => s.putExtra(KeepSettings.key, const KeepSettings(mode: KeepMode.previewsOnly, hold: true).toJson()));
+    await t.pumpWidget(app(const BackupScreen(key: Key('again'))));
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('keep-hold')), findsOneWidget);
+    expect(find.textContaining('until you choose a setting again here'), findsOneWidget);
+
+    // Disconnect is refused with the reason, before any question.
+    await t.tap(find.text('Disconnect'));
+    await settle(t, rounds: 5);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('Fetch everything back to this phone before disconnecting'), findsOneWidget);
+    expect(VaultSync().status(s).isConnected, isTrue);
+    // So is starting over.
+    await t.tap(find.byKey(const Key('start-over')));
+    await settle(t, rounds: 5);
+    expect(find.textContaining('Fetch everything back to this phone before starting over'), findsOneWidget);
+
+    // Fetch everything back: then nothing is left only in the backup.
+    fetchOriginal = (s, id, {onProgress, cancelled}) => fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    await t.tap(find.byKey(const Key('fetch-all')));
+    await settle(t);
+    expect(VaultSync.releasedCount(s), 0);
+    expect(find.text('Everything is full size on this phone again.'), findsOneWidget);
+    await done(t);
+  });
+}

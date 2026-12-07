@@ -141,6 +141,99 @@ class PruneReport {
   String toString() => 'PruneReport(dropped $versionsDropped versions, deleted $piecesDeleted pieces / $bytesFreed B, kept $piecesKept)';
 }
 
+/// Why [SyncEngine.verifyForRelease] would not let the phone give up its
+/// copy of a file.
+enum ReleaseRefusal {
+  /// Not asked with this device's full login: the locked queue, or an
+  /// upload-only token. Neither can see what the server holds.
+  notFullLogin,
+
+  /// This phone's journal doesn't show the file's current content as
+  /// committed (never sent, only queued, to be sent again, or changed
+  /// since).
+  notBackedUp,
+
+  /// The backup's current version of the file is not the one this phone
+  /// committed (another phone replaced or deleted it), or it has none.
+  notCurrent,
+
+  /// The file has two current versions in the backup (edited on two
+  /// phones at once).
+  conflict,
+
+  /// The backup's manifest doesn't describe exactly the content on this
+  /// phone (size, MAC or piece list).
+  contentMismatch,
+
+  /// The server lacks the manifest or a piece.
+  missing,
+
+  /// The server doesn't say what it holds (one older than Stage 4a).
+  noDigests,
+
+  /// The server holds something else than this phone seals under a name.
+  /// What backup does about that was done (see [SyncEngine.junkPieces]).
+  digestMismatch,
+
+  /// The piece drawn at random and downloaded did not come back as what
+  /// the server said it holds, or not at all.
+  spotCheckFailed,
+}
+
+/// Why [SyncEngine.commitMetaOnly] would not record a new version.
+enum MetaOnlyRefusal {
+  /// The version this phone committed is no longer the only current one:
+  /// another phone replaced or deleted it.
+  moved,
+
+  /// The server lacks pieces of the version: it did not keep what it held.
+  piecesMissing,
+
+  /// This phone never committed the file (or not this version yet): there
+  /// is nothing to build on now; a later backup may.
+  notCommitted,
+}
+
+class MetaOnlyRefused implements Exception {
+  final MetaOnlyRefusal reason;
+  final String message;
+  const MetaOnlyRefused(this.reason, this.message);
+  @override
+  String toString() => 'MetaOnlyRefused($reason): $message';
+}
+
+/// What a released item must keep to fetch and check its original from
+/// the backup on its own (no log needed).
+class ReleaseProof {
+  final String manifestId;
+  final String version;
+  final String mac;
+  final int size;
+  const ReleaseProof(this.manifestId, this.version, this.mac, this.size);
+}
+
+/// The answer of [SyncEngine.verifyForRelease]: a [proof], or why not.
+class ReleaseCheck {
+  final ReleaseProof? proof;
+  final ReleaseRefusal? refusal;
+
+  /// The piece concerned, for the refusals about one.
+  final String? pieceId;
+  const ReleaseCheck.ok(ReleaseProof this.proof)
+      : refusal = null,
+        pieceId = null;
+  const ReleaseCheck.no(ReleaseRefusal this.refusal, [this.pieceId]) : proof = null;
+
+  bool get ok => proof != null;
+
+  /// The refusal means the server misbehaved, not just that the file isn't
+  /// (or is no longer) backed up from this phone.
+  bool get serverMisbehaved => refusal == ReleaseRefusal.digestMismatch || refusal == ReleaseRefusal.spotCheckFailed;
+
+  @override
+  String toString() => ok ? 'ReleaseCheck.ok(${proof!.version})' : 'ReleaseCheck.no($refusal${pieceId == null ? '' : ', $pieceId'})';
+}
+
 /// Where the engine keeps its progress. In the app this lives inside the
 /// vault; the CLI uses a JSON file. It's an optimisation: the server is the
 /// source of truth for which pieces exist.
@@ -450,7 +543,10 @@ class SyncEngine {
   /// One pass over the content: finds the piece boundaries, names every
   /// piece and computes the whole-file MAC, holding at most one piece
   /// (about 1 MiB) in memory.
-  Future<({List<List<dynamic>> plan, String mac, int size})> _plan(SyncSource src) async {
+  Future<({List<List<dynamic>> plan, String mac, int size})> _plan(
+    SyncSource src, {
+    Future<void> Function(String id, Uint8List piece)? onPiece,
+  }) async {
     final state = ChunkerState();
     final cuts = <ChunkRef>[];
     final plan = <List<dynamic>>[];
@@ -461,7 +557,9 @@ class SyncEngine {
 
     Future<void> emit(Uint8List bytes, ChunkRef r) async {
       final piece = Uint8List.sublistView(bytes, r.offset - pendingStart, r.end - pendingStart);
-      plan.add([r.offset, r.length, await codec.idFor(piece)]);
+      final id = await codec.idFor(piece);
+      plan.add([r.offset, r.length, id]);
+      if (onPiece != null) await onPiece(id, piece);
     }
 
     await for (final block in src.openRead()) {
@@ -1004,6 +1102,326 @@ class SyncEngine {
       }
     }
     return (puts: puts, dels: dels);
+  }
+
+  // ── Releasing the phone's copy (Stage 4c) ──
+
+  /// Which pieces [verifyForRelease] downloads, given their lengths: at
+  /// least three (all, if there are fewer), more until about 1 MiB is
+  /// covered, never more than eight; distinct, drawn with a secure random
+  /// source. A server that lost one piece of n is caught with probability
+  /// (pieces drawn) / n at each check.
+  static List<int> spotCheck(List<int> lengths, {Random? random}) {
+    final order = List<int>.generate(lengths.length, (i) => i)..shuffle(random ?? Random.secure());
+    final out = <int>[];
+    var bytes = 0;
+    for (final i in order) {
+      if (out.length >= 8 || (out.length >= 3 && bytes >= 1 << 20)) break;
+      out.add(i);
+      bytes += lengths[i];
+    }
+    return out;
+  }
+
+  /// Whether this engine talks to the server with this device's full
+  /// login: not the locked queue, not an upload-only token.
+  bool get _fullLogin => api.hasDeviceLogin && api.canCheckPieces && api.confirmsAppends;
+
+  /// Pieces that the server said it held but did not serve as that, found
+  /// by [verifyForRelease]'s spot check.
+  final List<String> unservedPieces = [];
+
+  /// Whether the phone may give up its copy of [fileId], whose content on
+  /// the phone is [local] and whose metadata now is [meta] (as backup
+  /// would send it): only if the backup holds exactly that, checked now.
+  ///
+  /// 1. Asked with this device's full login, never the queue or an
+  ///    upload-only token.
+  /// 2. This phone committed that content: the journal's job is
+  ///    committed, not queued, not to be sent again, with this [meta], and
+  ///    the file has nothing still being settled from the queue.
+  /// 3. The backup's history, read now, passes the rollback check (a
+  ///    [RollbackException] is thrown, as backup throws it), and has
+  ///    exactly one current version of the file: the one committed.
+  /// 4. Its manifest opens, and its size, MAC and piece list are those of
+  ///    a fresh plan of [local].
+  /// 5. The server has the manifest (its parts) and every piece, and says
+  ///    for each what this phone would seal (or what versions before Stage
+  ///    4b sealed). A server that doesn't say is refused. A difference is
+  ///    handled as backup handles it (junk replaced and counted in
+  ///    [junkPieces], or [UntrustedPieceException]), and refused.
+  /// 6. Pieces drawn at random ([spotCheck]) are downloaded and must be
+  ///    exactly what the server said and open to [local]'s bytes. [pick]
+  ///    replaces the draw (tests): it gets the number of pieces and
+  ///    returns the indexes to check.
+  ///
+  /// [local] is read once for the plan and the digests together; only a
+  /// piece whose digest differs, and the pieces checked, are read again.
+  ///
+  /// None of this can prove the server will keep the file; only that it
+  /// held it when asked.
+  Future<ReleaseCheck> verifyForRelease(
+    String fileId,
+    SyncSource local, {
+    required Map<String, dynamic> meta,
+    List<int> Function(int n)? pick,
+  }) async {
+    // 1.
+    if (!_fullLogin) return const ReleaseCheck.no(ReleaseRefusal.notFullLogin);
+    // 2.
+    final j = await journal.load();
+    final job = ((j['jobs'] as Map?) ?? const {})[fileId] as Map?;
+    final settling = (((j['qpieces'] as Map?) ?? const {}).containsKey(fileId)) ||
+        (((j['qdel'] as Map?) ?? const {}).containsKey(fileId));
+    if (job == null ||
+        job['state'] != 'committed' ||
+        job['queued'] == true ||
+        settling ||
+        jsonEncode(job['meta']) != jsonEncode(meta)) {
+      return const ReleaseCheck.no(ReleaseRefusal.notBackedUp);
+    }
+    final version = job['version'] as String;
+    // 3.
+    final versions = (await history())[fileId] ?? const <BackupVersion>[];
+    final heads = [for (final v in versions) if (v.retired == null) v];
+    if (heads.length > 1) return const ReleaseCheck.no(ReleaseRefusal.conflict);
+    if (heads.isEmpty || heads.single.version != version) return const ReleaseCheck.no(ReleaseRefusal.notCurrent);
+    final manifestId = heads.single.manifestId;
+    // 4.
+    final Uint8List top;
+    final parts = <(String, Uint8List)>[];
+    final Manifest m;
+    try {
+      top = await _fetchOpen(manifestId, manifest: true);
+      final t = Manifest.decode(top);
+      final all = <(String, int)>[...t.pieces];
+      for (final (id, n) in t.parts) {
+        final bytes = await _fetchOpen(id, manifest: true);
+        parts.add((id, bytes));
+        final slice = Manifest._pairs(jsonDecode(utf8.decode(bytes)));
+        if (slice.length != n) return const ReleaseCheck.no(ReleaseRefusal.contentMismatch);
+        all.addAll(slice);
+      }
+      m = t.withPieces(all);
+    } on ApiException catch (e) {
+      if (e.status == 404) return ReleaseCheck.no(ReleaseRefusal.missing, manifestId);
+      rethrow;
+    } on IntegrityException {
+      return ReleaseCheck.no(ReleaseRefusal.missing, manifestId);
+    }
+    // The plan and what this phone seals under each name, in one pass.
+    final sealedNow = <String, String>{};
+    final plan = await _plan(local, onPiece: (id, piece) async {
+      if (sealedNow.containsKey(id)) return;
+      final sealed = await codec.seal(id, Uint8List.fromList(piece));
+      sealedNow[id] = sealedDigests[id] = hex(await sha256(sealed));
+    });
+    if (m.file != fileId ||
+        m.version != version ||
+        m.size != plan.size ||
+        m.mac != plan.mac ||
+        m.pieces.length != plan.plan.length) {
+      return const ReleaseCheck.no(ReleaseRefusal.contentMismatch);
+    }
+    for (var i = 0; i < plan.plan.length; i++) {
+      if (m.pieces[i].$1 != plan.plan[i][2] || m.pieces[i].$2 != plan.plan[i][1]) {
+        return const ReleaseCheck.no(ReleaseRefusal.contentMismatch);
+      }
+    }
+    // 5.
+    final byId = {for (final p in plan.plan) p[2] as String: p};
+    final manifests = {manifestId: top, for (final (id, b) in parts) id: b};
+    final ids = [...manifests.keys, ...byId.keys];
+    final asked = await _withRetry(() => api.check(ids), () {});
+    if (asked.missing.isNotEmpty) return ReleaseCheck.no(ReleaseRefusal.missing, asked.missing.first);
+    final held = asked.digests;
+    if (held == null) return const ReleaseCheck.no(ReleaseRefusal.noDigests);
+    final compressedBefore = _compressedBefore4b((meta['mime'] as String?) ?? '');
+    Future<Uint8List> plainOf(String id) async {
+      final mb = manifests[id];
+      if (mb != null) return mb;
+      final p = byId[id]!;
+      final plain = await local.readRange(p[0] as int, p[1] as int);
+      if (await codec.idFor(plain) != id) throw IntegrityException('the content changed while it was checked');
+      return plain;
+    }
+
+    Future<Uint8List> reseal(String id) async {
+      final sealed = await codec.seal(id, await plainOf(id), manifest: manifests.containsKey(id));
+      sealedDigests[id] = hex(await sha256(sealed));
+      return sealed;
+    }
+
+    Future<List<String>> legacy(String id) async {
+      final plain = await plainOf(id);
+      if (manifests.containsKey(id)) return [hex(await sha256(await codec.sealV1(id, plain, compress: true, manifest: true)))];
+      return [
+        hex(await sha256(await codec.sealV1(id, plain))),
+        if (compressedBefore) hex(await sha256(await codec.sealV1(id, plain, compress: true))),
+      ];
+    }
+
+    final wrong = <String>[];
+    for (final id in ids) {
+      final mine = sealedNow[id] ?? hex(await sha256(await reseal(id)));
+      if (held[id] == mine) continue;
+      if ((await legacy(id)).contains(held[id])) continue;
+      wrong.add(id);
+    }
+    if (wrong.isNotEmpty) {
+      // What backup would do about it, so the same alarms follow.
+      final pieces = [for (final id in wrong) if (!manifests.containsKey(id)) id];
+      final mans = [for (final id in wrong) if (manifests.containsKey(id)) id];
+      await _verifyStored(pieces, reseal, legacy: legacy, digests: held, asked: true);
+      await _verifyStored(mans, reseal, manifest: true, legacy: legacy, digests: held, asked: true);
+      return ReleaseCheck.no(ReleaseRefusal.digestMismatch, wrong.first);
+    }
+    // 6.
+    final pieceIds = byId.keys.toList();
+    final picks = pieceIds.isEmpty
+        ? [manifestId]
+        : [for (final i in (pick ?? (n) => spotCheck([for (final id in pieceIds) byId[id]![1] as int]))(pieceIds.length)) pieceIds[i]];
+    for (final p in picks) {
+      try {
+        final bytes = await _withRetry(() => api.getPiece(p), () {});
+        if (hex(await sha256(bytes)) != held[p]) throw IntegrityException('not what the server said');
+        final opened = await codec.open(p, bytes, manifest: manifests.containsKey(p));
+        final mine = await plainOf(p);
+        if (opened.length != mine.length || hex(await sha256(opened)) != hex(await sha256(mine))) {
+          throw IntegrityException('not this content');
+        }
+      } on IntegrityException {
+        unservedPieces.add(p);
+        return ReleaseCheck.no(ReleaseRefusal.spotCheckFailed, p);
+      } on ApiException catch (e) {
+        if (e.status != 404) rethrow;
+        unservedPieces.add(p);
+        return ReleaseCheck.no(ReleaseRefusal.spotCheckFailed, p);
+      }
+    }
+    return ReleaseCheck.ok(ReleaseProof(manifestId, version, m.mac, m.size));
+  }
+
+  /// A new version of [fileId] with [meta] and the same content as the one
+  /// this phone committed (a rename, a favourite, tags, of a file whose
+  /// content the phone no longer holds): a manifest with the same pieces,
+  /// then the log record. Online with this device's full login only, never
+  /// queued, and only while that version is still the current one and its
+  /// pieces are on the server (otherwise [MetaOnlyRefused], saying which).
+  /// Without the full login: [StateError] (the caller's mistake). A run cut
+  /// off is finished by calling again with the same [meta].
+  ///
+  /// Returns the proof of the version now current (its manifest is new):
+  /// a released item must keep that one, since the version it held is
+  /// retired and its manifest goes when the server is next pruned.
+  Future<ReleaseProof> commitMetaOnly(String fileId, Map<String, dynamic> meta) async {
+    if (!_fullLogin) throw StateError('a metadata-only version needs the full login, online');
+    final j = await journal.load();
+    final jobs = (j['jobs'] as Map?)?.cast<String, dynamic>() ?? {};
+    var job = (jobs[fileId] as Map?)?.cast<String, dynamic>();
+    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId was never backed up from this phone');
+    final resuming = job['state'] != 'committed' && job['metaOnly'] == true && jsonEncode(job['meta']) == jsonEncode(meta);
+    if (!resuming && job['state'] != 'committed') {
+      throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId is not committed');
+    }
+    final unchanged = !resuming && jsonEncode(job['meta']) == jsonEncode(meta);
+    final base = resuming ? job['parent'] as String : job['version'] as String;
+    final versions = (await history())[fileId] ?? const <BackupVersion>[];
+    final heads = [for (final v in versions) if (v.retired == null) v];
+    if (unchanged && heads.length == 1 && heads.single.version == base) {
+      final m = await manifestOf(heads.single.manifestId);
+      return ReleaseProof(heads.single.manifestId, base, m.mac, m.size); // nothing to change
+    }
+    if (heads.length != 1 || heads.single.version != base) {
+      // Resumed after the record went in: then the head is this version.
+      if (resuming && heads.length == 1 && heads.single.version == job['version']) {
+        final k = await journal.load(); // reading the history moved its heads on
+        _markCommitted(k, fileId);
+        ((k['jobs'] as Map)[fileId] as Map).remove('metaOnly');
+        await journal.save(k);
+        final m = await manifestOf(heads.single.manifestId);
+        return ReleaseProof(heads.single.manifestId, heads.single.version, m.mac, m.size);
+      }
+      throw MetaOnlyRefused(MetaOnlyRefusal.moved, '$fileId changed in the backup since this phone committed it');
+    }
+    final old = await manifestOf(heads.single.manifestId);
+    final missing = await _withRetry(() => api.missing([for (final p in old.pieces) p.$1]), () {});
+    if (missing.isNotEmpty) {
+      throw MetaOnlyRefused(MetaOnlyRefusal.piecesMissing, 'the server is missing ${missing.length} pieces of $fileId');
+    }
+    if (!resuming) {
+      job = {
+        'version': hex(randomBytes(16)),
+        'parent': base,
+        'size': old.size,
+        'mac': old.mac,
+        'meta': meta,
+        'state': 'planned',
+        'metaOnly': true,
+      };
+      // Loaded again: reading the history moved its heads on.
+      final k = await journal.load();
+      ((k['jobs'] as Map?) ?? (k['jobs'] = <String, dynamic>{}))[fileId] = job;
+      await journal.save(k);
+    }
+    final manifest = Manifest(
+      file: fileId,
+      version: job['version'] as String,
+      parent: base,
+      meta: Map<String, dynamic>.from(meta),
+      size: old.size,
+      mac: old.mac,
+      pieces: old.pieces,
+    );
+    final manifestId = await _putManifest(manifest, () {});
+    await _withRetry(() => _commit(fileId, job!, manifestId), () {});
+    final k = await journal.load();
+    ((k['jobs'] as Map?)?[fileId] as Map?)?.remove('metaOnly');
+    await journal.save(k);
+    return ReleaseProof(manifestId, job['version'] as String, old.mac, old.size);
+  }
+
+  /// The proof a released item should hold now, given the one it holds
+  /// ([held]): the same, while that version is still the only current one;
+  /// the current version's, when this device made it as a new version of
+  /// the same content (a rename, favourite or tags whose new proof never
+  /// reached the vault: the phone stopped between [commitMetaOnly] and
+  /// storing its result); null for anything else (another phone replaced,
+  /// edited or deleted it, or there are two current versions), which the
+  /// caller must treat as the backup no longer holding this item for it.
+  Future<ReleaseProof?> currentReleaseProof(String fileId, ReleaseProof held) async {
+    final heads = [
+      for (final v in (await history())[fileId] ?? const <BackupVersion>[])
+        if (v.retired == null) v,
+    ];
+    if (heads.length != 1) return null;
+    final h = heads.single;
+    if (h.version == held.version && h.manifestId == held.manifestId) return held;
+    if (h.device != _device) return null;
+    final m = await manifestOf(h.manifestId);
+    if (m.mac != held.mac || m.size != held.size) return null;
+    try {
+      final before = await manifestOf(held.manifestId);
+      if (jsonEncode([for (final p in before.pieces) [p.$1, p.$2]]) != jsonEncode([for (final p in m.pieces) [p.$1, p.$2]])) {
+        return null;
+      }
+    } on ApiException catch (e) {
+      if (e.status != 404) rethrow; // pruned already: the MAC and size decide
+    }
+    return ReleaseProof(h.manifestId, h.version, m.mac, m.size);
+  }
+
+  /// A released file's original, from [proof] alone: its manifest (whose
+  /// name is a keyed hash of its content) and its pieces, each checked,
+  /// and the whole file's MAC checked before the last bytes are handed out.
+  /// Reads no log, so it works while an alarm about the log stands. Throws
+  /// [IntegrityException] if the manifest is not the one [proof] describes.
+  Stream<Uint8List> fetchReleased(ReleaseProof proof) async* {
+    final m = await manifestOf(proof.manifestId);
+    if (m.size != proof.size || m.mac != proof.mac || m.version != proof.version) {
+      throw IntegrityException('the manifest is not the released version');
+    }
+    yield* contentOf(m);
   }
 
   /// Every file the log has seen, each with its versions oldest first:

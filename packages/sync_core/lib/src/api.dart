@@ -184,6 +184,10 @@ class SyncApi {
     _tokenExpiry = DateTime.now().add(const Duration(days: 365));
   }
 
+  /// Whether requests go with this device's own (full) login, as opposed
+  /// to an upload-only token ([useUploadToken]) or none.
+  bool get hasDeviceLogin => _deviceKey != null && device != null;
+
   void useDevice(String account, String device, SimpleKeyPair key) {
     this.account = account;
     this.device = device;
