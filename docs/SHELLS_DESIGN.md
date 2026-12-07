@@ -330,7 +330,8 @@ them through Android, the erase step, and Settings > Storage pieces (with
 the piece-size setting). An import refused for lack of room says to add
 storage pieces.
 
-**Checked on this computer** (`flutter test`): every combination of two
+**Checked on this computer** (`flutter test`; the Storage pieces screen in
+`test/storage_screen_test.dart`): every combination of two
 lost pieces rebuilt byte for byte; 7 GB splits 3 + 3 + 1; no piece over the
 cap for any vault size or setting; a vault over shells with every pair of
 shells lost, written while two are missing, rebuilt; three lost refused;
@@ -349,7 +350,11 @@ opened whole; killed (kill -9) twice in the middle of writes: it opened
 and read; one shell installed by the app through Android's installer (the
 script tapped "Install", after granting the install switch with `appops`);
 an erase overwrote every shell at its size, and the PIN opened nothing
-after.
+after. A second run (same day) added: the duress PIN, passed to
+the same call the lock screen uses, overwrote every shell in use at its
+size and nothing opened after; and Settings > Storage pieces on the phone,
+"Add storage pieces" tapped, Android's Install tapped three times: three
+shells installed and taken in.
 
 **Not built, or limits:**
 - Moving a vault spread over shells to another phone (§8.4 of
