@@ -218,6 +218,7 @@ class MainActivity : FlutterActivity() {
                 // The emergency stop (what the stop code and a decoy's unlock do to the queue).
                 "stopQueue" -> Outbox(applicationContext).stop()
             }
+            if (intent?.getStringExtra("shellsTest") == "probe") Thread { probeShells() }.start()
         }
         Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
         super.onCreate(savedInstanceState)
@@ -248,6 +249,39 @@ class MainActivity : FlutterActivity() {
         getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
             ?.resolve("Interview notes.pdf")?.writeBytes(ByteArray(4096) { 7 })
         cacheDir.resolve("unknown-future-file").writeText("erased by rule")
+    }
+
+    private val shells by lazy { Shells(applicationContext) }
+
+    /**
+     * Debug builds only (tool/shells_test.sh, first check): every usable
+     * shell is opened through its provider, written and read back; the
+     * outcome goes to files/shells_probe.txt.
+     */
+    private fun probeShells() {
+        val out = StringBuilder()
+        for (slot in Shells.SUFFIXES.indices) {
+            val pkg = shells.packageOf(slot)
+            val usable = shells.usable(slot)
+            var line = "$pkg usable=$usable"
+            if (usable) {
+                line += try {
+                    shells.open(slot)!!.use { pfd ->
+                        val fd = pfd.fileDescriptor
+                        val data = "probe-$slot".toByteArray()
+                        android.system.Os.pwrite(fd, data, 0, data.size, 0)
+                        android.system.Os.fsync(fd)
+                        val back = ByteArray(data.size)
+                        android.system.Os.pread(fd, back, 0, back.size, 0)
+                        " readBack=${String(back)} size=${android.system.Os.fstat(fd).st_size}"
+                    }
+                } catch (e: Exception) {
+                    " error=${e.javaClass.simpleName}:${e.message}"
+                }
+            }
+            out.append(line).append("\n")
+        }
+        java.io.File(filesDir, "shells_probe.txt").writeText(out.toString())
     }
 
     /** Erasing (Stage 4d): one at a time, off the platform thread. */
@@ -498,6 +532,17 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 else -> result.notImplemented()
+            }
+        }
+
+        // Stage 4e: the storage shells (Shells.kt, docs/SHELLS_DESIGN.md).
+        MethodChannel(messenger, "app.vault/shells").setMethodCallHandler { call, result ->
+            if (call.method == "testPhase") {
+                // tool/shells_test.sh, debug builds only: which phase to run.
+                val debug = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+                result.success(if (debug) intent?.getStringExtra("shellsTest") else null)
+            } else {
+                shells.handle(this, call, result)
             }
         }
 

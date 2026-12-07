@@ -90,7 +90,16 @@ import javax.crypto.spec.SecretKeySpec
  */
 class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
     /** In order. A later stage adds the order check before [FLAG] and the receipt before [WORK]. */
-    enum class Step { FLAG, PROCESSES, KEYS, CONTAINER, FILES, RECEIPT, WORK, DONE }
+    enum class Step { FLAG, PROCESSES, KEYS, CONTAINER, SHELLS, FILES, RECEIPT, WORK, DONE }
+
+    /**
+     * A storage shell's file (docs/SHELLS_DESIGN.md §7), opened through the
+     * shell for the length of [use].
+     */
+    interface ShellFile {
+        val name: String
+        fun <T> use(block: (java.nio.channels.FileChannel) -> T): T
+    }
 
     /** What the receipt needs once the keys are gone (see [PENDING]). */
     class Pending(
@@ -183,6 +192,13 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
 
         /** Whether any of [VAULT_KEYS] is still there: the key step has not run (or they came back). */
         fun vaultKeysPresent(): Boolean
+
+        /**
+         * Every storage shell installed and signed with this app's key
+         * (Stage 4e), whether or not the vault used it: the piece table
+         * can't be read once the keys are gone.
+         */
+        fun shells(): List<ShellFile> = emptyList()
     }
 
     companion object {
@@ -313,6 +329,32 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             }
         }
 
+        /**
+         * Overwrites a shell's whole file in place with random bytes, the
+         * same length, and syncs it (Stage 4e).
+         */
+        fun overwrite(ch: java.nio.channels.FileChannel) {
+            val key = ByteArray(32).also { random.nextBytes(it) }
+            val iv = ByteArray(16).also { random.nextBytes(it) }
+            val ctr = Cipher.getInstance("AES/CTR/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            }
+            key.fill(0)
+            val zeros = ByteArray(1 shl 20)
+            val size = ch.size()
+            var at = 0L
+            while (at < size) {
+                val n = minOf(size - at, zeros.size.toLong()).toInt()
+                val out = ctr.update(zeros, 0, n) ?: ByteArray(0)
+                val buf = java.nio.ByteBuffer.wrap(out)
+                var pos = at
+                while (buf.hasRemaining()) pos += ch.write(buf, pos)
+                at += out.size
+                if (out.isEmpty()) break
+            }
+            ch.force(true)
+        }
+
         /** Overwrites then deletes every file under [f] (or [f] itself), and the folders. */
         fun shredTree(f: File) {
             if (!f.exists()) return
@@ -423,6 +465,15 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             Step.PROCESSES -> t.stopOtherProcesses()
             Step.KEYS -> t.deleteAllKeys()
             Step.CONTAINER -> overwrite(File(t.files, CONTAINER))
+            // Every shell. One that can't be opened or written is skipped,
+            // so it can't hold up the rest of the erase; after the key
+            // step nothing in it can be read anyway (SHELLS_DESIGN §7).
+            Step.SHELLS -> t.shells().forEach { s ->
+                try {
+                    s.use { overwrite(it) }
+                } catch (_: Exception) {
+                }
+            }
             Step.FILES -> t.roots.forEach { sweep(it) }
             Step.RECEIPT -> if (receiptPending(t)) sendReceipt()
             Step.WORK -> {
@@ -557,6 +608,8 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         }
 
         override fun scheduleRetry() = Outbox.scheduleJob(ctx)
+
+        override fun shells(): List<ShellFile> = Shells(ctx).eraseHandles()
 
         override fun cancelWork() {
             // Cancelled and pruned: no job, finished or not, is left in its
