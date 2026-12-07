@@ -13,8 +13,18 @@ import '../vault/vault_container.dart';
 /// Storage pieces (Stage 4e, docs/SHELLS_DESIGN.md): a large vault is
 /// spread over small add-on apps, none over 4 GB, any two of which can go
 /// missing without losing anything.
+/// The piece-size choices as Android's Settings counts (1 GB = 10⁹ bytes).
+String sizeLabel(int? bytes) {
+  if (bytes == null) return 'Auto';
+  if (bytes >= 1000000000) return '${bytes ~/ 1000000000} GB';
+  if (bytes >= 1000000) return '${bytes ~/ 1000000} MB';
+  return '${bytes ~/ 1000} KB';
+}
+
 class StorageScreen extends StatefulWidget {
-  const StorageScreen({super.key});
+  /// Android's installer; a stand-in in tests.
+  final ShellInstaller installer;
+  const StorageScreen({super.key, this.installer = const AndroidShellInstaller()});
 
   @override
   State<StorageScreen> createState() => _StorageScreenState();
@@ -35,6 +45,7 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   Future<void> _refresh() async {
+    if (!mounted) return;
     final s = _s;
     if (s == null) return;
     final size = await s.capacityBytes;
@@ -49,14 +60,16 @@ class _StorageScreenState extends State<StorageScreen> {
 
   void _say(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
   /// Android must first allow this app to install apps (once).
   Future<bool> _mayInstall() async {
-    if (await AndroidShellHost.canInstall()) return true;
+    if (await widget.installer.canInstall()) return true;
     _say('Allow this app to install apps, then come back and tap again.');
-    await AndroidShellHost.allowInstalls();
+    await widget.installer.allowInstalls();
     return false;
   }
 
@@ -64,7 +77,7 @@ class _StorageScreenState extends State<StorageScreen> {
   Future<List<int>> _install(List<int> shells) async {
     final done = <int>[];
     for (final shell in shells) {
-      final r = await AndroidShellHost.install(shell);
+      final r = await widget.installer.install(shell);
       if (r != 'installed') {
         _say(r == 'cancelled' ? 'Not installed.' : "Couldn't install: $r");
         break;
@@ -96,7 +109,7 @@ class _StorageScreenState extends State<StorageScreen> {
         final s = _s;
         if (s == null || !await _mayInstall()) return;
         final want = s.hasShells ? (_needed > 0 ? _needed : 1) : 3;
-        final installed = (await const AndroidShellHost().installed()).toSet();
+        final installed = (await s.installedShells()).toSet();
         var free = await s.freeShells();
         final toInstall = <int>[];
         for (var i = 0; i < ShellApps.suffixes.length && free.length + toInstall.length < want; i++) {
@@ -111,7 +124,7 @@ class _StorageScreenState extends State<StorageScreen> {
   Future<void> _restore() => _run(() async {
         final s = _s;
         if (s == null) return;
-        final installed = (await const AndroidShellHost().installed()).toSet();
+        final installed = (await s.installedShells()).toSet();
         final missing = [for (final x in s.lostShells) if (!installed.contains(x)) x];
         if (missing.isNotEmpty) {
           if (!await _mayInstall()) return;
@@ -129,7 +142,12 @@ class _StorageScreenState extends State<StorageScreen> {
     final pieces = s?.storagePieces ?? const <PieceInfo>[];
     final lost = s?.lostShells ?? const <int>[];
     final fill = s?.pieceFillSetting;
-    final choices = [...PieceSizes.choices, if (kDebugMode) 8 * 1024 * 1024];
+    // Only sizes that leave room for the header under this build's cap.
+    final cap = s?.pieceCap ?? PieceSizes.production.cap;
+    final choices = [
+      for (final c in [...PieceSizes.choices, if (kDebugMode) 6 * 1024 * 1024])
+        if (c == null || c ~/ PieceSizes.chunk * PieceSizes.chunk <= cap - PieceSizes.chunk) c,
+    ];
     String name(PieceInfo p) => p.shell < 0 ? 'This app' : ShellApps.labels[p.shell];
     String role(PieceInfo p) => switch (p.role) { 'main' || 'data' => 'holds part of the vault', _ => 'holds the spare copy that repairs missing pieces' };
     return Scaffold(
@@ -155,6 +173,7 @@ class _StorageScreenState extends State<StorageScreen> {
             UiGroup(label: 'Pieces', children: [
               for (final p in pieces)
                 UiRow(
+                  key: Key('piece-${p.role}-${p.shell}'),
                   icon: p.lost ? Icons.report_problem_outlined : Icons.inventory_2_outlined,
                   title: name(p),
                   detail: p.lost ? 'Missing' : role(p),
@@ -166,6 +185,7 @@ class _StorageScreenState extends State<StorageScreen> {
           UiGroup(children: [
             if (lost.isNotEmpty)
               UiRow(
+                key: const Key('storage-repair'),
                 icon: Icons.build_outlined,
                 title: 'Repair missing pieces',
                 detail: '${lost.length} missing. Installs them again (one tap each) and rebuilds them.',
@@ -186,13 +206,15 @@ class _StorageScreenState extends State<StorageScreen> {
             UiRow(
               icon: Icons.straighten_rounded,
               title: 'Size of each new piece',
+              detail: 'Auto: 3 GB. Smaller pieces mean more of them.',
               chevron: false,
               trailing: DropdownButton<int?>(
+                key: const Key('storage-piece-size'),
                 value: choices.contains(fill) ? fill : null,
                 underline: const SizedBox(),
                 items: [
                   for (final c in choices)
-                    DropdownMenuItem(value: c, child: Text(c == null ? 'Automatic (3 GB)' : formatBytes(c))),
+                    DropdownMenuItem(value: c, child: Text(sizeLabel(c))),
                 ],
                 onChanged: _busy || s == null
                     ? null

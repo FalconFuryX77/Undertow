@@ -381,6 +381,16 @@ class MainActivity : FlutterActivity() {
                 // The "This phone" panel: read now, from the system, nothing
                 // stored and nothing sent anywhere.
                 "phoneInfo" -> onKeyThread(result) { PhoneInfo.read(this, keyStore) }
+                // The opt-in notification about erase orders (OrderNotice):
+                // Android 13+ asks the user once.
+                "askNotifications" -> {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4407)
+                    }
+                    result.success(true)
+                }
                 "endProcess" -> {
                     result.success(true)
                     // After the reply has gone out, so Dart isn't left waiting.

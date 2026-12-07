@@ -110,6 +110,15 @@ Security-relevant changes are marked **security**.
 
 ## Stage 4d (unreleased): erasing a phone remotely
 
+- **Phone notification about erase orders** (Settings, Remote erase; off
+  by default, marked not recommended): when the locked phone meets an
+  erase order for itself, Android shows one short notification under the
+  app's name, in the cover's words ("A request could not be completed."
+  for an order it ignores, "Cleanup started." for one it carries out).
+  Off, orders are mentioned only inside the vault, as before. On, it can
+  show on the lock screen that the app has something to say. Android 13
+  and later ask to allow notifications when it is turned on.
+
 - **security** When you revoke another phone (after a restore, from the
   Backup screen's phone rows), you can also **erase this app's data on
   it**: an order signed with your recovery code, which that phone carries

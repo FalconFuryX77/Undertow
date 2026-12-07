@@ -17,6 +17,7 @@ import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 import '../vault/crypto_primitives.dart';
 import 'export_log_screen.dart';
+import '../services/security_channel_service.dart';
 import 'phone_screen.dart';
 import 'storage_screen.dart';
 import 'cover_choices_screen.dart';
@@ -330,6 +331,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
           onTap: () => pick<int>('Keep listening without the vault opened for',
               [for (final d in const [30, 90, 180, 365]) (d, hours(d * 24))], e.listenDays, (d) => save(e.copyWith(listenDays: d))),
         ),
+        UiRow(
+          key: const Key('erase-notify'),
+          icon: Icons.notifications_none_outlined,
+          title: 'Phone notification about erase orders (not recommended)',
+          detail: remoteEraseNotifyDetail,
+          chevron: false,
+          trailing: Switch(
+            value: e.notify,
+            onChanged: (v) async {
+              if (v) await SecurityChannelService.askNotifications();
+              await save(e.copyWith(notify: v));
+            },
+          ),
+        ),
       ],
     ]);
   }
@@ -347,6 +362,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'this phone\'s network traffic can see too. Android may stretch the time when the phone is idle.';
   static const String remoteEraseRetryDetail = 'After an erase, how long this phone keeps trying to tell your other '
       'phone that it is done, if there is no network then. Meanwhile one small sealed file waits on it.';
+  static const String remoteEraseNotifyDetail = 'Off: when the locked phone meets an erase order it does not carry '
+      'out, this vault says so the next time it is opened, and nothing else shows. On: Android also shows a short '
+      'notification under this app\'s name ("A request could not be completed.", or "Cleanup started." when an order '
+      'is carried out). It never mentions the vault, but it can appear on the lock screen, and it shows that this app '
+      'has something to say.';
   static const String remoteEraseListenDetail = 'After this long without the vault being opened online, the phone stops '
       'asking until the vault is next opened online.';
 
