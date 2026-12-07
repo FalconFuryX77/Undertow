@@ -78,7 +78,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   flutter build apk --debug >"$WORK/build.log" 2>&1 || { tail -20 "$WORK/build.log"; fail "build"; }
 fi
 for i in 0 1 2 3 4 5 6 7 8; do
-  A install -r "$(win "$ROOT/build/app/generated/shellAssets/debug/shells/s$i.apk")" >/dev/null || fail "install shell $i"
+  A install -r "$(win "$ROOT/build/app/generated/shellAssets/debug/packs/s$i.apk")" >/dev/null || fail "install shell $i"
 done
 echo "pc:    shells 0-8 installed"
 (
