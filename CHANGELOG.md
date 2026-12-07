@@ -30,6 +30,9 @@ Security-relevant changes are marked **security**.
   inside the vault's index and can't be released yet), anything not yet
   shown to be on the server, and recordings waiting from a locked phone.
   **The decoy is not sealed** unless you set it up the same way.
+- Everything backed up while sealed is sealed in the backup, notes and
+  favourites too: a new phone restoring from the recovery code gets none
+  of it back (it says how many files it left sealed); only the reader can.
 - The phone can't bring a sealed item back, ever, and can no longer
   "Start over" once items are sealed, so the recovery code can't be
   replaced from the phone after that. If the server loses a sealed item,
@@ -79,6 +82,31 @@ Security-relevant changes are marked **security**.
   sooner and each growth shows that more was stored.
 - Debug builds keep a launcher entry on MainActivity (the Flutter tool
   needs one), so they show two icons; release builds show only the skin.
+
+## Stage 4e (unreleased): storage shells for large vaults
+
+- New: a vault that outgrows its main file (3 GB by default; Settings,
+  Storage pieces, can make pieces of 2 GB, 1 GB or 500 MB) continues in
+  **storage shells**: up to ten small helper apps bundled in the app and
+  installed by it, one tap each in Android's installer (the first time,
+  Android also asks to allow the app to install apps). A shell has no
+  launcher icon, no activity and asks for no permissions; it holds one file
+  that only an app signed with the same key can open. Two shells hold
+  parity: the vault opens and reads with any two shells missing, and
+  Storage pieces installs missing ones again (one tap each) and rebuilds
+  them. Since this stage the app
+  grows no file of the vault past 4,000,000,000 bytes. A vault that never
+  needs shells stays one file, as before. Design and limits:
+  [SHELLS_DESIGN.md](docs/SHELLS_DESIGN.md).
+- **security** The duress PIN, "Erase everything" and an erase order
+  overwrite every installed shell's file at its size, after the keys.
+- Not hidden: Android's Settings lists every installed shell with its
+  size, and the app's manifest names them and asks to install apps. If more
+  than two are missing the vault does not open, and the lock screen counts
+  that as a wrong PIN. The stop code does not wipe shells. A vault spread
+  over shells can't be moved to another phone.
+- Checked on the emulator with 8 MiB pieces (`tool/shells_test.sh`); not
+  on a real phone, with a release build or at the production sizes.
 
 ## Stage 4d (unreleased): erasing a phone remotely
 

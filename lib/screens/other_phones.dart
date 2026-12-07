@@ -90,11 +90,32 @@ final String laterText = Tx.untilYouChooseTheOtherPhones;
 
 /// Asks what to do with each of [others] (not this phone, not revoked).
 /// Nothing is chosen beforehand. Null: decide later (nothing changes).
-Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> others, {bool afterRestore = false}) =>
-    showDialog<PhoneDecision>(
+///
+/// The reader of a sealed backup (a computer, [BackupDevice.isReader]) is
+/// never asked about here, whoever passes it: the choices are for phones.
+/// With nothing left to ask about, nothing is shown and nothing changes.
+Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> others, {bool afterRestore = false}) async {
+  final phones = [for (final d in others) if (!d.isReader) d];
+  if (phones.isEmpty) return null;
+  return showDialog<PhoneDecision>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => OtherPhonesDialog(others: phones, afterRestore: afterRestore),
+  );
+}
+
+/// Sealed mode, after a restore: files the restore left in the backup
+/// because only the reader can open them. Said before the vault opens.
+String sealedSkippedText(int n) => Tx.xXInThisBackupX(n, n == 1 ? 'file' : 'files', n == 1 ? 'is' : 'are', n == 1 ? 'it' : 'them', n == 1 ? 'it was' : 'they were', n == 1 ? 'It stays' : 'They stay', n == 1 ? 'it' : 'them', n == 1 ? 'it' : 'them', n == 1 ? 'it' : 'them');
+
+Future<void> tellSealedSkipped(BuildContext context, int n) => showDialog<void>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => OtherPhonesDialog(others: others, afterRestore: afterRestore),
+      builder: (ctx) => AlertDialog(
+        key: Key(Tx.restoreSealed),
+        title: Text(Tx.sealedFiles),
+        content: Text(sealedSkippedText(n)),
+        actions: [TextButton(key: Key(Tx.restoreSealedOk), onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
     );
 
 class OtherPhonesDialog extends StatefulWidget {

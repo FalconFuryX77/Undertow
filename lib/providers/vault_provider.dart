@@ -25,6 +25,7 @@ class VaultProvider extends ChangeNotifier {
   final VaultService _vault;
   final Uuid _uuid;
   StreamSubscription<void>? _lockedSub;
+  StreamSubscription<int>? _commitSub;
   bool _disposed = false;
 
   /// Files above this are exported rather than decrypted into RAM.
@@ -50,6 +51,18 @@ class VaultProvider extends ChangeNotifier {
     : _vault = vaultService,
       _uuid = uuid ?? const Uuid() {
     _lockedSub = _vault.onLocked.listen((_) => clearVaultSession());
+    // Sealed mode: a backup in the background seals items away (see
+    // VaultSync._releaseSealed); the list must stop showing them then.
+    _commitSub = _vault.commits.listen((_) => _refreshIfSealedChanged());
+  }
+
+  void _refreshIfSealedChanged() {
+    final s = _vault.session;
+    if (_disposed || s == null || !s.isOpen) return;
+    final sealed = SealedSettings.sealedItems(s);
+    if (sealed.isEmpty && _sealedCount == 0) return;
+    final n = s.entries.where((e) => e.isReleased && sealed.contains(e.item.id)).length;
+    if (n != _sealedCount) _refreshFromSession();
   }
 
   VaultSession get _session {
@@ -512,6 +525,7 @@ class VaultProvider extends ChangeNotifier {
       title: item.title,
       at: DateTime.now(),
       size: entry.byteLength,
+      item: item.id,
     );
     await _vault.whileBusy(() => session.exportTo(
           entry,
@@ -593,6 +607,7 @@ class VaultProvider extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _lockedSub?.cancel();
+    _commitSub?.cancel();
     super.dispose();
   }
 }

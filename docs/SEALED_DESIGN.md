@@ -628,10 +628,21 @@ Where the build differs from the text above, or settles what it left open:
   row, the sealed key and its fingerprint, and the offer with "Seal to this
   key" / "Not now". A declined offer is not shown again; a newer
   announcement is.
-- **Restore at setup on a new phone** restores what it can read and skips
-  sealed files without saying how many (the setup screen was left
-  unchanged); "Restore files from the backup" on the Backup screen says how
-  many sealed files it left.
+- **Restore on a new phone** restores what it can read and says how many
+  files it left sealed, at setup (a dialog before the vault opens) and in
+  "Restore files from the backup". Everything backed up since sealing is
+  sealed, notes and favourites too, so a new phone restores none of it:
+  notes and favourites are readable only on the phone that made them.
+- **The reader is never asked about** in the prompt for other phones
+  (`askOtherPhones` leaves it out, whoever calls it), and its row on the
+  Backup screen has no revoke or erase choice.
+- **The vault list** follows a release made in the background: it listens
+  to the vault's commits.
+- **The export list** ("What I exported") keeps its records of sealed
+  items, retitled "Sealed item", since they are how the decrypted copy
+  outside the vault is found and deleted. Their location (a `content://`
+  document) is kept and may name the file; the exported copy itself is
+  plaintext outside the vault either way.
 - **A server without piece digests** (older than v3.4): a sealed phone
   cannot check what it holds, so a file is not committed there
   (`UntrustedPieceException`). Sealed mode needs a server from v3.4 on.
@@ -641,11 +652,14 @@ The *assumed* points of the design, checked since:
 - `upsertItem` on a released entry changes only the item and keeps the
   entry's release record and missing key (read in `VaultContainer.upsertItem`;
   exercised by `test/sealed_mode_test.dart`).
-- No extras key other than the sync journal held per-item titles in the
-  test vault: the test searches every extras value and every item for
-  the titles and tags after a sealed release and finds none. Keys written
-  by features the test doesn't use (an exports list, for one) were not
-  checked.
+- Per-item titles in the vault's settings: every extras key the app
+  writes was read; only the sync journal and the export list held titles,
+  and both are cleared (the test puts export records of both kinds in and
+  then searches every extras value and every item for the titles and
+  tags).
+- The legacy-digest path (pieces sealed as before Stage 4b) is refused in
+  sealed mode, by backup and by the release check
+  (`packages/sync_core/test/sealed_legacy_test.dart`).
 - Pure-Dart P-256 is unimplemented in the locked `cryptography` 2.9.0 too
   (read in its `lib/src/dart/ecdh.dart`).
 

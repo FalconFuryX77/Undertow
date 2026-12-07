@@ -380,3 +380,7 @@ xXThatWereOnlyIn:  {0} {1} that were only in the old backup came back to this ph
 asYouChoseXXThat:  As you chose, {0} {1} that revoked phones saved were left, and went with the old backup.
 theOldBackupSHistoryDid2:  The old backup's history did not pass its checks, so nothing was taken from it; what this phone holds was moved.
 theVaultNowHasXFree:  The vault now has {0} free for new items; its file on the phone keeps its size.
+xXInThisBackupX: {0} {1} in this backup {2} sealed: only the reader on your computer can open {3}, so {4} not restored to this phone. {5} in the backup. To have {6} here, export {7} with the reader and import {8} into the vault.
+restoreSealed: restore-sealed
+sealedFiles: Sealed files
+restoreSealedOk: restore-sealed-ok

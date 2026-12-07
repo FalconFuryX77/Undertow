@@ -10,6 +10,7 @@ import 'package:sync_core/sync_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/vault_item.dart';
+import '../services/export_store.dart';
 import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
 import 'keep_less.dart';
@@ -871,6 +872,7 @@ class VaultSync {
     }
     await s.putExtra(SealedSettings.itemsKey, [...SealedSettings.sealedItems(s), id]);
     final item = e.item;
+    await ExportLog.retitle(s, item: id, oldTitle: item.title, size: e.byteLength, title: SealedSettings.placeholderTitle);
     await s.upsertItem(VaultItem(
       id: id,
       title: SealedSettings.placeholderTitle,

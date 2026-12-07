@@ -30,8 +30,8 @@ The design priorities, in order:
 | File contents | Photos, video, audio, documents, notes |
 | File metadata | Names, types, sizes, dates, how many files there are |
 | Existence of the real vault | That there is more than the decoy |
-| Evidence that material was captured or sent | Timing and volume of uploads (Planned) |
-| Sync identity | Which server and account the material goes to (Planned) |
+| Evidence that material was captured or sent | Timing and volume of uploads (partly: see A5, A6) |
+| Sync identity | Which server and account the material goes to (partly: see A3, A6) |
 
 ## 3. Adversaries
 
@@ -45,6 +45,7 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | Vault entry is a covert triple-tap on the cover app's title; or, opted into inside the vault, ten taps on the strip of the ten latest pictures in the user's own order (places, not pictures; the title then does nothing). Neither shows anything for a right or wrong tap: no ripple, sound, vibration or change on screen (tested) | Built (strip: Stage 5). The order is kept in the app's sealed settings; with root and the app's keystore key it can be read. Ten places in an order give about 3.6 million orders, a second layer before the PIN, not a replacement |
 | Launcher name and icon can be one of four skins, chosen inside the vault | Built (Stage 5). Fools a glance only: the package, the signing certificate (the same on every phone) and the internal names are unchanged, Android's Settings and permission prompts show the fixed name "Pictures", and a debug build shows a second icon |
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
+| A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
 | Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built |
 
@@ -63,7 +64,7 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 | Container has 4 key records whether 1 or 2 are in use; unused ones are random bytes | Built |
 | Decoy can never be made to reveal the real vault's key: only the real vault knows about the decoy, not the other way round | Built |
 | A decoy can host a real decoy of its own, up to four vaults in a chain; every vault follows the same rules, so none can tell whether it is someone's decoy | Built |
-| Optional duress PIN (Stage 4d): typed at the lock screen it erases everything this app keeps on the phone (every vault, decoys included; waiting recordings; the upload queue; previews; caches; the lock screen's counters) and nothing opens; the app returns to its cover as at a lock, and stays only the cover. Every guess, real, decoy, duress or wrong, costs the same hardware work until the erase starts. Opt-in behind a warning. Until Stage 4d it destroyed only the vault that set it and opened its decoy | Built |
+| Optional duress PIN (Stage 4d): typed at the lock screen it erases everything this app keeps on the phone (every vault, decoys included; every storage shell's file, since Stage 4e; waiting recordings; the upload queue; previews; caches; the lock screen's counters) and nothing opens; the app returns to its cover as at a lock, and stays only the cover. Every guess, real, decoy, duress or wrong, costs the same hardware work until the erase starts. Opt-in behind a warning. Until Stage 4d it destroyed only the vault that set it and opened its decoy | Built |
 | "Erase everything on this phone" inside a vault, after its PIN is typed again: the same erase | Built (Stage 4d) |
 | The erase empties every folder the app can write to by rule, so a file no version names goes too: among them decrypted exports earlier versions left in the app's own folders, and a vault copy being moved in. What each folder held in each version: [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §13 | Built (Stage 4d) |
 | Each vault has its own recording key and sees only its own recordings and recorder state; opening the decoy never reveals the real vault's recordings | Built |
@@ -77,9 +78,13 @@ cryptography can't prove that a second vault *doesn't* exist, but it also
 can't prove that it does. Whether to rely on that is the user's call. If the
 coercer demands the real PIN and gets it, everything in the real vault is
 exposed. Nothing on the device can prevent that. Backup (A5) keeps a copy
-off the phone, so the material isn't lost with it, but it doesn't take
-anything off the phone: the app has no "delete after upload" (designed,
-not built: [SYNC_DESIGN.md §8.2](SYNC_DESIGN.md#82-offload-delete-from-this-phone-once-its-safe)).
+off the phone, so the material isn't lost with it. "Keep on this phone"
+(Stage 4c, off by default) gives up full-size originals once the server is
+shown to hold them, but keeps a smaller readable copy of each, so it hides
+nothing from someone who opens the vault. Sealed mode (Stage 6, off unless
+set up, [SEALED_DESIGN.md](SEALED_DESIGN.md)) keeps nothing readable of
+such items, not even their titles; notes and favourites, and whatever has
+not yet reached the server, stay readable.
 
 ### A3. Forensic examiner with the device
 Full file-system extraction (e.g. a commercial phone-forensics tool), possibly
@@ -178,11 +183,24 @@ after forcing an unlock of the phone itself, with time and tools.
   is the exception: a lock waits for it.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
+- **Storage shells** (Stage 4e), when a vault has grown past its main
+  piece: each installed shell holds one file of random-looking bytes with
+  no header, and the sizes follow the split rule, so they hint at how much
+  is stored. All shells and the main app are signed with the same key.
+  Which shell holds what is in a table sealed under the hardware key; after
+  an erase it can't be read. An erase overwrites every installed shell's
+  file at its size; the stop code does not touch them; shells are never
+  uninstalled by the app.
+- **Sealed mode** (Stage 6): with the real PIN, an examiner sees how many
+  items are sealed, their dates, types and sizes, the reader key's
+  fingerprint and the server address, but not their content or titles
+  ([SEALED_DESIGN.md](SEALED_DESIGN.md) §6).
 - **Released originals** ("Keep on this phone", off by default): the
   phone keeps a smaller copy of each, which shows the same scene, so
   releasing does not hide anything from someone who opens the vault. With
   the real PIN and a connection, they can also fetch the full size back
-  (the vault holds the backup's login). What is gone from the phone is the
+  (the vault holds the backup's login). Sealed mode is the exception: there
+  no copy and no title stays, and nothing on the phone can fetch it back. What is gone from the phone is the
   full-size file: its key is dropped and its chunks overwritten, as for a
   deleted file. The vault file keeps its size (the space is reused), so it
   doesn't show that anything was released.
@@ -304,7 +322,7 @@ pieces go up and in which of about 21 sizes each falls, so a large file's
 size to within a piece or so, and when (a file still goes as a burst of
 requests). That is enough to guess "a video of about this size went up at
 this time", not to tell text from media in a small file. The cover app should have a plausible reason to talk to a
-server (e.g. a video app's cloud project backup).
+server (e.g. a gallery's cloud backup).
 
 ### A7. Seized phone used against the sync account
 The adversary has the phone and the real vault's PIN, so they hold the sync key
@@ -401,6 +419,7 @@ the 256-bit path in the URL they can't read from it.
 | Tor | Backups over Tor go through Orbot's local HTTP proxy, only when the Orbot app is the one seen when Tor was turned on (by its signing certificate), and only if something listens on its port; otherwise nothing is sent rather than falling back. The port is Orbot's fixed 8118, as before Stage 4b: Orbot 17.9.6 and later (September 2026) no longer answer other apps; only an older Orbot with "Allow background starts" on names its port. Android does not let an app check which app listens on a port of 127.0.0.1 (or which app sent a broadcast, unless the sender opts in), so another app on the phone could listen on 8118 in Orbot's place. With a pinned address it sees the server's name and can block, nothing more; without a pin, see "Unpinned addresses". The first Orbot seen is trusted (no fixed signing key is built in). Not tried with Orbot on a phone (the test emulator has none): the logic is unit-tested with stand-ins. |
 | Unpinned addresses | A server address without `#pin=` is checked only as any HTTPS site is: a valid certificate for the name from any trusted CA is accepted. The Backup screen says so. Pinning needs the operator to hand out the pinned address (`server/tools/print_pin.py`) and to keep a backup pin when changing keys; a certificate renewal that makes a new key (certbot's default) breaks a pinned address unless the new key's pin was added first or `--reuse-key` is used. |
 | Sealed mode | The reader's key file and its paper code are the only way to open the sealed backup; losing both loses it, and a compromised reader computer gives up all of it. The reader is a device of the account: the server sees its logins, where it connects from and when it reads. Every phone of the account must run a version that seals, or it uploads readable pieces (the sealed phone then refuses them). Deterministic sealing (the throwaway key derived from the content) is a known pattern but not a standard one. See [SEALED_DESIGN.md §6](SEALED_DESIGN.md#6-what-an-attacker-with-the-unlocked-phone-still-gets-and-every-other-limit). |
+| Storage shells | Listed in Android's Settings with their sizes; the main app's manifest names them and asks to install apps; each install needs a tap in Android's installer (and once, the "Install unknown apps" switch). More than two missing shells and the vault does not open, and the lock screen counts that as a wrong PIN. The stop code does not wipe them. A vault over shells can't be moved to another phone. Checked on the emulator with 8 MiB pieces only; production sizes, a release build and a real phone untried. See [SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8 and §9. |
 | Container format needs external review | It is a composition of standard primitives (see [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)) and hasn't been reviewed by a third party. |
 | Where photos and videos were taken | Since v3.2.1 the in-vault camera keeps each photo's and video's metadata, including where it was taken when location is allowed, because it's evidence. Inside the vault it's encrypted with the file; an exported copy carries it, so remove it before sharing a file if the place could expose you or a source. Deny the app location in Android to record no place. |
 | Uploading while locked | On by default. With root, an examiner can see the queue, its size, the server address and an upload-only token (which can add to the account, never read or delete). "Clear cache" in the cover app, or the stop code on the lock screen, wipes all of it; use one before handing the phone over. The queue belongs to the vault that was open last: opening another vault wipes it too, and its own vault sets it up again at its next backup with a connection. See [SYNC_DESIGN.md §9.1](SYNC_DESIGN.md#91-as-built-v31). |

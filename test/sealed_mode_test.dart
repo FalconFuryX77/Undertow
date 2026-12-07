@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/sync/keep_less.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/previews.dart';
@@ -175,6 +176,12 @@ void main() {
     await s.importBytes(pdf, item('d', 'source LETTER.pdf', 'application/pdf', ItemKind.document));
     await s.importBytes(fav, item('f', 'favourite PHOTO.jpg', 'image/jpeg', ItemKind.image, favourite: true));
     await s.upsertItem(item('n', 'a NOTE', 'text/plain', ItemKind.note).copyWith(content: 'note text'));
+    // Copies exported earlier, as the export list records them: one made
+    // since Stage 6 (it names its item), one made before (it doesn't).
+    await ExportLog.add(s, ExportRecord(id: 'x1', location: 'content://picked/1', title: 'checkpoint FILM.mp4',
+        at: DateTime(2026, 2, 1), size: video.length, item: 'v'));
+    await ExportLog.add(s, ExportRecord(id: 'x2', location: 'content://picked/2', title: 'source LETTER.pdf',
+        at: DateTime(2026, 2, 1), size: pdf.length));
     await sync.backupAll(s);
 
     final reader = await ReaderKeyPair.generate();
@@ -208,8 +215,12 @@ void main() {
     expect(s.entryById('n')!.item.content, 'note text', reason: 'notes are not sealed');
     expect(s.entryById('f')!.fileKey, isNotNull, reason: 'favourites stay');
 
+    // The export list still lists both copies (so they can be found and
+    // deleted), without their names.
+    expect(ExportLog.records(s).map((e) => (e.id, e.title)).toSet(),
+        {('x1', SealedSettings.placeholderTitle), ('x2', SealedSettings.placeholderTitle)});
     // Nothing anywhere in the vault's settings names them any more (the
-    // sync journal kept every item's details).
+    // sync journal and the export list kept every item's details).
     final everything = jsonEncode([s.extras, for (final e in s.entries) e.item.toMap()]);
     for (final word in ['FILM', 'LETTER', 'TAGRIVER']) {
       expect(everything.contains(word), isFalse, reason: '$word is still in the vault');
@@ -244,6 +255,16 @@ void main() {
     final readers = devices.where((d) => d.isReader).toList();
     expect(readers.length, 1);
     expect(readers.single.isThisPhone, isFalse);
+
+    // A new phone restoring from the code: nothing it can read is there
+    // (all of it is sealed), and it is told how many it left (setup says so).
+    final fresh = await VaultContainer.create(File('${tmp.path}/new.bin'), crypto, pin: pb('482913'), initialChunks: 64);
+    final onNew = await VaultSync(outbox: MemoryOutbox(), previews: _Previews())
+        .recoverInto(fresh, server: serverUrl.toString(), recoverySecret: rs2);
+    expect(onNew.failed, isEmpty);
+    expect((onNew.restored, onNew.sealed), (0, 4),
+        reason: 'everything backed up since sealing is sealed, the note and the favourite too: only the phone that made them reads them');
+    await fresh.close();
 
     // Restoring from the backup on this phone brings nothing sealed back.
     final restored = await sync.restoreMissing(s2);

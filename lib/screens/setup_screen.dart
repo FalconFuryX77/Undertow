@@ -223,6 +223,12 @@ class _SetupScreenState extends State<SetupScreen> {
         });
         return;
       }
+      // Sealed mode: what the restore left in the backup, said, not skipped
+      // silently.
+      if (r.sealed > 0) {
+        await unlock.holdingInactivityLock(() => tellSealedSkipped(context, r.sealed));
+        if (!mounted) return;
+      }
       // Stage 4d: the other phones of this backup (the one this replaces,
       // most likely), while the recovery code is still in hand.
       setState(() => _progressText = 'Looking for other phones…');
