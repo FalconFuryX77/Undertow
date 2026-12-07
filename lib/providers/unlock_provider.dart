@@ -92,6 +92,13 @@ class UnlockProvider extends ChangeNotifier {
   Future<void> _init() async {
     _vaultState = await _vault.state();
     _stateKnown = true;
+    // Erased (Stage 4d): there is no PIN screen, so no lock settings or
+    // counters to read, and the phone must hold nothing in the sealed
+    // settings store, which a first read would create (its key file).
+    if (isErased) {
+      notifyListeners();
+      return;
+    }
     await reloadSettings();
 
     _failedAttempts = await _authService.getFailedAttempts();

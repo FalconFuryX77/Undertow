@@ -24,10 +24,13 @@ void main() async {
   final vaultService = VaultService();
   // A container (set up, or erased: Stage 4d) opens on the cover; none,
   // on setup. See InstallState.
-  final isSetup = await vaultService.state() != InstallState.none;
+  final installState = await vaultService.state();
+  final isSetup = installState != InstallState.none;
   // The cover's look and its way in, before anything is drawn: the default
   // way in must not work for a moment on a phone where it is turned off.
-  await CoverSettings.instance.load();
+  // An erased phone (Stage 4d) holds nothing in the sealed settings store,
+  // and reading it would make a new one: nothing is read there.
+  await CoverSettings.instance.load(persist: installState != InstallState.cleared);
 
   runApp(SecretVaultApp(isSetupComplete: isSetup, vaultService: vaultService));
 }

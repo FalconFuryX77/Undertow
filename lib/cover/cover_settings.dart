@@ -59,6 +59,7 @@ class CoverSettings extends ChangeNotifier {
   List<int>? _door;
   Skin _skin = Skin.defaultSkin;
   bool _loaded = false;
+  bool _persist = true;
 
   GalleryTheme get theme => _theme;
 
@@ -73,12 +74,20 @@ class CoverSettings extends ChangeNotifier {
   /// work for a moment on a phone where the strip is the way in.
   bool get loaded => _loaded;
 
-  Future<void> load({bool askSkin = true}) async {
-    try {
-      _theme = GalleryTheme.byName(await store.read(themeKey));
-      _door = StripDoor.decode(await store.read(doorKey));
-    } catch (_) {
-      // A store that can't be read leaves the defaults.
+  /// [persist] false: on a phone that was erased (Stage 4d), which must
+  /// hold nothing in the app's sealed settings store. Its first use would
+  /// make a new store key and file; so nothing is read (the defaults: three
+  /// taps on the title, which do nothing there anyway) and a theme chosen
+  /// lasts only until the app ends.
+  Future<void> load({bool askSkin = true, bool persist = true}) async {
+    _persist = persist;
+    if (persist) {
+      try {
+        _theme = GalleryTheme.byName(await store.read(themeKey));
+        _door = StripDoor.decode(await store.read(doorKey));
+      } catch (_) {
+        // A store that can't be read leaves the defaults.
+      }
     }
     _loaded = true;
     notifyListeners();
@@ -92,13 +101,13 @@ class CoverSettings extends ChangeNotifier {
   Future<void> setTheme(GalleryTheme t) async {
     _theme = t;
     notifyListeners();
-    await store.write(themeKey, t.name);
+    if (_persist) await store.write(themeKey, t.name);
   }
 
   /// [order] null: back to three taps on the title.
   Future<void> setDoor(List<int>? order) async {
     if (order != null && !StripDoor.isValidOrder(order)) throw ArgumentError('not a valid order');
-    await store.write(doorKey, order == null ? null : StripDoor.encode(order));
+    if (_persist) await store.write(doorKey, order == null ? null : StripDoor.encode(order));
     _door = order == null ? null : List.of(order);
     notifyListeners();
   }
