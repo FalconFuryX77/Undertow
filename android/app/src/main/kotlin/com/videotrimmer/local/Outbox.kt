@@ -97,27 +97,31 @@ class Outbox(context: Context) {
          * (the lock's own end, an erase with the app open) would lose it.
          * Never called on the main thread.
          */
-        fun scheduleJob(ctx: Context) {
+        fun scheduleJob(ctx: Context, policy: ExistingPeriodicWorkPolicy = ExistingPeriodicWorkPolicy.KEEP) {
             stored(
                 WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(
                     WORK,
-                    // UPDATE, not KEEP: a job stored by an earlier version may
-                    // name the worker class by its old package (before Stage 5
-                    // moved it), which WorkManager could no longer start.
-                    ExistingPeriodicWorkPolicy.UPDATE,
+                    policy,
                     PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
                 ),
             )
         }
 
         /**
-         * At start: if the job is stored, store it again with this version's
-         * worker class (see [scheduleJob]). Never on the main thread.
+         * Once, at the first start after the update that moved the app's
+         * classes to another package (Stage 5): a job stored before names
+         * the worker by its old class, which WorkManager could no longer
+         * start, so it is stored again (UPDATE) with this one. Only once:
+         * UPDATE on every start would disturb the job's timing. Never on the
+         * main thread.
          */
         fun refreshJob(ctx: Context) {
+            val prefs = ctx.getSharedPreferences("render_cache", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("v2", false)) return
             try {
                 val infos = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork(WORK).get(5, TimeUnit.SECONDS)
-                if (infos.any { !it.state.isFinished }) scheduleJob(ctx)
+                if (infos.any { !it.state.isFinished }) scheduleJob(ctx, ExistingPeriodicWorkPolicy.UPDATE)
+                prefs.edit().putBoolean("v2", true).apply()
             } catch (_: Exception) {
             }
         }
