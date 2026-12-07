@@ -4,4 +4,15 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <application>
+        <!-- The Flutter tool starts the app through an activity (not an
+             alias) with a launcher entry; release builds have only the
+             skins' entries. So a debug build shows a second icon. -->
+        <activity android:name="com.example.gesture_unlock.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
 </manifest>
