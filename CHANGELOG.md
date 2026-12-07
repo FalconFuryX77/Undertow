@@ -104,7 +104,10 @@ Security-relevant changes are marked **security**.
   size, and the app's manifest names them and asks to install apps. If more
   than two are missing the vault does not open, and the lock screen counts
   that as a wrong PIN. The stop code does not wipe shells. A vault spread
-  over shells can't be moved to another phone.
+  over shells can't be moved to another phone as a file: the app says so
+  before anything is written, and gives the route that works (restore
+  from the backup with the recovery code on the other phone, adding
+  storage pieces there if it needs them).
 - Checked on the emulator with 8 MiB pieces (`tool/shells_test.sh`); not
   on a real phone, with a release build or at the production sizes.
 

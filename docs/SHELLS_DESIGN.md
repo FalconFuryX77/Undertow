@@ -357,9 +357,25 @@ size and nothing opened after; and Settings > Storage pieces on the phone,
 shells installed and taken in.
 
 **Not built, or limits:**
-- Moving a vault spread over shells to another phone (§8.4 of
-  `CONTAINER_FORMAT.md`) is refused: the copy would hold only the main
-  piece.
+- Moving a vault spread over shells to another phone as a file (§8.4 of
+  `CONTAINER_FORMAT.md`) is refused, before anything is picked or
+  written, and the app says the route that works: back the vault up, then
+  on the other phone "Restore from a backup" with the recovery code; past
+  3 GB there, add storage pieces and use "Restore files from the backup"
+  again (files that did not fit are counted as not restored, and come
+  back then). Why not built yet: the move copies the container natively,
+  as one file, by its path (`FileMover.kt`), and the other phone copies
+  it in as one file; a vault over shells is larger than the cap, so both
+  ends need new native code (reading and writing a picked file in parts),
+  which this round could not touch. The design for it: the sender reads
+  the logical container through the piece layer (lost shells rebuilt on
+  the fly) into parts of at most 3 GB, each a separate file the user
+  picks, with the transfer slot in the first part also sealing each
+  part's length and hash; the receiver reads the first part, says how
+  many storage pieces it needs, installs and takes them in before
+  anything else is written, then writes the parts through the piece layer
+  into a container being moved in, which becomes the vault only at the
+  end.
 - When more than two shells are missing the vault does not open, and the
   lock screen treats it like a wrong PIN (a failed attempt); it does not
   say that pieces are missing.

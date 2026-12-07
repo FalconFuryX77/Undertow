@@ -25,6 +25,19 @@ class ShellsMissingException implements Exception {
   String toString() => 'ShellsMissingException($missing)';
 }
 
+/// Moving a vault spread over storage shells to another phone is not
+/// built (SHELLS_DESIGN §9): the move copies the main file only. The
+/// message gives the route that works.
+class MoveSpreadVaultException implements Exception {
+  const MoveSpreadVaultException();
+  static const String message = 'This vault is spread over storage pieces, and moving it as a file is not possible yet. '
+      'To move it: back it up (Settings, Backup), then on the other phone choose "Restore from a backup" when setting '
+      'up and type your recovery code. If that phone runs out of room past 3 GB, add storage pieces there '
+      '(Settings, Storage pieces) and use "Restore files from the backup" again.';
+  @override
+  String toString() => message;
+}
+
 /// What one piece is, for the vault's settings.
 class PieceInfo {
   /// -1: the main piece; else the shell number.

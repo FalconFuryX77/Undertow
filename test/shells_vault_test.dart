@@ -292,9 +292,14 @@ void main() {
     await r.close();
   });
 
-  test('moving a vault spread over shells out is refused (not built)', () async {
+  test('moving a vault spread over shells out is refused before anything is written, and says the route that works', () async {
     final s = await makeSpread();
-    await expectLater(s.exportForTransfer((_, _) async {}), throwsUnsupportedError);
+    var wrote = false;
+    await expectLater(s.exportForTransfer((_, _) async => wrote = true), throwsA(isA<MoveSpreadVaultException>()));
+    expect(wrote, isFalse, reason: 'no copy started');
+    expect(MoveSpreadVaultException.message, contains('recovery code'));
+    expect(MoveSpreadVaultException.message, contains('Restore from a backup'), reason: "the setup screen's words");
+    expect(MoveSpreadVaultException.message, contains('Restore files from the backup'), reason: "the Backup screen's words");
     await s.close();
   });
 }

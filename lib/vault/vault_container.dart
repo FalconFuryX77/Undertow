@@ -18,7 +18,7 @@ import 'shells/piece_table.dart';
 import 'vault_index.dart';
 
 export 'pin_policy.dart' show PinTooShortException;
-export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo;
+export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo, MoveSpreadVaultException;
 
 /// On-disk layout of the vault container.
 ///
@@ -2195,7 +2195,7 @@ class VaultSession {
       if (_closing) throw lockedDuring('copy out');
       // Not built for a vault spread over shells (SHELLS_DESIGN §9): the
       // copy would hold only the main piece.
-      if (hasShells) throw UnsupportedError('moving a vault spread over storage pieces');
+      if (hasShells) throw const MoveSpreadVaultException();
       final root = _r;
       final code = CryptoPrimitives.randomBytes(16);
       final vaults = [

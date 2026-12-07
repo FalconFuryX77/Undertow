@@ -430,6 +430,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _moveOut() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
+    // Stage 4e: a vault spread over storage pieces can't be moved as a
+    // file yet; said before anything is picked or written.
+    if (vaults.session?.hasShells ?? false) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const Key('move-spread-refused'),
+          title: const Text('Move to another phone or app'),
+          content: Text(MoveSpreadVaultException.message, style: AppFonts.ui(color: Ui.ink2, fontSize: 13)),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        ),
+      );
+      return;
+    }
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
