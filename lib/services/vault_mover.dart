@@ -38,6 +38,25 @@ class VaultMover {
     );
   }
 
+  /// Stage 4e: moves a vault spread over storage pieces out in parts, one
+  /// to each of [uris] (picked beforehand, one per part, in order). Parts
+  /// written before a failure are deleted. Returns the transfer code.
+  static Future<Uint8List> moveOutParts(VaultService vaults, List<String> uris, {void Function(double)? onProgress}) {
+    final session = vaults.session ?? (throw StateError(Tx.vaultIsLocked));
+    return session.exportPartsForTransfer((k, n) async {
+      if (n != uris.length) throw StateError('${uris.length} places for $n parts');
+      return _UriSink(uris[k], (await _ch.invokeMethod<int>('openOut', {'uri': uris[k]}))!);
+    }, onProgress: onProgress);
+  }
+
+  /// Stage 4e: copies a further part of a move in, next to where the
+  /// container goes (taken in and deleted by completePartsTransfer).
+  static Future<File> copyPartIn(VaultService vaults, String uri) async {
+    final dest = File('${(await vaults.containerFile()).path}.part');
+    await _ch.invokeMethod('copyIn', {'uri': uri, 'path': dest.path});
+    return dest;
+  }
+
   /// Removes the copy (after a failed move).
   static Future<void> deleteCopy(String uri) => _ch.invokeMethod('delete', {'uri': uri});
 
@@ -59,4 +78,20 @@ class VaultMover {
     if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(h)) return null;
     return Uint8List.fromList([for (var i = 0; i < 32; i += 2) int.parse(h.substring(i, i + 2), radix: 16)]);
   }
+}
+
+/// One part of a move, written to a picked document (FileMover.kt).
+class _UriSink implements MovePartSink {
+  final String uri;
+  final int handle;
+  _UriSink(this.uri, this.handle);
+
+  @override
+  Future<void> write(Uint8List bytes) => VaultMover._ch.invokeMethod('writeOut', {'handle': handle, 'data': bytes});
+
+  @override
+  Future<void> close() => VaultMover._ch.invokeMethod('closeOut', {'handle': handle});
+
+  @override
+  Future<void> discard() => VaultMover._ch.invokeMethod('discardOut', {'handle': handle, 'uri': uri});
 }

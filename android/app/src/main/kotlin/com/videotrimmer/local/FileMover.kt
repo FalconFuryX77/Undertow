@@ -31,6 +31,10 @@ class FileMover(private val activity: Activity) {
     private val done = AtomicLong(0)
     private val total = AtomicLong(0)
 
+    /** Parts of a move being written (Stage 4e), by handle. */
+    private val parts = HashMap<Int, java.io.OutputStream>()
+    private var nextPart = 1
+
     /** Set when the vault locks during a copy out: the copy stops at its next block. */
     private val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -60,6 +64,51 @@ class FileMover(private val activity: Activity) {
                 result.success(true)
             }
             "progress" -> result.success(mapOf("done" to done.get(), "total" to total.get()))
+            // Stage 4e: a vault spread over storage pieces moves in parts,
+            // each a document the user picked, written here as Dart reads
+            // the vault through its pieces (none over the cap).
+            "openOut" -> background(result) {
+                val uri = Uri.parse(call.argument<String>("uri")!!)
+                val out = if (uri.scheme == "file") {
+                    FileOutputStream(File(uri.path!!))
+                } else {
+                    activity.contentResolver.openOutputStream(uri, "wt") ?: throw IllegalStateException("can't write there")
+                }
+                synchronized(parts) { (nextPart++).also { parts[it] = out } }
+            }
+            "writeOut" -> background(result) {
+                val out = synchronized(parts) { parts[call.argument<Int>("handle")!!] } ?: throw IllegalStateException("not open")
+                val data = call.argument<ByteArray>("data")!!
+                out.write(data)
+                data.fill(0)
+                true
+            }
+            "closeOut" -> background(result) {
+                val out = synchronized(parts) { parts.remove(call.argument<Int>("handle")!!) } ?: throw IllegalStateException("not open")
+                out.flush()
+                if (out is FileOutputStream) out.fd.sync()
+                out.close()
+                true
+            }
+            // A part of a move that failed: closed and deleted.
+            "discardOut" -> background(result) {
+                call.argument<Int>("handle")?.let { h ->
+                    try {
+                        synchronized(parts) { parts.remove(h) }?.close()
+                    } catch (_: Exception) {
+                    }
+                }
+                val uri = Uri.parse(call.argument<String>("uri")!!)
+                try {
+                    if (uri.scheme == "file") {
+                        File(uri.path!!).delete()
+                    } else {
+                        android.provider.DocumentsContract.deleteDocument(activity.contentResolver, uri)
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+            }
             "delete" -> background(result) {
                 try {
                     android.provider.DocumentsContract.deleteDocument(activity.contentResolver, Uri.parse(call.argument<String>("uri")!!))

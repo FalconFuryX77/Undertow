@@ -207,4 +207,9 @@ n="$(sh_ pm list packages | grep -c "package:$PKG\.")"
 [ "$n" = 3 ] || fail "$n shells installed from the screen, not 3"
 sh_ am force-stop "$PKG"
 
-echo "RESULT: storage shells on $DEVICE: not in the launcher, spread, two lost and rebuilt, killed during writes, erased, duress PIN, the Storage pieces screen"
+# 10. Moving a vault spread over shells, in parts, out and in again
+# (the shells installed again first: the screen step left only three).
+for i in 0 1 2 3 4 5 6 7 8; do install_shell "$i"; done
+phase move 900 || fail "move in parts"
+
+echo "RESULT: storage shells on $DEVICE: not in the launcher, spread, two lost and rebuilt, killed during writes, erased, duress PIN, the Storage pieces screen, moved in parts"

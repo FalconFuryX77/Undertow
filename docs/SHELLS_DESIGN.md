@@ -357,25 +357,8 @@ size and nothing opened after; and Settings > Storage pieces on the phone,
 shells installed and taken in.
 
 **Not built, or limits:**
-- Moving a vault spread over shells to another phone as a file (§8.4 of
-  `CONTAINER_FORMAT.md`) is refused, before anything is picked or
-  written, and the app says the route that works: back the vault up, then
-  on the other phone "Restore from a backup" with the recovery code; past
-  3 GB there, add storage pieces and use "Restore files from the backup"
-  again (files that did not fit are counted as not restored, and come
-  back then). Why not built yet: the move copies the container natively,
-  as one file, by its path (`FileMover.kt`), and the other phone copies
-  it in as one file; a vault over shells is larger than the cap, so both
-  ends need new native code (reading and writing a picked file in parts),
-  which this round could not touch. The design for it: the sender reads
-  the logical container through the piece layer (lost shells rebuilt on
-  the fly) into parts of at most 3 GB, each a separate file the user
-  picks, with the transfer slot in the first part also sealing each
-  part's length and hash; the receiver reads the first part, says how
-  many storage pieces it needs, installs and takes them in before
-  anything else is written, then writes the parts through the piece layer
-  into a container being moved in, which becomes the vault only at the
-  end.
+- Moving a vault spread over shells is built (§10), but only checked on
+  the emulator with 8 MiB pieces, both ends on the same phone.
 - When more than two shells are missing the vault does not open, and the
   lock screen treats it like a wrong PIN (a failed attempt); it does not
   say that pieces are missing.
@@ -391,3 +374,48 @@ emulator, Android image as installed there); the 4 GB production sizes on
 a device (only 8 MiB pieces were used; the cap is checked by unit tests);
 how long a rebuild or an erase of gigabyte shells takes; Play Protect;
 what Settings shows for a shell's size and name.
+
+## 10. Moving a vault spread over shells (Stage 4e)
+
+"Move to another phone or app" works as before for a vault in one file.
+A vault spread over shells moves **in parts**, so that no file on either
+phone or on the storage between them is larger than the cap:
+
+- **Parts.** Part 1 is the main piece's range of the container (chunk 0
+  and its data, at most 3 GB plus 64 KiB); every further part is the next
+  3 GB (the fill) or less. The sender picks a place for each, one after
+  the other (named `trim-projects-<k>-of-<n>.bak`); all places are picked
+  before anything is written, and a cancelled pick deletes the documents
+  already made. A 7 GB vault makes 3 files: 3 GB, 3 GB and 1 GB.
+- **Reading.** The container is read through the piece layer, so a vault
+  with up to two shells missing is moved whole (the missing ones rebuilt
+  on the fly); nothing in the vault changes. The native writer
+  (`FileMover.kt`: openOut, writeOut, closeOut, discardOut) writes each
+  block Dart hands it to the picked document.
+- **The transfer slot**, in part 1 as for one file, also seals the parts:
+  the container's length, where part 1 ends, the part size, and each
+  further part's SHA-256. Parts 2 on are written first, so their hashes
+  are known when part 1 (with the slot) is written last. Any failure, or a
+  lock meanwhile, deletes every part written, and no code is shown.
+- **Receiving.** Part 1 is copied in as the one file is today (the
+  `.move` copy, at most the cap). The transfer code opens the slot; the
+  app then says how many storage pieces this phone needs (two for parity
+  and enough data shells for the rest) and how many are there, and offers
+  to install the missing ones (one tap each). **Until they are there,
+  nothing more is written**: no shell, no vault. With them, the PINs are
+  checked first, then the copy gets a piece table of this phone's, and
+  each further part is asked for (any order of picking is caught: each is
+  checked against its length and hash), copied in to a temporary file
+  (`.part`, at most 3 GB) and written through the piece layer into the
+  shells, then deleted. The move then finishes as for one file (new PIN
+  slots, the transfer slot erased, duress PINs cleared), and only then
+  does the copy become the vault.
+- **A failure or a kill on the receiver** leaves it as it was: no vault
+  (the copy becomes one only at the end); the shells it took may hold
+  random-looking bytes, and are emptied when taken again. Trying again
+  from part 1 works.
+- **Limits.** The main app briefly holds the `.move` copy (up to 3 GB) and
+  one `.part` file (up to 3 GB) at once, so the phone needs that room
+  free, and Settings shows the app that large meanwhile. Each part copy
+  is a separate pick on both phones. A vault whose main file grew past
+  the cap under an earlier version can't be moved this way (refused).

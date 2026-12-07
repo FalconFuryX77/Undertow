@@ -18,6 +18,7 @@ import '../cover/gallery_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
+import '../vault/shells/android_shells.dart';
 
 /// First run on a new phone (or after reinstalling or renaming the app):
 /// brings in a vault moved out with "Move to another phone or app". Pick the
@@ -45,6 +46,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
   int _typing = 0;
   File? _copy;
   int? _vaults;
+
+  /// Stage 4e: the copy came in parts (a vault spread over storage pieces).
+  MoveParts? _parts;
+
+  /// Storage pieces this phone still lacks for it.
+  int _missing = 0;
   bool _busy = false;
   double? _progress;
   String? _error;
@@ -101,8 +108,29 @@ class _MoveInScreenState extends State<MoveInScreen> {
       return;
     }
     try {
-      final n = await VaultContainer.transferVaultCount(copy, code);
+      final vaultsService = context.read<VaultService>();
+      final info = await VaultContainer.transferInfo(copy, code);
+      final n = info.vaults;
+      final parts = info.parts;
+      if (parts != null) {
+        // Told before anything is written: how many storage pieces it
+        // needs here, and whether they are there.
+        final crypto = vaultsService.crypto;
+        final needed = VaultContainer.shellsNeededFor(parts, crypto);
+        final have = (await crypto.shells?.installed())?.length ?? 0;
+        if (!mounted) return;
+        if (have < needed) {
+          setState(() {
+            _missing = needed - have;
+            _error = 'This needs $needed storage pieces on this phone, and $have are there. '
+                'Add the other $_missing (one tap each), then continue.';
+          });
+          return;
+        }
+      }
       setState(() {
+        _parts = parts;
+        _missing = 0;
         _vaults = n;
         _error = null;
         for (final b in _pins) {
@@ -118,6 +146,57 @@ class _MoveInScreenState extends State<MoveInScreen> {
     } catch (e) {
       setState(() => _error = Tx.thisFileIsnTAMoved);
     }
+  }
+
+  /// Installs the storage pieces the copy needs, one tap each in Android's
+  /// own dialog, then checks the code again.
+  Future<void> _addPieces() async {
+    final vaults = context.read<VaultService>();
+    final unlock = context.read<UnlockProvider>();
+    const installer = AndroidShellInstaller();
+    if (!await installer.canInstall()) {
+      setState(() => _error = 'Allow this app to install apps, then come back and tap again.');
+      await installer.allowInstalls();
+      return;
+    }
+    final host = vaults.crypto.shells;
+    if (host == null) return;
+    setState(() => _busy = true);
+    try {
+      final have = (await host.installed()).toSet();
+      var left = _missing;
+      for (var i = 0; i < host.count && left > 0; i++) {
+        if (have.contains(i)) continue;
+        final r = await unlock.withoutAutoLock(() => installer.install(i));
+        if (r != 'installed') break;
+        left--;
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (mounted) await _checkCode();
+  }
+
+  /// Asks for part [k] (from 0) of [n] and copies it in.
+  Future<File> _fetchPart(int k, int n) async {
+    final vaults = context.read<VaultService>();
+    final unlock = context.read<UnlockProvider>();
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('File ${k + 1} of $n'),
+        content: Text('Choose the file named trim-projects-${k + 1}-of-$n.bak (the name may differ if it was renamed).'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stop')),
+          TextButton(key: const Key('move-in-part-pick'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Choose')),
+        ],
+      ),
+    );
+    if (go != true) throw StateError('stopped');
+    final uri = await unlock.withoutAutoLock(VaultMover.pickSource);
+    if (uri == null) throw StateError('stopped');
+    return VaultMover.copyPartIn(vaults, uri);
   }
 
   Future<void> _finish() async {
@@ -144,7 +223,15 @@ class _MoveInScreenState extends State<MoveInScreen> {
       _error = null;
     });
     try {
-      await VaultContainer.completeTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins);
+      final parts = _parts;
+      if (parts == null) {
+        await VaultContainer.completeTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins);
+      } else {
+        await VaultContainer.completePartsTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins, _fetchPart,
+            onProgress: (v) {
+          if (mounted) setState(() => _progress = v);
+        });
+      }
       _vaults = -1; // done: the copy is now the container
       final session = await vaults.unlockWithPin(pins.first);
       _code.clear();
@@ -249,6 +336,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 _button('Choose the file', 'move-in-pick', _pick)
               else if (_vaults == null) ...[
                 _field(_code, 'xxxx xxxx xxxx xxxx …', key: 'move-in-code', lines: 2),
+                if (_missing > 0) ...[
+                  _button('Add $_missing storage pieces', 'move-in-add-pieces', _addPieces),
+                  const SizedBox(height: 10),
+                ],
                 _button('Continue', 'move-in-code-ok', _checkCode),
               ] else ...[
                 for (var i = 0; i < n; i++)

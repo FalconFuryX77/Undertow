@@ -404,26 +404,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _moveOut() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
-    // Stage 4e: a vault spread over storage pieces can't be moved as a
-    // file yet; said before anything is picked or written.
-    if (vaults.session?.hasShells ?? false) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          key: const Key('move-spread-refused'),
-          title: const Text('Move to another phone or app'),
-          content: Text(MoveSpreadVaultException.message, style: AppFonts.ui(color: Ui.ink2, fontSize: 13)),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
-        ),
-      );
-      return;
-    }
+    // Stage 4e: a vault spread over storage pieces moves as several files,
+    // none over 3 GB.
+    final partCount = vaults.session?.movePartCount ?? 1;
     final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Move to another phone or app'),
         content: Text(
-          Tx.thisCopiesTheVaultFileStill,
+          partCount == 1
+              ? Tx.thisCopiesTheVaultFileStill
+              : '${Tx.thisCopiesTheVaultFileStill}\n\n'
+                  'It is too large for one file: it goes as $partCount files, none over 3 GB. Choose a place for each, '
+                  'one after the other. Keep them together: the other phone needs all of them.',
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
@@ -433,8 +426,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (go != true || !mounted) return;
-    final uri = await unlock.withoutAutoLock(() => VaultMover.pickDestination('trim-projects.bak'));
-    if (uri == null || !mounted) return;
+    final uris = <String>[];
+    for (var k = 0; k < partCount; k++) {
+      final name = partCount == 1 ? 'trim-projects.bak' : 'trim-projects-${k + 1}-of-$partCount.bak';
+      final picked = await unlock.withoutAutoLock(() => VaultMover.pickDestination(name));
+      if (picked == null || !mounted) {
+        // The picker made each document already: none is left behind.
+        for (final u in uris) {
+          try {
+            await VaultMover.deleteCopy(u);
+          } catch (_) {}
+        }
+        return;
+      }
+      uris.add(picked);
+    }
+    final uri = uris.first;
     final progress = ValueNotifier<double?>(null);
     var copying = true;
     showDialog<void>(
@@ -471,12 +478,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Uint8List? code;
     Object? failure;
     try {
-      code = await vaults.whileBusy(() => VaultMover.moveOut(vaults, uri));
+      code = await vaults.whileBusy(() => partCount == 1
+          ? VaultMover.moveOut(vaults, uri)
+          : VaultMover.moveOutParts(vaults, uris, onProgress: (v) => progress.value = v));
     } catch (e) {
       failure = e;
-      try {
-        await VaultMover.deleteCopy(uri);
-      } catch (_) {}
+      for (final u in uris) {
+        try {
+          await VaultMover.deleteCopy(u);
+        } catch (_) {}
+      }
     } finally {
       copying = false;
       if (mounted) Navigator.of(context, rootNavigator: true).pop();
