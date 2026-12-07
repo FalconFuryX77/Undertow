@@ -44,6 +44,41 @@ Security-relevant changes are marked **security**.
   the archive. Piece sizes are the same as before.
 - Docs: SYNC_DESIGN no longer says notes are inlined in the manifest; the
   code never did that.
+## Stage 5 (unreleased): a gallery as the cover
+
+- The cover is now a gallery of the phone's own photos and videos instead
+  of a video trimmer: grouped by day, newest first; a photo opens full
+  screen (pinch or double-tap to zoom, swipe to the next); a video plays;
+  share, delete (with Android's own confirmation on Android 11 and later;
+  the gallery asks itself before that), details, and the trimmer as a tool
+  on a video (clips now go to Movies/Clips). A camera takes photos and
+  videos into DCIM/Camera; it never records where they were taken.
+- **Permission change**: the app now asks for access to photos and videos
+  (READ_MEDIA_IMAGES and READ_MEDIA_VIDEO on Android 13+, with "only the
+  ones I pick" on 14+; storage before that), with Android's own prompt
+  the first time the gallery opens. Without it the gallery says so and
+  offers the prompt again (or Settings, if refused for good).
+- Three looks for the gallery, chosen in its own Settings: Night, Paper,
+  Moss. Colours only.
+- **security** A second way in, opted into in the vault's Settings,
+  *Cover app*: the strip of the ten latest pictures at the top of the
+  gallery, each of its ten places tapped once in your own order. The title
+  then does nothing. Nothing on the cover reacts to a right or wrong tap.
+  There is no fallback: forget the order and the vault can't be opened on
+  that phone (a backup can still be restored elsewhere with the recovery
+  code). The default stays three taps on the title.
+- Four launcher skins (name and icon): Pictures (default), Photo Album,
+  Snapshots, My Camera, with adaptive icons (including the themed,
+  one-colour kind). A new choice shows once you leave the app. The app's
+  own name, in Android's Settings and permission prompts, is always
+  "Pictures"; a home-screen shortcut of the old skin goes away. A new
+  icon does not hide the app from a tool that scans phones: package,
+  signing certificate and internal names are the same on every phone.
+- The vault's starting size is chosen at setup: 128 MB, 256 MB (as
+  before), 512 MB, 1 GB or 2 GB, with a note that a small vault grows
+  sooner and each growth shows that more was stored.
+- Debug builds keep a launcher entry on MainActivity (the Flutter tool
+  needs one), so they show two icons; release builds show only the skin.
 
 ## Stage 4d (unreleased): erasing a phone remotely
 

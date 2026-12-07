@@ -15,7 +15,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gesture_unlock/cover/trimmer_home_screen.dart';
+import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -153,7 +153,7 @@ void main() {
           Provider<VaultService>.value(value: svc),
           ChangeNotifierProvider.value(value: UnlockProvider(vaultService: svc)),
         ],
-        child: const MaterialApp(home: TrimmerHomeScreen()),
+        child: const MaterialApp(home: GalleryHomeScreen()),
       ));
       await t.pump(const Duration(seconds: 1));
       await t.tap(find.byKey(const Key('cover-menu')));

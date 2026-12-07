@@ -13,7 +13,7 @@ import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
 import '../vault/vault_container.dart';
-import '../cover/trimmer_home_screen.dart';
+import '../cover/gallery_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
@@ -150,7 +150,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
       await unlock.onSetupComplete();
       if (!mounted || session == null) return;
       Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const TrimmerHomeScreen()),
+        MaterialPageRoute(builder: (_) => const GalleryHomeScreen()),
         (_) => false,
       );
       rootNavigatorKey.currentState?.push(

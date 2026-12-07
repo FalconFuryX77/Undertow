@@ -9,7 +9,8 @@ import 'models/vault_state.dart';
 import 'services/vault_clipboard.dart';
 import 'sync/auto_backup.dart';
 import 'services/vault_service.dart';
-import 'cover/trimmer_home_screen.dart';
+import 'cover/cover_settings.dart';
+import 'cover/gallery_home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/picked_copies.dart';
 
@@ -24,6 +25,9 @@ void main() async {
   // A container (set up, or erased: Stage 4d) opens on the cover; none,
   // on setup. See VaultState.
   final isSetup = await vaultService.state() != VaultState.none;
+  // The cover's look and its way in, before anything is drawn: the default
+  // way in must not work for a moment on a phone where it is turned off.
+  await CoverSettings.instance.load();
 
   runApp(SecretVaultApp(isSetupComplete: isSetup, vaultService: vaultService));
 }
@@ -53,11 +57,14 @@ class SecretVaultApp extends StatelessWidget {
       ],
       child: Builder(
         builder: (context) {
-          return MaterialApp(
+          return ListenableBuilder(
+            listenable: CoverSettings.instance,
+            builder: (context, _) => MaterialApp(
             navigatorKey: rootNavigatorKey,
             scaffoldMessengerKey: rootMessengerKey,
             navigatorObservers: [vaultRoutes],
-            title: coverName,
+            // The name in the recent-apps list: the launcher's (skin's).
+            title: CoverSettings.instance.skin.label,
             debugShowCheckedModeBanner: false,
             theme: Ui.theme(),
             builder: (ctx, child) {
@@ -72,8 +79,9 @@ class SecretVaultApp extends StatelessWidget {
               );
             },
             home: isSetupComplete
-                ? const TrimmerHomeScreen()
+                ? const GalleryHomeScreen()
                 : const SetupScreen(),
+            ),
           );
         },
       ),

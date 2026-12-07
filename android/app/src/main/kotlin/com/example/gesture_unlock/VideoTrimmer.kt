@@ -24,15 +24,14 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * The cover app: a real video trimmer (channel `app.trim/video`). Picks a
- * video with Android's photo picker (no storage permission), cuts it
- * without re-encoding (at the key frame before the chosen start), optionally
- * without sound, and saves it to Movies/Video Trimmer.
+ * The cover's trimmer (channel `app.trim/video`), a tool on a video in the
+ * gallery: cuts it without re-encoding (at the key frame before the chosen
+ * start), optionally without sound, and saves it to Movies/Clips.
  */
 class VideoTrimmer(private val activity: Activity) {
     companion object {
         const val REQUEST_PICK = 0x7101
-        const val FOLDER = "Video Trimmer"
+        const val FOLDER = "Clips"
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -143,7 +142,7 @@ class VideoTrimmer(private val activity: Activity) {
         }
     }
 
-    /** Cuts [startMs]..[endMs] into a new video in Movies/Video Trimmer. */
+    /** Cuts [startMs]..[endMs] into a new video in Movies/Clips. */
     private fun trim(uri: Uri, startMs: Long, endMs: Long, mute: Boolean): String {
         require(endMs > startMs) { "the end must be after the start" }
         val name = "Trim_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".mp4"

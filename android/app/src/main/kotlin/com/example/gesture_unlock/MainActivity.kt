@@ -99,14 +99,21 @@ class MainActivity : FlutterActivity() {
     private val mover by lazy { FileMover(this) }
     private val exportWriter by lazy { ExportWriter(this) }
     private val trimmer by lazy { VideoTrimmer(this) }
+    private val gallery by lazy { Gallery(this) }
 
     @Deprecated("Deprecated in Android")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         if (mover.onActivityResult(requestCode, resultCode, data)) return
         if (exportWriter.onActivityResult(requestCode, resultCode, data)) return
         if (trimmer.onActivityResult(requestCode, resultCode, data)) return
+        if (gallery.onActivityResult(requestCode, resultCode)) return
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (gallery.onRequestPermissionsResult(requestCode)) return
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     /** Whether vault text was copied since the clipboard was last cleared. */
@@ -140,6 +147,8 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         super.onStop()
         visible = false
+        // A skin chosen in the vault shows once the app is left locked (Skins).
+        if (ending) Skins.applyPending(applicationContext)
         // Android saves this screen's state just after onStop returns; only
         // then can the process end without the app being dropped.
         if (ending) mainHandler.postDelayed(::die, 300)
@@ -478,8 +487,11 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "app.trim/video").setMethodCallHandler { call, result ->
             trimmer.handle(call, result)
         }
+        MethodChannel(messenger, "app.trim/gallery").setMethodCallHandler { call, result ->
+            gallery.handle(call, result)
+        }
 
-        val cam = VaultCamera(this, flutterEngine.renderer)
+        val cam = VaultCamera(this, flutterEngine.renderer, gallery)
         camera = cam
         MethodChannel(messenger, CAMERA_CHANNEL).setMethodCallHandler { call, result ->
             cam.handle(call, result)

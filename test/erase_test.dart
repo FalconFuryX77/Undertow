@@ -9,7 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gesture_unlock/cover/trimmer_home_screen.dart';
+import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
@@ -285,7 +285,7 @@ void main() {
         u = provider();
         await settled(u);
       });
-      await t.pumpWidget(app(u, const TrimmerHomeScreen()));
+      await t.pumpWidget(app(u, const GalleryHomeScreen()));
       await t.pump();
       for (var i = 0; i < 3; i++) {
         await t.tap(find.byKey(const Key('cover-title')));
@@ -307,7 +307,7 @@ void main() {
         u = provider();
         await settled(u);
       });
-      await t.pumpWidget(app(u, const TrimmerHomeScreen()));
+      await t.pumpWidget(app(u, const GalleryHomeScreen()));
       await t.pump();
       for (var i = 0; i < 3; i++) {
         await t.tap(find.byKey(const Key('cover-title')));

@@ -56,7 +56,12 @@ import kotlin.math.abs
  * The preview is a Flutter texture inside the app's own window, which is
  * screenshot-protected while the vault is open.
  */
-class VaultCamera(private val activity: Activity, private val textures: TextureRegistry) {
+class VaultCamera(
+    private val activity: Activity,
+    private val textures: TextureRegistry,
+    /** The cover's gallery: where the cover camera's plain videos go. */
+    private val gallery: Gallery? = null,
+) {
     companion object {
         /** The staged video being written; never offered for import. */
         @Volatile var activeFile: File? = null
@@ -80,6 +85,14 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
     private var jpeg: ImageReader? = null
     private var torch = false
     private var recorder: VideoRecorder? = null
+
+    /** The cover camera's video, straight to the phone's gallery (not the vault). */
+    private var plain: android.media.MediaRecorder? = null
+    private var plainUri: android.net.Uri? = null
+    private var plainSurface: Surface? = null
+
+    /** Whether photos say where they were taken (never from the cover's camera). */
+    private var located = true
     private val place = PlaceTracker(activity)
 
     @Volatile private var deviceOrientation = 0
@@ -91,7 +104,12 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "open" -> op(result) { open(call.argument<Boolean>("front") == true, call.argument<Boolean>("video") == true) }
+            "open" -> op(result) {
+                located = call.argument<Boolean>("located") != false
+                open(call.argument<Boolean>("front") == true, call.argument<Boolean>("video") == true)
+            }
+            "startPlainVideo" -> op(result) { startPlainVideo(call.argument<Boolean>("audio") == true) }
+            "stopPlainVideo" -> op(result) { stopPlainVideo() }
             "photo" -> op(result) { photo() }
             "startVideo" -> op(result) { startVideo(call.argument<ByteArray>("key")!!, call.argument<Boolean>("audio") == true) }
             "stopVideo" -> op(result) { stopVideo() }
@@ -174,7 +192,7 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
         startSession(listOfNotNull(surface, jpeg?.surface))
         repeatPreview(record = false)
         onMain { orientationListener.enable() }
-        place.start(cbThread.looper)
+        if (located) place.start(cbThread.looper)
         val facings = ids.mapNotNull { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) }.toSet()
         return mapOf(
             "textureId" to p.id(),
@@ -296,7 +314,7 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
 
     private fun setTorch(on: Boolean): Boolean {
         torch = on && chars?.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-        repeatPreview(record = recorder != null, extra = recorder?.inputSurface)
+        repeatPreview(record = recorder != null || plain != null, extra = recorder?.inputSurface ?: plainSurface)
         return torch
     }
 
@@ -336,7 +354,7 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
         afMode(false)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
         if (torch) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
         // Where it was taken goes into the EXIF with the camera's own tags.
-        val where = place.now()
+        val where = if (located) place.now() else null
         where?.let { b.set(CaptureRequest.JPEG_GPS_LOCATION, it) }
         s.capture(b.build(), null, cb)
         check(latch.await(10, TimeUnit.SECONDS)) { "the photo didn't arrive" }
@@ -404,7 +422,89 @@ class VaultCamera(private val activity: Activity, private val textures: TextureR
         return mapOf("id" to rec.file.name, "durationMs" to rec.durationMs, "error" to error)
     }
 
+    // ─── The cover camera's video ──────────────────────────────────
+
+    @Suppress("DEPRECATION")
+    private fun startPlainVideo(audio: Boolean): Map<String, Any> {
+        check(videoMode) { "not in video mode" }
+        check(recorder == null && plain == null) { "already recording" }
+        val g = gallery ?: throw IllegalStateException("no gallery")
+        val surface = previewSurface ?: throw IllegalStateException("camera closed")
+        val mic = audio && activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val (uri, _) = g.newCameraItem(video = true)
+        val pfd = activity.contentResolver.openFileDescriptor(uri, "rw") ?: throw IllegalStateException("can't save")
+        val r = if (Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(activity) else android.media.MediaRecorder()
+        try {
+            if (mic) r.setAudioSource(android.media.MediaRecorder.AudioSource.CAMCORDER)
+            r.setVideoSource(android.media.MediaRecorder.VideoSource.SURFACE)
+            r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            r.setOutputFile(pfd.fileDescriptor)
+            r.setVideoEncoder(android.media.MediaRecorder.VideoEncoder.H264)
+            r.setVideoSize(videoSize.width, videoSize.height)
+            r.setVideoFrameRate(30)
+            r.setVideoEncodingBitRate((videoSize.width * videoSize.height * 4).coerceIn(2_000_000, 12_000_000))
+            if (mic) {
+                r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+                r.setAudioSamplingRate(44100)
+                r.setAudioEncodingBitRate(96000)
+            }
+            r.setOrientationHint(captureRotation())
+            r.prepare()
+            val input = r.surface
+            startSession(listOf(surface, input))
+            repeatPreview(record = true, extra = input)
+            r.start()
+            plain = r
+            plainUri = uri
+            plainSurface = input
+        } catch (e: Throwable) {
+            r.release()
+            activity.contentResolver.delete(uri, null, null)
+            try {
+                startSession(listOf(surface))
+                repeatPreview(record = false)
+            } catch (_: Throwable) {
+            }
+            throw e
+        } finally {
+            pfd.close()
+        }
+        return mapOf("audio" to mic)
+    }
+
+    private fun stopPlainVideo(): Boolean {
+        val r = plain ?: return false
+        val uri = plainUri
+        plain = null
+        plainUri = null
+        plainSurface = null
+        try {
+            session?.stopRepeating()
+            session?.abortCaptures()
+        } catch (_: Exception) {
+        }
+        session?.close()
+        session = null
+        var ok = true
+        try {
+            r.stop()
+        } catch (_: Exception) {
+            ok = false // too short to hold a frame
+        }
+        r.release()
+        if (uri != null) {
+            if (ok) gallery?.publish(uri) else activity.contentResolver.delete(uri, null, null)
+        }
+        try {
+            previewSurface?.let { startSession(listOf(it)) }
+            repeatPreview(record = false)
+        } catch (_: Exception) {
+        }
+        return ok
+    }
+
     private fun stopRecordingIfAny() {
+        if (plain != null) stopPlainVideo()
         val rec = recorder ?: return
         recorder = null
         try {

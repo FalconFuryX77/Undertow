@@ -165,6 +165,16 @@ class SecurityChannelService {
   /// Keeps the screen on while a video plays. Audio doesn't: when the
   /// screen goes off the app is backgrounded, the vault locks and playback
   /// stops, which is the point.
+  /// Free space on the phone's internal storage, in bytes; null if unknown.
+  static Future<int?> freeBytes() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
+      return (m?['free'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> setKeepScreenOn(bool on) async {
     if (!Platform.isAndroid) return;
     try {

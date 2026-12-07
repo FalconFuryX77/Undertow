@@ -47,7 +47,7 @@ class PhoneErasedException implements Exception {
 /// which wipes every key from memory.
 class VaultService {
   /// Neutral filename: a cache-style blob in the cover app's private
-  /// storage (a video trimmer keeps thumbnails) is unremarkable.
+  /// storage (a gallery keeps thumbnails) is unremarkable.
   static const containerName = 'thumbnails.cache';
 
   /// The rollback guard's state (see RollbackGuard): sealed, meaningless

@@ -11,6 +11,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'camera_screen.dart' show ensurePermission;
 import 'recorder_screen.dart';
+import '../cover/skins.dart';
 import '../theme/ui.dart';
 
 
@@ -236,8 +237,8 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
           : 'Uses the phone\'s assistant button (on many phones, a long press on power).';
     }
     return _assist.holder
-        ? 'Ready: Video Trimmer is your digital assistant app.'
-        : 'Choose Video Trimmer as the digital assistant app in Android\'s settings.';
+        ? 'Ready: ${Skin.appName} (this app) is your digital assistant app.'
+        : 'Choose ${Skin.appName} (this app) as the digital assistant app in Android\'s settings.';
   }
 
   @override
@@ -330,7 +331,7 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
               if (_trigger.assist)
                 _point('Assistant button', 'Press whatever opens the assistant on this phone (an assistant key, '
                     'or holding power or home on many phones) once to start and once to stop. Android shows '
-                    'Video Trimmer as the assistant app in Settings, and the button no longer opens your usual '
+                    '${Skin.appName} as the assistant app in Settings, and the button no longer opens your usual '
                     'assistant. Volume presses are harder to notice.'),
               _point('Where it goes', "The audio is encrypted to this vault as it's recorded. The phone can't "
                   'play it back; it moves into this vault the next time you unlock it. The other vault never sees it.'),

@@ -19,6 +19,7 @@ import '../vault/crypto_primitives.dart';
 import 'export_log_screen.dart';
 import 'phone_screen.dart';
 import 'storage_screen.dart';
+import 'cover_choices_screen.dart';
 import 'pin_dialogs.dart';
 
 /// Security & Preferences Settings Screen.
@@ -645,6 +646,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => _guarded(_moveOut),
             ),
           ]),
+          UiGroup(label: 'Cover app', children: [
+            UiRow(
+              key: const Key('settings-cover'),
+              icon: Icons.photo_library_outlined,
+              title: 'Cover app',
+              detail: 'Its name and icon, and the way in to this lock screen',
+              onTap: () => open(const CoverChoicesScreen()),
+            ),
+          ]),
           UiGroup(label: 'This phone', children: [
             UiRow(
               key: const Key('settings-phone'),
@@ -713,7 +723,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 detail: "Your PIN, stretched with Argon2id, then about a second of work in this phone's secure hardware for every try",
                 chevron: false),
             UiRow(title: 'Panic', detail: 'Shake hard, or tap the power icon, to lock at once and clear the keys', chevron: false),
-            UiRow(title: 'Cover', detail: 'A working video trimmer; three taps on its title open this lock screen', chevron: false),
+            UiRow(title: 'Cover', detail: 'A working gallery and camera; its way in to this lock screen is set in Cover app', chevron: false),
           ]),
         ],
       ),

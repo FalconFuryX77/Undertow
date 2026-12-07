@@ -25,10 +25,15 @@
          so none can sit over the PIN field. Granted at install; without it
          the request is silently ignored. -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS"/>
-    <!-- Saving trimmed clips to Movies on Android 9 and older. (Newer
-         versions need no storage permission: videos are picked with the
-         photo picker and saved through MediaStore.) -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+    <!-- The cover gallery shows the phone's photos and videos: asked for
+         with Android's own prompt the first time the gallery opens.
+         Android 13+: photos and videos (14+: or only those the user picks);
+         before that, storage. Writing (Android 9 and older): saving the
+         cover camera's photos and trimmed clips, and deleting. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <!-- Storage shells (docs/SHELLS_DESIGN.md §6): installing them (Android
          asks the user each time, and once allows this app to install apps),
@@ -38,13 +43,13 @@
     <permission android:name="${applicationId}.permission.PACK" android:protectionLevel="signature"/>
     <uses-permission android:name="${applicationId}.permission.PACK"/>
     <application
-        android:label="Video Trimmer"
+        android:label="Pictures"
         android:name="${applicationName}"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_skin_pictures">
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -62,11 +67,60 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- No launcher entry of its own: the skins below are the
+                 launcher entries (debug builds add one here, which the
+                 Flutter tool needs to start the app). -->
+        </activity>
+        <!-- Skins (Skins.kt): the launcher's name and icon. Exactly one is
+             enabled; the vault's settings choose which. -->
+        <activity-alias
+            android:name=".Pictures"
+            android:targetActivity=".MainActivity"
+            android:label="Pictures"
+            android:icon="@mipmap/ic_skin_pictures"
+            android:enabled="true"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoAlbum"
+            android:targetActivity=".MainActivity"
+            android:label="Photo Album"
+            android:icon="@mipmap/ic_skin_album"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Snapshots"
+            android:targetActivity=".MainActivity"
+            android:label="Snapshots"
+            android:icon="@mipmap/ic_skin_snapshots"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MyCamera"
+            android:targetActivity=".MainActivity"
+            android:label="My Camera"
+            android:icon="@mipmap/ic_skin_camera"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Covers the app for a moment while its main process ends on a lock
              (ReopenActivity.kt). Looks like the launch screen; in the
              recorder's process, which never holds a vault key. -->
@@ -77,7 +131,7 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/LaunchTheme"
-            android:label="Video Trimmer" />
+            android:label="Pictures" />
         <!-- The assistant-button trigger (AssistTriggerActivity.kt). Disabled
              until the user turns it on; draws nothing. In the recorder's
              process, whose state it reads. -->
@@ -92,7 +146,7 @@
             android:launchMode="singleInstance"
             android:showWhenLocked="true"
             android:theme="@android:style/Theme.NoDisplay"
-            android:label="Video Trimmer">
+            android:label="Pictures">
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST"/>
                 <category android:name="android.intent.category.DEFAULT"/>

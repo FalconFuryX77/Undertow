@@ -140,7 +140,7 @@ void main() {
   Future<void> lock(WidgetTester t) async {
     await tapWhenReady(t, find.byTooltip('Lock'));
     await waitFor(t, find.text('Add'), gone: true);
-    await waitFor(t, find.text('Video Trimmer'));
+    await waitFor(t, find.byKey(const Key('cover-title')));
   }
 
   testWidgets('first run → vault → note → lock → covert reopen → decoy', (t) async {
@@ -430,7 +430,7 @@ void main() {
     await openLockScreen(t);
     await enterPin(t, duressPin);
     await waitFor(t, find.text('Unlock'), gone: true, timeout: const Duration(seconds: 30));
-    await waitFor(t, find.text('Video Trimmer'));
+    await waitFor(t, find.byKey(const Key('cover-title')));
     expect(find.text('Not recognised.'), findsNothing);
     for (var i = 0; i < 300 && await PhoneEraser.pending(); i++) {
       await settle(t, 200);

@@ -41,8 +41,9 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 
 | Defence | Status |
 |---|---|
-| App opens as a working cover app (a video trimmer that really trims, under a neutral package name) with no vault UI, buttons or wording | Built |
-| Vault entry is a covert triple-tap on the cover app's header | Built |
+| App opens as a working cover app with no vault UI, buttons or wording: since Stage 5 a gallery of the phone's own photos and videos, with a camera and a trimmer (before, a video trimmer), under a neutral package name. It asks for access to photos and videos the first time it opens, as a gallery does, so that permission, and camera and microphone, have an everyday reason | Built (Stage 5). Not yet checked on a real phone by anyone but us |
+| Vault entry is a covert triple-tap on the cover app's title; or, opted into inside the vault, ten taps on the strip of the ten latest pictures in the user's own order (places, not pictures; the title then does nothing). Neither shows anything for a right or wrong tap: no ripple, sound, vibration or change on screen (tested) | Built (strip: Stage 5). The order is kept in the app's sealed settings; with root and the app's keystore key it can be read. Ten places in an order give about 3.6 million orders, a second layer before the PIN, not a replacement |
+| Launcher name and icon can be one of four skins, chosen inside the vault | Built (Stage 5). Fools a glance only: the package, the signing certificate (the same on every phone) and the internal names are unchanged, Android's Settings and permission prompts show the fixed name "Pictures", and a debug build shows a second icon |
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
 | Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built |
