@@ -76,9 +76,11 @@ ALLOWED_FILES = [
 
 def tokens_around(text, start, end):
     i, j = start, end
-    while i > 0 and re.match(r'[\w./-]', text[i - 1]):
+    # ASCII only: in a UTF-16 reading of binary data, random bytes become
+    # letters of other scripts and would glue onto the token.
+    while i > 0 and re.match(r'[A-Za-z0-9_./-]', text[i - 1]):
         i -= 1
-    while j < len(text) and re.match(r'[\w./-]', text[j]):
+    while j < len(text) and re.match(r'[A-Za-z0-9_./-]', text[j]):
         j += 1
     return text[i:j]
 

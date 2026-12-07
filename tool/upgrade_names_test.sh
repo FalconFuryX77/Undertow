@@ -15,6 +15,7 @@
 #   5. uninstall.
 #
 # Usage: tool/upgrade_names_test.sh [device-id] [old-ref]
+#   BUILD_ONLY=1 builds both apps and stops; SKIP_BUILD=1 uses the ones built.
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
@@ -29,8 +30,10 @@ OLD_DIR="$ROOT/build/tmp/upgrade-old"
 LOGS="$ROOT/build/tmp/upgrade-logs"
 mkdir -p "$LOGS"
 
-source "$ROOT/tool/phone_guard.sh"
-phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
+if [ -z "${BUILD_ONLY:-}" ]; then
+  source "$ROOT/tool/phone_guard.sh"
+  phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
+fi
 
 fail() { echo "FAIL: $*"; exit 1; }
 sh_() { "$ADB" -s "$DEVICE" shell "$@"; }
@@ -67,6 +70,8 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   cp "$OLD_DIR/build/app/outputs/flutter-apk/app-debug.apk" "$LOGS/old.apk"
   cp "$ROOT/build/app/outputs/flutter-apk/app-debug.apk" "$LOGS/new.apk"
 fi
+# BUILD_ONLY=1: build both now (long), run on the phone later with SKIP_BUILD=1.
+[ -n "${BUILD_ONLY:-}" ] && { trap - EXIT; echo "built: $LOGS/old.apk $LOGS/new.apk"; exit 0; }
 
 echo "== old app: make a vault"
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true

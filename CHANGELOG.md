@@ -121,7 +121,7 @@ Security-relevant changes are marked **security**.
   Internal names are neutral: method channels (`app.media/...`), the
   shells' asset folder, enum names, and the Kotlin package
   (`com.videotrimmer.local`, the same as the app's id, which does not
-  change). `tool/apk_words_test.sh` checks a built APK: 1,953 hits in the
+  change). `tool/apk_words_test.sh` checks a built APK: 1,851 hits in the
   last release-mode build before this change, none after, with an
   allow-list of library and engine names that every app carries, each
   with its reason. This stops a casual look, not an analyst: the key is in
