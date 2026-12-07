@@ -106,11 +106,35 @@ const String laterText = 'Until you choose, the other phones stay fully active: 
 
 /// Asks what to do with each of [others] (not this phone, not revoked).
 /// Nothing is chosen beforehand. Null: decide later (nothing changes).
-Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> others, {bool afterRestore = false}) =>
-    showDialog<PhoneDecision>(
+///
+/// The reader of a sealed backup (a computer, [BackupDevice.isReader]) is
+/// never asked about here, whoever passes it: the choices are for phones.
+/// With nothing left to ask about, nothing is shown and nothing changes.
+Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> others, {bool afterRestore = false}) async {
+  final phones = [for (final d in others) if (!d.isReader) d];
+  if (phones.isEmpty) return null;
+  return showDialog<PhoneDecision>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => OtherPhonesDialog(others: phones, afterRestore: afterRestore),
+  );
+}
+
+/// Sealed mode, after a restore: files the restore left in the backup
+/// because only the reader can open them. Said before the vault opens.
+String sealedSkippedText(int n) => '$n ${n == 1 ? 'file' : 'files'} in this backup ${n == 1 ? 'is' : 'are'} sealed: only '
+    'the reader on your computer can open ${n == 1 ? 'it' : 'them'}, so ${n == 1 ? 'it was' : 'they were'} not restored '
+    'to this phone. ${n == 1 ? 'It stays' : 'They stay'} in the backup. To have ${n == 1 ? 'it' : 'them'} here, export '
+    '${n == 1 ? 'it' : 'them'} with the reader and import ${n == 1 ? 'it' : 'them'} into the vault.';
+
+Future<void> tellSealedSkipped(BuildContext context, int n) => showDialog<void>(
       context: context,
-      barrierDismissible: false,
-      builder: (_) => OtherPhonesDialog(others: others, afterRestore: afterRestore),
+      builder: (ctx) => AlertDialog(
+        key: const Key('restore-sealed'),
+        title: const Text('Sealed files'),
+        content: Text(sealedSkippedText(n)),
+        actions: [TextButton(key: const Key('restore-sealed-ok'), onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+      ),
     );
 
 class OtherPhonesDialog extends StatefulWidget {

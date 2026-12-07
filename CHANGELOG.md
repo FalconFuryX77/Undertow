@@ -30,6 +30,9 @@ Security-relevant changes are marked **security**.
   inside the vault's index and can't be released yet), anything not yet
   shown to be on the server, and recordings waiting from a locked phone.
   **The decoy is not sealed** unless you set it up the same way.
+- Everything backed up while sealed is sealed in the backup, notes and
+  favourites too: a new phone restoring from the recovery code gets none
+  of it back (it says how many files it left sealed); only the reader can.
 - The phone can't bring a sealed item back, ever, and can no longer
   "Start over" once items are sealed, so the recovery code can't be
   replaced from the phone after that. If the server loses a sealed item,
