@@ -256,6 +256,16 @@ void main() {
     expect(readers.length, 1);
     expect(readers.single.isThisPhone, isFalse);
 
+    // A new phone restoring from the code: nothing it can read is there
+    // (all of it is sealed), and it is told how many it left (setup says so).
+    final fresh = await VaultContainer.create(File('${tmp.path}/new.bin'), crypto, pin: pb('482913'), initialChunks: 64);
+    final onNew = await VaultSync(outbox: MemoryOutbox(), previews: _Previews())
+        .recoverInto(fresh, server: serverUrl.toString(), recoverySecret: rs2);
+    expect(onNew.failed, isEmpty);
+    expect((onNew.restored, onNew.sealed), (0, 4),
+        reason: 'everything backed up since sealing is sealed, the note and the favourite too: only the phone that made them reads them');
+    await fresh.close();
+
     // Restoring from the backup on this phone brings nothing sealed back.
     final restored = await sync.restoreMissing(s2);
     expect(restored.failed, isEmpty);
