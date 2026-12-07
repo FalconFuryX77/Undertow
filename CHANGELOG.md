@@ -3,6 +3,47 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## v3.4.0 (unreleased): a locked vault is locked in memory too
+
+Every item marked **security** was a flaw in all earlier versions.
+
+- **security** Locking now ends the app's main process. Before, a lock
+  wiped the vault, index and file keys that the app held as bytes, but the
+  process lived on for hours and kept what it could not wipe: the backup
+  keys and the recorder's private keys (kept as text in the vault's
+  settings), note text, the PIN as typed, and memory freed but not yet
+  reused. Someone who seized the phone switched on, after the vault was
+  locked, might have read them from memory. Now every lock (the lock
+  button, a shake, the panic button, switching away, the inactivity
+  timeout, the screen going off) ends the process once the vault has
+  closed. On screen, the app's launch screen shows for a moment and the app
+  starts again at the cover; in the background, the app starts afresh when
+  it is next opened. Locking with no vault open leaves the process alone.
+- **security** The hidden recorder now runs in a process of its own, so it
+  keeps recording after the main process ends. That process is only ever
+  given a vault's public key.
+- **security** A lock, a shake above all, no longer waits for a long copy.
+  Before, moving the vault out kept it open until the whole vault file had
+  been copied, and exporting a large file went on after the lock, its
+  half-written decrypted copy deleted only after the lock had finished.
+  Now moving out stops at once and its partial copy is deleted, and an
+  export stops within about a megabyte and deletes its partial copy before
+  the lock completes. (Imports already stopped this way.) Setting up a
+  decoy is still not interrupted: a lock waits for it.
+- **security** A vault's recording private keys now go from the app's code
+  to Android only to open a waiting recording that is theirs. Before, every
+  private key of the open vault was sent for every waiting recording,
+  other vaults' included. Whose a recording is now comes from the public
+  keys alone. (Recordings made by v2.1.0 still need the old way.)
+- **security** The PIN, as bytes, is overwritten once its key has been
+  derived. Before, two copies stayed in memory until reused. The PIN as
+  typed is text, which the app can't overwrite; ending the process on lock
+  is what removes it.
+- Test runs inside `flutter test` keep the process with
+  `--dart-define=END_PROCESS_ON_LOCK=false` (the tool scripts pass it);
+  `tool/lock_process_test.sh` checks, on a device, that a normal build ends
+  it on every kind of lock while the recorder carries on.
+
 ## v3.3.0 (unreleased): what runs while locked, and what it gives away
 
 Every item marked **security** was a flaw in all earlier versions.

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:vibration/vibration.dart';
 import '../models/vault_state.dart';
 import '../services/auth_service.dart';
+import '../services/security_channel_service.dart';
 import '../services/shake_detector.dart';
 import '../services/vault_service.dart';
 
@@ -17,6 +18,11 @@ class UnlockProvider extends ChangeNotifier {
   final ShakeDetector _shake;
   final AuthService _authService;
   final VaultService _vault;
+
+  /// Run after every lock of an open vault, once it has closed: ends the
+  /// app's main process (see [SecurityChannelService.endProcessAfterLock]).
+  /// Replaced in tests.
+  final Future<void> Function() _afterLock;
 
   UnlockState state = UnlockState.locked;
 
@@ -51,7 +57,9 @@ class UnlockProvider extends ChangeNotifier {
     required VaultService vaultService,
     ShakeDetector? shakeDetector,
     AuthService? authService,
+    Future<void> Function()? afterLock,
   }) : _vault = vaultService,
+       _afterLock = afterLock ?? SecurityChannelService.endProcessAfterLock,
        _shake = shakeDetector ?? ShakeDetector(),
        _authService = authService ?? AuthService() {
     _lockedSub = _vault.onLocked.listen((_) {
@@ -177,6 +185,7 @@ class UnlockProvider extends ChangeNotifier {
           await _vault.lock();
           state = UnlockState.locked;
           notifyListeners();
+          unawaited(_endAfterLock(Future.value()));
           return false;
         }
         await _onSuccessfulUnlock();
@@ -278,14 +287,29 @@ class UnlockProvider extends ChangeNotifier {
     _inactivityTimer?.cancel();
     _suppressedPauseTimer?.cancel();
     _stopShakeWatch();
-    if (_vault.isUnlocked) {
+    final wasOpen = _vault.isUnlocked;
+    if (wasOpen) {
       for (final cb in List.of(_beforeLock)) {
         try {
           cb();
         } catch (_) {}
       }
     }
-    _vault.lock();
+    final locking = _vault.lock();
+    // A vault was open: once it has closed (saves landed, long copies
+    // stopped and cleaned up), the process ends, taking with it whatever of
+    // the vault Dart could not wipe. Locking with no vault open (the cover
+    // going to the background) leaves the process alone.
+    if (wasOpen) unawaited(_endAfterLock(locking));
+  }
+
+  Future<void> _endAfterLock(Future<void> locking) async {
+    try {
+      await locking;
+    } catch (_) {}
+    try {
+      await _afterLock();
+    } catch (_) {}
   }
 
   // ─── Lockout Handling ────────────────────────────────────

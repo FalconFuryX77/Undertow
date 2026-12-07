@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -25,12 +26,15 @@ class VaultMover {
   }
 
   /// Copies the open vault's container to [uri], with its transfer slot.
-  /// Returns the transfer code.
+  /// Returns the transfer code. A lock stops the copy at once (Android
+  /// deletes what was written) instead of waiting for it to finish.
   static Future<Uint8List> moveOut(VaultService vaults, String uri) async {
     final session = vaults.session ?? (throw StateError('vault is locked'));
     final path = (await vaults.containerFile()).path;
-    return session.exportForTransfer((offset, slot) =>
-        _ch.invokeMethod('copyOut', {'path': path, 'uri': uri, 'patchOffset': offset, 'patch': slot}));
+    return session.exportForTransfer(
+      (offset, slot) => _ch.invokeMethod('copyOut', {'path': path, 'uri': uri, 'patchOffset': offset, 'patch': slot}),
+      abort: () => unawaited(_ch.invokeMethod<void>('cancel').catchError((Object _) {})),
+    );
   }
 
   /// Removes the copy (after a failed move).

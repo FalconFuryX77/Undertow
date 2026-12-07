@@ -56,6 +56,13 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
 
         /** The staged photo being written; never offered for import. */
         @Volatile var activeFile: File? = null
+
+        /**
+         * The staged video being written; never offered for import. Its
+         * own field, not the in-vault camera's: this camera runs in the
+         * recorder's process, the in-vault one in the main process.
+         */
+        @Volatile var activeVideo: File? = null
     }
 
     private val thread = HandlerThread("hidden-camera").apply { start() }
@@ -129,7 +136,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                 val mic = withMic &&
                     ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 rec = VideoRecorder(stagingDir, vaultKey, videoSize, captureRotation(), mic, bootClock, null)
-                VaultCamera.activeFile = rec.file
+                activeVideo = rec.file
                 rec.prepare()
                 val snap = ImageReader.newInstance(videoSize.width, videoSize.height, ImageFormat.JPEG, 2)
                 snapshot = snap
@@ -146,7 +153,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                     rec?.abort()
                 } catch (_: Throwable) {
                 }
-                VaultCamera.activeFile = null
+                activeVideo = null
                 snapshot?.close()
                 snapshot = null
                 closeCamera()
@@ -173,7 +180,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                 session = null
                 val error = rec.stop()
                 if (error != null) lastError = "video: $error"
-                VaultCamera.activeFile = null
+                activeVideo = null
                 snapshot?.close()
                 snapshot = null
                 recordingVideo = false

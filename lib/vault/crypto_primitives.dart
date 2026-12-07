@@ -138,27 +138,38 @@ class CryptoPrimitives {
   }
 
   /// Argon2id, run on a background isolate so the UI stays responsive.
+  ///
+  /// [password] is overwritten with zeros once used, if it is a
+  /// [Uint8List] (a PIN as bytes: pass a buffer that isn't needed after).
+  /// So is the copy that goes to the background isolate, on both sides.
   static Future<Uint8List> argon2id(
     List<int> password,
     List<int> salt,
     KdfParams params,
-  ) {
+  ) async {
     final pw = Uint8List.fromList(password);
+    if (password is Uint8List) wipe(password);
     final s = Uint8List.fromList(salt);
     final mem = params.memoryKiB;
     final it = params.iterations;
-    return Isolate.run(() async {
-      final algo = DartArgon2id(
-        parallelism: 1,
-        memory: mem,
-        iterations: it,
-        hashLength: keyLen,
-      );
-      final key = await algo.deriveKey(secretKey: SecretKeyData(pw), nonce: s);
-      final bytes = Uint8List.fromList(await key.extractBytes());
-      pw.fillRange(0, pw.length, 0);
-      return bytes;
-    });
+    try {
+      return await Isolate.run(() async {
+        final algo = DartArgon2id(
+          parallelism: 1,
+          memory: mem,
+          iterations: it,
+          hashLength: keyLen,
+        );
+        final key = await algo.deriveKey(secretKey: SecretKeyData(pw), nonce: s);
+        final bytes = Uint8List.fromList(await key.extractBytes());
+        pw.fillRange(0, pw.length, 0);
+        return bytes;
+      });
+    } finally {
+      // The background isolate had a copy of its own (wiped above); this
+      // one stays here.
+      wipe(pw);
+    }
   }
 
   static Future<Uint8List> hmacSha256(Uint8List key, List<int> data) async {
