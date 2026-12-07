@@ -1,6 +1,6 @@
 # Undertow 🔒
 
-An encrypted vault for Android, hidden inside a working video trimmer, built with Flutter. It is for people whose phones may be searched or seized: one PIN opens the real vault, another opens a harmless decoy, and nothing on the phone shows how many vaults there are. It records audio, photos and video straight into the vault, and backs the vault up, end-to-end encrypted, to a server you run.
+An encrypted vault for Android, hidden inside a working photo gallery and camera, built with Flutter. It is for people whose phones may be searched or seized: one PIN opens the real vault, another opens a harmless decoy, and nothing on the phone shows how many vaults there are. It records audio, photos and video straight into the vault, and backs the vault up, end-to-end encrypted, to a server you run.
 
 Website: **https://falconfuryx77.github.io/Undertow/** · **[Watch the demo](https://falconfuryx77.github.io/Undertow/#video)** (every feature, filmed in the real app)
 
@@ -15,7 +15,9 @@ SHA-256 of the signing certificate:
 120bc48910582d88bca8bd3068b726974672d2b678ee24d4fa252b64a0c51de1
 ```
 
-* The app shows up as **Video Trimmer**, and it is one: pick a video, trim it, save it. Triple-tap the title on its home screen to reach the lock screen.
+* The app shows up as **Pictures**, a gallery of the phone's own photos and videos, and it is one: it asks for access to them the first time it opens, shows them by day, opens them full screen (zoom, swipe, play), shares and deletes them, takes photos and videos, and trims videos. Three quick taps on its title open the lock screen.
+* Inside the vault, Settings → *Cover app* changes the launcher's name and icon (Pictures, Photo Album, Snapshots or My Camera; shown once you leave the app), and can make the way in a strip of the ten latest pictures, tapped in your own order, instead of the title. There is no other way in then: if you forget the order, the vault can't be opened on that phone. The gallery's own Settings switch its look (Night, Paper, Moss).
+* **Limits of the cover.** A new name and icon fool a glance, not a tool that scans phones: the app's package (`com.videotrimmer.local`), its signing certificate and its internal names are the same on every phone. Android's Settings and its permission prompts always call the app "Pictures".
 * The vault lives inside the app's private storage. **Uninstalling the app erases it.** To move a vault to another phone or app, use Settings → *Move to another phone or app*.
 * **Coming from the old app** (SecretVault, which showed up as "Files")? It can't be updated in place. Follow [Moving from the old app](docs/RELEASING.md#moving-from-the-old-app-secretvault--files-up-to-v210).
 
@@ -46,7 +48,7 @@ SHA-256 of the signing certificate:
 Settings → Backup sends the open vault to a server you run ([server/README.md](server/README.md), [deployment guide](docs/DEPLOY.md): Docker, with HTTPS through Caddy). The server only ever sees sealed pieces of random-looking data.
 
 * **Automatic** while the vault is open: on every change, at unlock, and as soon as a network appears, retrying through drops. Pieces resume where they stopped, so a few seconds of signal count.
-* **Keeps uploading while locked:** with no connection, what's left waits in a sealed queue that the phone sends when a network appears, even with the vault locked. The phone keeps only a login that can add to the backup, never read or delete it. In a tense moment, "Clear cache" in Video Trimmer's menu, or a stop code typed on the lock screen (it looks like a wrong PIN), wipes the queue and that login. So does opening a different vault: the queue belongs to the vault that was open last.
+* **Keeps uploading while locked:** with no connection, what's left waits in a sealed queue that the phone sends when a network appears, even with the vault locked. The phone keeps only a login that can add to the backup, never read or delete it. In a tense moment, "Clear cache" in the gallery's menu, or a stop code typed on the lock screen (it looks like a wrong PIN), wipes the queue and that login. So does opening a different vault: the queue belongs to the vault that was open last.
 * **Small previews first:** new photos, videos and recordings go up as a small copy, then in full; full-size originals can wait for Wi-Fi.
 * **Keep less on the phone** (off by default): once the backup is shown to hold them, the full size of photos, videos and recordings can go from the phone, keeping a smaller copy; fetch the full size back when you need it. The server then holds the only full copy, and the smaller copies stay on the phone, so it saves space but doesn't make the phone safer if it is taken. The vault file doesn't get smaller; the space is reused (since v3.4).
 * **Restore in the app** with the recovery code: set up a new phone, bring back deleted files, or go back to how the backup was on a given day.
@@ -106,7 +108,7 @@ flutter run
 | Previews | `bash tool/device_test.sh integration_test/preview_device_test.dart <device>` | Photo, video and recording previews, with no readable plaintext on disk |
 | Window protections | `bash tool/hardening_test.sh <device>` | From outside the app: screenshots blocked and other apps' floating windows hidden on vault screens and not on the cover, autofill off, launch switches from other apps ignored |
 | Lock ends the process | `bash tool/lock_process_test.sh <device>` | From outside the app, in a normal build: the lock button, Home, the screen going off and the panic button each end the app's main process; on screen the app comes back at the cover; the hidden recorder's own process stays, still armed; no crash dialog |
-| Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs (and a lock stopping a move at once, leaving no copy), the trimmer really trims |
+| Restore, move, cover | `integration_test/restore_flow_test.dart`, `move_device_test.dart`, `cover_device_test.dart` (through `tool/device_test.sh`) | New-phone restore, moving a vault between installs (and a lock stopping a move at once, leaving no copy); the gallery lists and opens the phone's pictures, the trimmer trims, the strip way in, the launcher skins switch |
 
 The first three suites run on GitHub for every pull request and every push to master ([tests.yml](.github/workflows/tests.yml)). The on-device suites need an emulator or a phone and are run by hand; nothing checks them automatically.
 
