@@ -107,4 +107,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     // Rules that need no phone (CaptureKeys): cd android && ./gradlew :app:testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
+    // org.json as on the phone (Android's own is a stub in JVM tests): OrderNoticeTest.
+    testImplementation("org.json:json:20240303")
 }

@@ -3,7 +3,35 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 4e (unreleased): storage pieces
+
+- A vault larger than 3 GB no longer grows the app's own file: it is spread
+  over small add-on apps ("storage pieces") that the app installs, one tap
+  each in Android's own dialog (the first time Android also asks to allow
+  this app to install apps). No file on the phone is ever over 4 GB. Two of
+  the pieces hold a spare copy (dual parity), so any two can go missing and
+  nothing is lost; Settings, Storage pieces, repairs them. Without pieces,
+  a vault that needs more than 3 GB is refused more files, and says so.
+- The pieces are listed in the phone's Settings, under Apps, like any app,
+  and the app's manifest now names them and asks for the permission to
+  install apps. See docs/SHELLS_DESIGN.md for what an examiner sees.
+- **security** The duress PIN, "Erase everything on this phone" and an
+  erase order overwrite every piece too. The stop code does not: it stops
+  the uploads made while locked, and erases nothing (no vault data, in the
+  app or in a piece), as before.
+- Moving a vault that is spread over pieces to another phone is not built
+  yet: it is refused.
+
 ## Stage 4d (unreleased): erasing a phone remotely
+
+- **Phone notification about erase orders** (Settings, Remote erase; off
+  by default, marked not recommended): when the locked phone meets an
+  erase order for itself, Android shows one short notification under the
+  app's name, in the cover's words ("A request could not be completed."
+  for an order it ignores, "Cleanup started." for one it carries out).
+  Off, orders are mentioned only inside the vault, as before. On, it can
+  show on the lock screen that the app has something to say. Android 13
+  and later ask to allow notifications when it is turned on.
 
 - **security** When you revoke another phone (after a restore, from the
   Backup screen's phone rows), you can also **erase this app's data on

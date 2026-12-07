@@ -738,6 +738,20 @@ other phones show it as not erasable (written again when turned off).
   for the vault, which says inside it that the server handed over an order
   that was not made with the recovery code or not for this phone (once per
   new order id); the phone goes on as before.
+- **The notification (opt-in, off by default, not recommended).** By
+  default a phone says nothing outside the vault about orders. With
+  "Phone notification about erase orders" on (Settings, Remote erase; it
+  goes to the listener as `notify` at the next arming), the locked
+  listener also posts one Android notification per order it meets, under
+  the app's own name and in the cover's words: "A request could not be
+  completed." for an order it ignores, "Cleanup started." for one it
+  carries out (posted just before the erase; the erase does not remove a
+  notification already shown). Neither says vault, erase, order or
+  backup, but either can show on the lock screen, which tells anyone
+  holding the phone that this app has something to say. Android 13 and
+  later ask the user to allow notifications when it is turned on
+  (`POST_NOTIFICATIONS`, in the manifest for this only); refused, nothing
+  shows (`OrderNotice.kt`).
 - **The erase.** The same eraser as the duress PIN, with one more file:
   before the flag, the queue writes what the receipt needs (server, pins,
   Tor, the order-only login, account, device, order id, receipt seed, the

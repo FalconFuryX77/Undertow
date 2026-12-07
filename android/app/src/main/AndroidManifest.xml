@@ -30,6 +30,9 @@
          photo picker and saved through MediaStore.) -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+    <!-- Only for the opt-in notice about erase orders (OrderNotice.kt), off
+         by default; asked for when it is turned on (Android 13+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Storage shells (docs/SHELLS_DESIGN.md §6): installing them (Android
          asks the user each time, and once allows this app to install apps),
          and the signature permission that guards their file. Visible to

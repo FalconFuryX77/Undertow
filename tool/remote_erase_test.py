@@ -27,7 +27,10 @@ Cases:
             the waiting receipt and its key are removed
   forged    an order signed with another key (put in the server's database
             directly, as a hostile server would): ignored, the phone goes on
-  other     an order for another phone of the account: ignored
+  other     an order for another phone of the account: ignored (both:
+            no notification, the setting being off by default)
+  notify    the opt-in notification on: an ignored order shows the cover's
+            neutral line; an order carried out shows its own
   off       "cannot be erased remotely" (no listener): a valid order is
             never asked for, nothing is erased
   stopped   the queue stopped (the stop code, or a decoy opened): no
@@ -160,7 +163,7 @@ class NewPhone:
         self.seed = os.urandom(32)
         self.receipt_pub = pub_bytes(Ed25519PrivateKey.from_private_bytes(self.seed))
 
-    def arm_state(self, *, listen=True, retry_hours=720, stop_after_keys=False, stop_before_flag=False) -> str:
+    def arm_state(self, *, listen=True, retry_hours=720, stop_after_keys=False, stop_before_flag=False, notify=False) -> str:
         now_ms = int(time.time() * 1000)
         s = {"server": URL, "pins": [PIN], "token": "", "expires": now_ms + 86400_000}
         if listen:
@@ -176,6 +179,8 @@ class NewPhone:
                 "testStopAfterKeys": stop_after_keys,
                 "testStopBeforeFlag": stop_before_flag,
             }
+            if notify:
+                s["listen"]["notify"] = True
         return base64.b64encode(json.dumps(s).encode()).decode()
 
     def order(self, *, key=None, device=None, days=365) -> bytes:
@@ -405,9 +410,29 @@ def case_expired(client):
     return {"connections after the window": connections() - before, "left in no_backup": sorted(no_backup())}
 
 
+def notices() -> list[str]:
+    """The texts of this app's notifications now (dumpsys, not redacted)."""
+    out = adb("shell", "dumpsys", "notification", "--noredact")
+    texts = []
+    mine = False
+    for line in out.splitlines():
+        if "NotificationRecord(" in line:
+            mine = f"pkg={PKG}" in line
+        elif mine and "android.text=" in line:
+            texts.append(line.split("android.text=", 1)[1].strip())
+    return texts
+
+
+def allow_notifications() -> None:
+    """As if the user had allowed them (Android 13+), so that "none shown"
+    means the app posted none, not that Android hid it."""
+    adb("shell", "pm", "grant", PKG, "android.permission.POST_NOTIFICATIONS")
+
+
 def case_ignored(client, kind):
     p = NewPhone(client)
     h0 = fresh(p.arm_state())
+    allow_notifications()
     if kind == "forged":
         p.put_order_directly(p.order(key=Ed25519PrivateKey.generate()))
     else:
@@ -425,7 +450,34 @@ def case_ignored(client, kind):
     time.sleep(5)
     untouched(h0)
     stop_app()
-    return {"check-ins": connections(), "erased": False}
+    assert not notices(), f"a notification with the setting off: {notices()}"
+    return {"check-ins": connections(), "erased": False, "notifications": notices()}
+
+
+def case_notify(client):
+    """The opt-in notification: an order the phone ignores shows the
+    cover's neutral line once; an order carried out shows its own line."""
+    p = NewPhone(client)
+    h0 = fresh(p.arm_state(notify=True))
+    allow_notifications()
+    p.put_order_directly(p.order(key=Ed25519PrivateKey.generate()))
+    control("/reset")
+    start("job")
+    wait("a check-in", lambda: connections() >= 1, 120)
+    wait("the notification", lambda: any("could not be completed" in t for t in notices()), 30)
+    untouched(h0)
+    ignored = notices()
+    for word in ("vault", "erase", "backup", "order", "wipe"):
+        assert all(word not in t.lower() for t in ignored), f"{word!r} in {ignored}"
+    # Armed again with a real order waiting: carried out, with its line.
+    stop_app()
+    p2 = NewPhone(client)
+    arm_with(p2.arm_state(notify=True))
+    p2.send_order(p2.order())
+    start("job")
+    wait("erased by the locked job", lambda: erased(h0), 90)
+    wait("the second notification", lambda: any("Cleanup started" in t for t in notices()), 30)
+    return {"ignored": ignored, "after the erase": notices()}
 
 
 def case_off(client):
@@ -507,6 +559,7 @@ CASES = {
     "expired": case_expired,
     "forged": lambda c: case_ignored(c, "forged"),
     "other": lambda c: case_ignored(c, "other"),
+    "notify": case_notify,
     "off": case_off,
     "stopped": case_stopped,
     "open": case_open,
