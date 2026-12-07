@@ -23,6 +23,7 @@ import '../sync/vault_sync.dart';
 import '../vault/crypto_primitives.dart';
 import '../services/picked_copies.dart';
 import '../vault/pin_policy.dart';
+import '../vault/shells/piece_store.dart' show NeedsMoreShellsException;
 
 /// One plain line the user can dismiss: a suggestion, never a dialog.
 class _Suggestion extends StatelessWidget {
@@ -273,6 +274,17 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               category: cat,
               mimeType: mimeType,
             );
+      } on NeedsMoreShellsException {
+        // Stage 4e: no piece may grow past its size; nothing was added.
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              duration: Duration(seconds: 8),
+              content: Text('This vault needs more room. Add storage pieces in Settings, then try again.'),
+            ),
+          );
+        }
+        return;
       } finally {
         // The picker hands us a plaintext *copy* in the app cache. Remove it.
         await dropPickedCopy(pickedFile);

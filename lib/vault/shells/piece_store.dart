@@ -168,7 +168,7 @@ class PieceStore implements RandomAccessFile {
     final m = table.data.length - 1;
     final ios = <PieceIo?>[];
     final missing = <int>[];
-    final store = PieceStore._(main, table, Uint8List.fromList(key), host, List.filled(m, null), List.filled(m, false), null, null, false, false);
+    final store = PieceStore._(main, table, Uint8List.fromList(key), host, List.filled(m, null, growable: true), List.filled(m, false, growable: true), null, null, false, false);
     Future<PieceIo?> check(int shell, int expected) async {
       final io = await host.open(shell);
       if (io == null) return null;

@@ -188,6 +188,32 @@ void main() {
     await whole.close();
   });
 
+  test('shells taken in one at a time, after the first three, as the vault grows', () async {
+    final s = await VaultContainer.create(file, crypto, pin: pb(pin), initialChunks: 2);
+    for (final i in [0, 1, 2]) {
+      host.install(i);
+    }
+    await s.attachShells([0, 1, 2]);
+    var next = 3;
+    for (final MapEntry(key: id, value: bytes) in items.entries) {
+      while (true) {
+        try {
+          await s.importBytes(bytes, meta(id));
+          break;
+        } on NeedsMoreShellsException {
+          host.install(next);
+          await s.attachShells([next++]);
+        }
+      }
+    }
+    expect(next, greaterThan(3), reason: 'more shells were taken in later');
+    await s.close();
+    final r = await open();
+    await checkAll(r, items);
+    await r.close();
+    checkSizes();
+  });
+
   test('three shells lost: the vault does not open, and says so', () async {
     final s = await makeSpread();
     final used = [for (final p in s.storagePieces) if (p.shell >= 0) p.shell];

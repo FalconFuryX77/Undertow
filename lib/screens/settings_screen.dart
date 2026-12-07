@@ -18,6 +18,7 @@ import '../theme/ui.dart';
 import '../vault/crypto_primitives.dart';
 import 'export_log_screen.dart';
 import 'phone_screen.dart';
+import 'storage_screen.dart';
 import 'pin_dialogs.dart';
 
 /// Security & Preferences Settings Screen.
@@ -651,6 +652,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: 'This phone',
               detail: 'Screen lock, secure hardware, apps that can read the screen',
               onTap: () => open(const PhoneScreen()),
+            ),
+            UiRow(
+              key: const Key('settings-storage'),
+              icon: Icons.inventory_2_outlined,
+              title: 'Storage pieces',
+              detail: (session?.lostShells.isNotEmpty ?? false) ? 'Pieces are missing: repair them' : 'No file over 4 GB: a large vault in small add-on apps',
+              onTap: () => open(const StorageScreen()),
             ),
             UiRow(
               key: const Key('settings-exports'),
