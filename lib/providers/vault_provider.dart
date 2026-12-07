@@ -524,6 +524,7 @@ class VaultProvider extends ChangeNotifier {
       title: item.title,
       at: DateTime.now(),
       size: entry.byteLength,
+      item: item.id,
     );
     await _vault.whileBusy(() => session.exportTo(
           entry,
