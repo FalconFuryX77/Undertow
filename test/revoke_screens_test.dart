@@ -35,7 +35,7 @@ BackupDevice dev(String id, {bool canRestrict = true, DateTime? lastSent, bool r
         canRestrict: canRestrict, lastSent: lastSent, restricted: restricted, revokeBy: revokeBy);
 
 void main() {
-  Map<String, PhoneChoice>? result;
+  PhoneDecision? result;
   var closed = false;
 
   Widget host(List<BackupDevice> others) => MaterialApp(
@@ -92,7 +92,8 @@ void main() {
     await t.pump();
     await t.tap(find.byKey(const Key('phones-apply')));
     await t.pumpAndSettle();
-    expect(result, {'a': PhoneChoice.revokeAfterSending, 'b': PhoneChoice.revokeNow});
+    expect(result!.choices, {'a': PhoneChoice.revokeAfterSending, 'b': PhoneChoice.revokeNow});
+    expect(result!.erase, isEmpty, reason: 'nothing erased unless asked');
   });
 
   testWidgets('decide later says the other phone stays fully active, and changes nothing', (t) async {
@@ -124,7 +125,62 @@ void main() {
     await t.pump();
     await t.tap(find.byKey(const Key('phones-apply')));
     await t.pumpAndSettle();
-    expect(result, {'a': PhoneChoice.revokeNow});
+    expect(result!.choices, {'a': PhoneChoice.revokeNow});
+  });
+
+  testWidgets('also erase: offered only for a phone that can be, with the honest limits and the last day', (t) async {
+    final erasable = BackupDevice('a', DateTime(2026, 3, 2), null, false,
+        canRestrict: true, receiptKey: Uint8List(32), serverErases: true);
+    final notErasable = BackupDevice('b', DateTime(2026, 3, 2), null, false, canRestrict: true, serverErases: true);
+    await open(t, [erasable, notErasable]);
+    expect(find.byKey(const Key('phone-a-erase')), findsNothing, reason: 'not before a revoke is chosen');
+    await t.tap(find.byKey(const Key('phone-a-keep')));
+    await t.pump();
+    expect(find.byKey(const Key('phone-a-erase')), findsNothing, reason: 'nothing to erase when kept');
+    await t.tap(find.byKey(const Key('phone-a-revokeNow')));
+    await t.tap(find.byKey(const Key('phone-b-revokeAfterSending')));
+    await t.pump();
+    expect(find.byKey(const Key('phone-a-erase')), findsOneWidget);
+    expect(find.byKey(const Key('phone-b-erase')), findsNothing);
+    expect(find.byKey(const Key('phone-b-not-erasable')), findsOneWidget);
+    expect(find.byKey(const Key('phones-erase-limits')), findsNothing, reason: 'not before erase is ticked');
+    await t.tap(find.byKey(const Key('phone-a-erase')));
+    await t.pump();
+    expect(find.byKey(const Key('phones-erase-limits')), findsOneWidget);
+    expect(find.textContaining('does not get the order'), findsOneWidget);
+    expect(find.textContaining('it cannot prove that no copy exists'), findsOneWidget);
+    expect(find.text('The order can act until ${dayText(orderLastDay())}; after that day the phone ignores it.'), findsOneWidget);
+    await t.tap(find.byKey(const Key('phones-apply')));
+    await t.pumpAndSettle();
+    expect(result!.choices, {'a': PhoneChoice.revokeNow, 'b': PhoneChoice.revokeAfterSending});
+    expect(result!.erase, {'a'});
+  });
+
+  test('the row says where an erase stands', () {
+    BackupDevice withOrder(ServerOrder o, EraseStatus st) =>
+        BackupDevice('a', DateTime(2026, 3, 2), DateTime(2026, 12, 6), false,
+            order: o, eraseStatus: st, serverErases: true, receiptKey: Uint8List(32));
+    final o = ServerOrder('x', 'now',
+        ordered: DateTime(2026, 12, 6), validUntil: DateTime(2027, 12, 6), delivered: DateTime(2026, 12, 7), receiptDay: DateTime(2026, 12, 8));
+    expect(eraseDetail(withOrder(o, EraseStatus.ordered)), 'erase ordered 2026-12-06, not received yet (the order can act until 2027-12-06)');
+    expect(eraseDetail(withOrder(o, EraseStatus.delivered)), 'erase received 2026-12-07, no confirmation yet');
+    expect(eraseDetail(withOrder(o, EraseStatus.confirmed)), 'erase confirmed on 2026-12-08');
+    expect(eraseDetail(withOrder(o, EraseStatus.badReceipt)), contains('does not check out'));
+    expect(eraseDetail(BackupDevice('b', DateTime(2026), null, false, serverErases: true)), 'cannot be erased remotely');
+    expect(eraseDetail(BackupDevice('b', DateTime(2026), null, false, serverErases: false)), isNull,
+        reason: 'an older server: nothing can be, nothing to single out');
+    expect(
+        eraseDetail(BackupDevice('c', DateTime(2026), DateTime(2026, 12, 6), false,
+            order: o, eraseStatus: EraseStatus.ordered, serverErases: true)),
+        'erase ordered 2026-12-06, but that phone cannot be erased remotely: it does not carry the order out',
+        reason: 'its key withdrawn since');
+  });
+
+  test('Start over says when an erase order would go unconfirmed', () {
+    BackupDevice d(EraseStatus st) => BackupDevice('a', DateTime(2026), null, false, eraseStatus: st, serverErases: true);
+    expect(startOverOrderNote([d(EraseStatus.none), d(EraseStatus.confirmed)]), isNull);
+    expect(startOverOrderNote([d(EraseStatus.ordered)]), contains('you will not see a confirmation for it'));
+    expect(startOverOrderNote([d(EraseStatus.delivered)]), contains('you will not see its confirmation'));
   });
 
   test('the row says when a phone being revoked goes at the latest', () {

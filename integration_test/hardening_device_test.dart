@@ -60,10 +60,10 @@ void main() {
     await holdFor(t, 'vault-screen');
 
     // Create a vault, lock it: the cover must behave like any app again.
-    await typePin(t, 'hardening-pin');
+    await typePin(t, 'harden-pin');
     await t.tap(find.text('Next'));
     await t.pump();
-    await typePin(t, 'hardening-pin');
+    await typePin(t, 'harden-pin');
     await t.tap(find.text('Create vault'));
     await waitFor(t, find.text('Add'));
     await Future<void>.delayed(const Duration(seconds: 1));

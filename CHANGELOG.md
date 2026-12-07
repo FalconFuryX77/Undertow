@@ -3,6 +3,61 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 4d (unreleased): erasing a phone remotely
+
+- **security** When you revoke another phone (after a restore, from the
+  Backup screen's phone rows), you can also **erase this app's data on
+  it**: an order signed with your recovery code, which that phone carries
+  out the next time it reaches the backup server, locked or open, without
+  its PIN: the same erase as the duress PIN. It can act for 365 days; the
+  last day is shown before you make it. The new phone then shows where it
+  stands: ordered, received, confirmed on a given day (a receipt signed
+  with that phone's own key, checked here), or a confirmation that does
+  not check out. The dialog says plainly what it cannot do: a phone that
+  is off, offline, shielded, force-stopped, stopped with the stop code or
+  opened as a decoy does not get the order; a copy of the phone made
+  before is out of reach; a confirmation means the app did the erase, not
+  that no copy exists.
+- **Behaviour change**: a phone that can be erased remotely now contacts
+  the backup server while locked about once an hour (1, 3, 6, 12 or 24
+  hours, in Settings, Remote erase; Android may stretch it), **also with
+  "Upload while locked" off**, whenever it has a network: one small
+  request, the same size whether or not anything is waiting, which anyone
+  who can see the phone's traffic can see. Measured on the emulator: 2,339
+  bytes with TLS per check-in, so about 1.7 MB a month at once an hour
+  (560 KB at 3 hours, 280 KB at 6, 140 KB at 12, 70 KB at 24), plus
+  TCP/IP headers. Battery use was not measured (an emulator can't). Turn on "This phone cannot be
+  erased remotely" (off by default) to stop it: the phone then never
+  carries out an order, stops asking, and the other phones see that it
+  cannot be erased.
+- The order, the receipt and the check-in, on the phone: the order is
+  checked (Ed25519, in plain Kotlin, against the recovery public key the
+  phone was given while it held the code; this account, this phone, not
+  past its day) before anything is destroyed; anything else is ignored and
+  said inside the vault. What the receipt needs survives the erase in one
+  small file sealed under a hardware key of its own; it is sent after the
+  keys, the vault file and every folder are gone, retried for the chosen
+  window (30 days by default) if there is no network, then removed with
+  its key, sent or not.
+- Opening a decoy vault or using the stop code stops the listening, until
+  the real vault is opened again with its own PIN.
+- Other phones of the backup are told, inside their vault only, when an
+  erase was ordered for one of them, with the advice to start over if it
+  was not you.
+- "Start over" says when an erase order has not reached its phone yet:
+  that phone can still receive it, but no confirmation will be seen.
+- A revoked phone with an order waiting checks in for it before it stops.
+  Only its listener's order-only login is handed the order, so
+  "received" on the new phone means the listener got it; its upload login
+  is told it is revoked, as before.
+- An erase can only be ordered together with the revoke: a phone revoked
+  earlier without an order has stopped listening for good.
+- A phone whose backup was set up earlier shows "cannot be erased
+  remotely" on the other phones until its recovery code is typed on it
+  once.
+- Servers older than this can't pass on an order: the phone says so and
+  changes nothing.
+
 ## Stage 4d (unreleased): erasing everything on the phone
 
 - **security** The duress PIN now erases everything this app keeps on the

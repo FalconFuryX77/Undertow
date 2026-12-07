@@ -299,17 +299,38 @@ void main() {
       await waitFor(t, find.text('Not backed up yet'));
       // Stage 4b: an address without a pin is said to be not pinned.
       expect(find.textContaining('Not pinned'), findsOneWidget);
+      // Automatic backup is on by default once connected. It is turned off
+      // here, as a user can, so that what "Back up now" reports below is
+      // its own work: with uploads while locked on, the automatic run
+      // starts 3 s after any change, and this test's taps take about 4 s
+      // (settles and scrolling), so the automatic run got there first
+      // ("0 sent", "0 removed"), the expected text never came, and the
+      // 30 s inactivity lock took the vault off the screen.
+      expect(t.widget<Switch>(find.byKey(const Key('auto-backup'))).value, isTrue);
+      await scrollToAndTap(t, find.byKey(const Key('auto-backup')));
+      await settle(t, 400);
+      expect(t.widget<Switch>(find.byKey(const Key('auto-backup'))).value, isFalse);
+      await t.scrollUntilVisible(find.text('Back up now'), -300, scrollable: find.byType(Scrollable).first, maxScrolls: 40);
       final backupClock = Stopwatch()..start();
       await tapWhenReady(t, find.text('Back up now'));
-      await waitFor(t, find.textContaining('Backup finished: 2 sent'), timeout: const Duration(seconds: 90));
+      // The automatic run may still have started before it was turned off
+      // (3 s after connecting): then it sent the two, and this run found
+      // them up to date. Either way both are on the server now.
+      await waitFor(
+        t,
+        find.byWidgetPredicate((w) =>
+            w is Text &&
+            ((w.data ?? '').contains('Backup finished: 2 sent') ||
+                (w.data ?? '').contains('Backup finished: 0 sent, 2 already up to date'))),
+        timeout: const Duration(seconds: 90),
+      );
       // ignore: avoid_print
-      print('[timing] Back up now → finished: ${backupClock.elapsedMilliseconds} ms');
+      print('[timing] Back up now → finished: ${backupClock.elapsedMilliseconds} ms'
+          '${find.textContaining('Backup finished: 2 sent').evaluate().isEmpty ? ' (the automatic run had sent them)' : ''}');
       // A second tap has nothing new to send.
       await tapWhenReady(t, find.text('Back up now'));
       await waitFor(t, find.textContaining('Backup finished: 0 sent, 2 already up to date'),
           timeout: const Duration(seconds: 60));
-      // Automatic backup is on by default once connected.
-      expect(t.widget<Switch>(find.byKey(const Key('auto-backup'))).value, isTrue);
       // Restoring finds nothing missing.
       await scrollToAndTap(t, find.byKey(const Key('restore-missing')));
       await tapWhenReady(t, find.byKey(const Key('restore-latest')));

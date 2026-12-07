@@ -393,10 +393,11 @@ class _BackupScreenState extends State<BackupScreen> {
   Future<void> _choose(BackupDevice d) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final Map<String, PhoneChoice>? choices = d.restricted
-        ? {d.id: PhoneChoice.revokeNow}
+    final PhoneDecision? decision = d.restricted
+        ? PhoneDecision({d.id: PhoneChoice.revokeNow})
         : await context.read<UnlockProvider>().holdingInactivityLock(() => askOtherPhones(context, [d]));
-    if (choices == null || !mounted) return;
+    if (decision == null || !mounted) return;
+    final choices = decision.choices;
     final choice = choices[d.id];
     if (choice == null || choice == PhoneChoice.keep) return;
     final secret = await _askRecoveryCode(choice == PhoneChoice.revokeNow
@@ -407,7 +408,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (secret == null || !mounted) return;
     final ok = await _withProgress(choice == PhoneChoice.revokeNow ? 'Revoking…' : 'Asking the server…', (_) async {
       try {
-        await _sync.applyChoices(session, secret, choices);
+        await _sync.applyChoices(session, secret, choices, erase: decision.erase);
       } finally {
         CryptoPrimitives.wipe(secret);
       }
@@ -425,14 +426,27 @@ class _BackupScreenState extends State<BackupScreen> {
       return;
     }
     final pending = _sync.startOverPending(session);
-    final secret = await _askRecoveryCode(pending
-        ? 'Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the '
-            'old one is closed. Needs the old recovery code.'
-        : 'If a phone with access to this backup was taken, or the recovery code may have been seen: this vault '
-            'moves to a new backup account with new keys and a new recovery code. Files that are only in the '
-            'backup come back to this phone first. Everything is uploaded again and checked, and only then is '
-            'the old account closed and emptied on the server. Version history stays with the old account and '
-            'goes with it. Type the current recovery code.');
+    // Stage 4d: an erase order not yet received by its phone outlives the
+    // old account, but its confirmation can't be shown after it.
+    var devices = _devices;
+    if (devices == null) {
+      try {
+        devices = await _sync.devices(session);
+      } catch (_) {
+        devices = const [];
+      }
+      if (!mounted) return;
+    }
+    final note = startOverOrderNote(devices);
+    final secret = await _askRecoveryCode((pending
+            ? 'Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the '
+                'old one is closed. Needs the old recovery code.'
+            : 'If a phone with access to this backup was taken, or the recovery code may have been seen: this vault '
+                'moves to a new backup account with new keys and a new recovery code. Files that are only in the '
+                'backup come back to this phone first. Everything is uploaded again and checked, and only then is '
+                'the old account closed and emptied on the server. Version history stays with the old account and '
+                'goes with it. Type the current recovery code.') +
+        (note == null ? '' : ' $note'));
     if (secret == null || !mounted) return;
     Uint8List? fresh;
     String? invite;
@@ -1553,4 +1567,18 @@ class _InviteDialogState extends State<_InviteDialog> {
           ),
         ],
       );
+}
+
+/// Stage 4d: said before "Start over" when an erase order has not reached
+/// its phone yet.
+String? startOverOrderNote(List<BackupDevice> devices) {
+  if (devices.any((d) => d.eraseStatus == EraseStatus.ordered)) {
+    return 'An erase order for another phone has not reached it yet. That phone can still receive it after the '
+        'old account is closed, but you will not see a confirmation for it.';
+  }
+  if (devices.any((d) => d.eraseStatus == EraseStatus.delivered)) {
+    return 'Another phone received an erase order but has not confirmed it yet. Once the old account is closed, '
+        'you will not see its confirmation.';
+  }
+  return null;
 }

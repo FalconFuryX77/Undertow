@@ -3,7 +3,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart' show Sha256;
+import 'package:cryptography/cryptography.dart' show Ed25519, Sha256;
 import 'package:http/io_client.dart';
 import 'package:sync_core/sync_core.dart';
 import 'package:test/test.dart';
@@ -86,6 +86,47 @@ void main() {
       a.close();
     }
   }, skip: live == null ? 'set SYNC_LIVE to a server URL' : null);
+
+  test('Stage 4d: an erase order, its check-in, its receipt, on a live server', () async {
+    final api = _api(live!);
+    final (newPhone, rs) = await createAccount(api, invite: Platform.environment['SYNC_INVITE']);
+    final old = await recoverAccess(api, newPhone.account, rs);
+    final oldFull = _api(live);
+    await useIdentity(oldFull, old);
+    final listen = await oldFull.orderToken(days: 90);
+    final oldLocked = _api(live)..useUploadToken(old.account, listen.token);
+    expect(await oldLocked.checkin(queueEmpty: true), isNull, reason: 'no order yet');
+
+    // A forged order (another key) is refused by the server.
+    final forged = await EraseOrder.make(key: await Ed25519().newKeyPair(), account: old.account, device: old.device, mode: OrderMode.now);
+    final rk = await RecoveryKeys.fromSecret(rs);
+    final idx = await recoverySlot(api, newPhone.account, rk);
+    await expectLater(api.sendOrder(old.account, rk.signing, old.device, forged.bytes, keyIndex: idx),
+        throwsA(isA<ApiException>().having((e) => e.status, 'status', 400)));
+
+    final order = await orderDevice(api, newPhone.account, rs, old.device, mode: OrderMode.now);
+    final got = await oldLocked.checkin(queueEmpty: true);
+    expect(got, order.bytes);
+    final parsed = EraseOrder.parse(got!);
+    expect(await parsed.verify(recoveryPublicKey: await recoveryPublicKey(rs), account: old.account, device: old.device), isTrue);
+
+    final (seed, pub) = await ReceiptKey.generate();
+    final receipt = await EraseReceipt.make(
+        key: await Ed25519().newKeyPairFromSeed(seed), account: old.account, device: old.device, orderId: order.orderId);
+    await oldLocked.sendReceipt(order.orderId, receipt.bytes);
+    final mine = _api(live);
+    await useIdentity(mine, newPhone);
+    final row = (await mine.devices()).firstWhere((d) => d.id == old.device);
+    expect(row.state, 'revoked');
+    expect(row.order!.delivered, isNotNull);
+    expect(await EraseReceipt.parse(row.order!.receipt!).verify(
+        receiptPublicKey: pub, account: old.account, device: old.device, orderId: order.orderId), isTrue);
+    await closeAccount(api, newPhone.account, rs);
+    for (final a in [api, oldFull, oldLocked, mine]) {
+      a.close();
+    }
+  }, skip: live == null ? 'set SYNC_LIVE to a server URL' : null);
 }
+
 
 Future<List<int>> sha256Of(List<int> data) async => (await Sha256().hash(data)).bytes;

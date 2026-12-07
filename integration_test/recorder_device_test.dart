@@ -46,7 +46,7 @@ void main() {
     final staging = Directory(await VaultRecorder.stagingPath());
     final stagedBefore = staging.listSync().map((e) => e.path).toSet();
 
-    const pin = 'recorder-test-1';
+    const pin = 'recorder-1';
     final svc = VaultService(storageDir: () async => dir);
     var session = await svc.create(pin: pb(pin), initialChunks: 256);
     final vault = VaultProvider(vaultService: svc);
@@ -297,7 +297,7 @@ void main() {
     }
 
     // ── 4. The recorder belongs to the vault that was open last ──
-    const otherPin = 'recorder-other-2';
+    const otherPin = 'recorder-2';
     await svc.session!.createDecoy(pin: pb(otherPin));
     final mine = await RecordingKeys.publicKey(svc.session!);
     await VaultRecorder.arm(mine, vibrate: false, alwaysListen: true);

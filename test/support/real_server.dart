@@ -70,7 +70,8 @@ class RealServer {
 }
 
 /// Stands in front of [target] as a server older than Stage 4d: no
-/// "restrict" (404) and no device states in the list.
+/// "restrict", check-in, orders or order-only logins (404), and no device
+/// states in the list.
 class OldServerFront {
   final HttpServer _server;
   final HttpClient _client = HttpClient();
@@ -81,7 +82,9 @@ class OldServerFront {
     final s = OldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
     s._server.listen((req) async {
       final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
-      if (req.uri.path.endsWith('/restrict') || req.uri.path == '/v1/checkin') {
+      final path = req.uri.path;
+      if (path.endsWith('/restrict') || path == '/v1/checkin' || path.endsWith('/order-token') || path.endsWith('/order') ||
+          path.startsWith('/v1/orders/')) {
         req.response
           ..statusCode = 404
           ..write('{"detail":"Not Found"}');

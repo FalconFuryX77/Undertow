@@ -264,7 +264,10 @@ device key.
 | `POST /v1/devices` | Register a device. Authorised by a recovery-key signature or a one-time pairing code |
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
 | `POST …/devices/{id}/restrict` | Stage 4d, "revoke after it has sent what it holds" (recovery-key signature): no full login from then on (no reading, listing, deleting, or renewing the upload login); the device's upload-only logins keep working until the last of them expires, or until it reports its queue empty; then it is revoked. A device with no upload login is revoked at once |
-| `POST /v1/checkin` | Stage 4d: the locked phone's queue reports `{"queue": "empty"}` with its upload-only login after a pass that emptied it. A restricted device is revoked then and answered `410`. Unknown fields are ignored (the next stage adds to it) |
+| `POST /v1/checkin` | Stage 4d: the locked phone's check-in, `{"queue": "empty"}` or `{"queue": "waits"}` (one size), with any of its logins (full, upload-only, order-only). A restricted device that reports its queue empty is revoked then. A revoked device's order-only login (its listener's) gets an erase order waiting for it, and only then is the order marked received; any other of its logins, or one with no order waiting, gets `410`, as before erase orders. Every other answer is `{"order": ""}`. Every 200 answer is 256 bytes of JSON, with an order or without |
+| `POST /v1/auth/order-token` · `DELETE …` | Stage 4d: a login that can only check in and send a receipt, for the locked phone to listen for an erase order with; lasts the days the phone asks (its "listen" setting), at most `SYNC_ORDER_TOKEN_MAX_DAYS` (365) |
+| `POST /v1/accounts/{id}/devices/{d}/order` · `DELETE …` | Stage 4d: an erase order (recovery-key signature on the request, and the order itself signed with a recovery key, checked by the server before it stores anything): revokes the device now or once it has sent what it holds, and once revoked hands it the order at its next check-in. A newer order replaces one not yet handed out. `DELETE` cancels one not yet handed out (the revocation stays) |
+| `POST /v1/orders/{id}/receipt` | Stage 4d: the erased phone's receipt for an order it was handed, with any of its logins; kept as sent (the first), with its day. Only the new phone can check it |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
 | `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others. An upload-only login is told only which are missing (Stage 4b: and `GET /v1/uploads/{id}`, `PUT`, `PATCH` no longer tell it the size or digest of a stored piece) |
@@ -675,6 +678,113 @@ until the next unlock. What a 410 tells a network observer: nothing the
 status code itself shows (it is inside TLS); the size of the answer differs
 from a 401's by a few bytes, and the phone then stops connecting, which
 anyone watching its traffic could notice. The server learns nothing new.
+
+**Erase orders (Stage 4d, server and protocol).** Formats, in
+`server/app/orders.py` and `packages/sync_core/lib/src/orders.dart`:
+
+    order   = account(16) | device(16) | order id(16) | mode(1) | flags(1)
+              | valid until (u32 days since 1970, UTC) | Ed25519 signature(64)
+              signed over "undertow/erase-order/v1" | the first 54 bytes
+    receipt = account(16) | device(16) | order id(16) | steps(1) | Ed25519 signature(64)
+              signed over "undertow/erase-receipt/v1" | the first 49 bytes
+
+An order is signed with the account's recovery key: only the holder of the
+recovery code can make one, and the phone checks it against the recovery
+public key it was given while it held the code (at connect, at a restore,
+at Start over, or at any prompt for the code the server accepted; a vault
+set up earlier asks once for the code, inside the vault). It names the
+account, the device and the last day it may be carried out, so it can't be
+moved to another device or kept for later than that. A receipt is signed
+with the old phone's receipt key, whose public half that phone writes into
+its own (sealed) backup log records (`{"t": "rk", "f": "~receipt-key",
+"v": <hex>}`; engines before Stage 4d skip it, checked with
+`tool/old_engine_reads_new_log.sh`), so the server can neither forge a
+receipt nor swap the key. When the account is closed ("Start over") with
+an order not yet handed out, the server keeps that order, and nothing else,
+under the hashes of the device's remaining order-only logins until they expire; a
+receipt sent then is taken and kept nowhere.
+
+**The phone's side (Stage 4d).** The vault hands its locked queue what it
+listens with (sealed with the queue's state under `rc0`): the account and
+device, the recovery public key, an order-only login (renewed at each
+online unlock, lasting the "keep listening" setting, 90 days by default),
+the receipt key's seed, and the check-in and retry settings. It does so
+with "Upload while locked" off too (then the queue holds no upload login),
+unless "This phone cannot be erased remotely" is on; then the queue does
+not listen, and the phone writes an empty receipt key into its log so the
+other phones show it as not erasable (written again when turned off).
+
+- **Check-in.** The upload job (WorkManager, every 15 minutes at best,
+  only with a network) checks in at most once per the chosen interval (1,
+  3, 6, 12 or 24 hours, never under 15 minutes), also with nothing queued
+  and after the upload login expired, as long as the order-only login
+  lasts. Request: `{"queue":"empty"}` or `{"queue":"waits"}` (17 bytes);
+  answer: always 256 bytes of JSON. Measured on the emulator through a
+  counting relay, one check-in in a new process (full TLS 1.3 handshake,
+  certificate included) is 2,339 bytes of TLS (634 sent, 1,705
+  received), without TCP/IP headers and DNS (`tool/remote_erase_test.py`,
+  case `measure`). A month of check-ins: about 1.7 MB every hour, 560 KB
+  every 3 hours, 280 KB every 6, 140 KB every 12, 70 KB every 24.
+  Battery use can't be measured on an emulator and was not. A revoked
+  phone without an order is answered `410`, a shorter answer (1,477 bytes
+  received instead of 1,706, measured the same way), so an observer who sees sizes can
+  tell it apart from the 256-byte answer; the phone stops connecting then
+  in any case.
+- **The check.** `Orders.check` (Kotlin; Ed25519 in plain Kotlin, RFC 8032
+  on `BigInteger`: the platform offers no Ed25519 at the app's minimum,
+  Android 7, and a library would add more than these 141 lines): 118 bytes, signed with the recovery public key the phone
+  holds, naming this account and this device, the erase flag set, and
+  today (UTC days) not past its last day. Anything else is ignored: noted
+  for the vault, which says inside it that the server handed over an order
+  that was not made with the recovery code or not for this phone (once per
+  new order id); the phone goes on as before.
+- **The erase.** The same eraser as the duress PIN, with one more file:
+  before the flag, the queue writes what the receipt needs (server, pins,
+  Tor, the order-only login, account, device, order id, receipt seed, the
+  last moment to keep trying) to `no_backup/tr`, sealed (AES-GCM) under a
+  keystore key of its own, `rc2`. The key step deletes every key but
+  `rc2`; the folder sweep keeps `tr`. After the keys, the container and
+  every folder are gone, the receipt is signed with the seed and sent;
+  then work is cancelled. Sent, or refused for good (4xx), or past its
+  window: `tr` is overwritten and deleted and `rc2` deleted. No network or
+  a 5xx: kept, and the job tries again (WorkManager's backoff) until the
+  window ends. The pending file reveals, to someone who can read the app's
+  storage and use its keystore (root on that phone), the server's address
+  and an order-only login that can only check in and send a receipt, the
+  account and device ids, the order id, and the receipt seed (which can
+  only sign receipts for this phone). Interrupted anywhere (the phone
+  switched off right after the keys), the erase finishes at the next start
+  or in the job, and the receipt goes after it.
+- **An order while the vault is open.** The open vault learns that the
+  phone was revoked (`410` to its full login) and makes the queue check in
+  at once; an order that passes its check is carried out with the vault
+  open: the process ends right after the keys are gone, and a one-time
+  job, stored before the process ends and needing no network, finishes
+  the rest. Should that job not run, the worst case is this: the keys are
+  already gone (nothing on the phone can be opened any more), and the
+  overwrite of the vault file, the folders and the receipt wait for the
+  periodic job (within 15 minutes when there is a network, longer when
+  Android defers it) or for the app's next start, whichever comes first.
+- **What stops listening.** The stop code and opening a decoy wipe the
+  queue (as before), its listening with it; it is set up again only when
+  the real vault is next opened with its own PIN (online). After the
+  "keep listening" days without that, the order-only login expires and
+  the check-in stops. An erase can only be ordered together with the revoke: a
+  phone revoked earlier without an order was told so (`410`) and has
+  stopped listening for good.
+- **A kill between the order's check and the flag.** The order's file is
+  written before the flag, so a phone switched off between the two has
+  the file, no flag, and its vault keys. That state counts as an
+  unfinished erase: the next start or the job carries the erase out from
+  the beginning, and only then is the receipt signed. Nothing signs a
+  receipt while any of the vault's keys (`db0`, `db1`, `rc0`) exists.
+- **The new phone.** Its phone rows show, from the server's list and the
+  old phone's receipt key in the (checked) log: ordered (and the last day
+  it can act), received, confirmed on a day (the receipt verifies against
+  that key, for that order), a confirmation that does not check out, or
+  "cannot be erased remotely" (no key, the key withdrawn, or an older
+  server). The other phones of the account are told inside the vault,
+  once per order, that an erase was ordered for one of them.
 
 **Released items (Stage 4c).** A phone that is revoked or being revoked can
 no longer fetch the full size of items it kept only as a preview. They stay

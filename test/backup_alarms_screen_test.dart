@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -86,10 +87,22 @@ void main() {
     expect(find.textContaining('older or changed history'), findsOneWidget);
     expect(find.textContaining('certificate the phone does not accept'), findsOneWidget);
 
+    // The screen writes the vault, then rebuilds (setState after the write).
+    // Waits (real time, bounded) until the write has landed; the pump after
+    // it then shows the rebuilt screen.
+    Future<void> untilAlarms(List<String> kinds) async {
+      final end = DateTime.now().add(const Duration(seconds: 10));
+      while (DateTime.now().isBefore(end)) {
+        if (listEquals(VaultSync.alarms(vault.session!).map((a) => a.kind).toList(), kinds)) break;
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50)); // the setState that follows the write
+    }
+
     final readCert = find.descendant(of: cert, matching: find.byKey(const Key('backup-alarm-dismiss')));
     await t.runAsync(() async {
       await t.tap(readCert);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await untilAlarms(['rollback']);
     });
     await t.pump();
     expect(cert, findsNothing);
@@ -99,7 +112,7 @@ void main() {
     final readRollback = find.descendant(of: rollback, matching: find.byKey(const Key('backup-alarm-dismiss')));
     await t.runAsync(() async {
       await t.tap(readRollback);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await untilAlarms([]);
     });
     await t.pump();
     expect(find.byKey(const Key('backup-alarm')), findsNothing);

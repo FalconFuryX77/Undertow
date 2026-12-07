@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart' show Sha256;
+import 'package:cryptography/cryptography.dart' show Ed25519, Sha256;
 import 'package:flutter/services.dart';
 import 'package:sync_core/sync_core.dart';
 
@@ -26,6 +26,13 @@ class OutboxStatus {
   /// `revoked` (Stage 4d): the server said this phone is revoked; the
   /// sender stopped for good (a revoked phone can't arm it again).
   final String? refused;
+
+  /// Stage 4d part 2: the queue also listens for an erase order.
+  final bool listening;
+
+  /// An order the listener ignored (it did not pass the phone's check):
+  /// its id, for the vault to say so.
+  final String? ignoredOrder;
   const OutboxStatus({
     this.supported = true,
     this.armed = false,
@@ -37,6 +44,8 @@ class OutboxStatus {
     this.hasStopCode = false,
     this.tor = false,
     this.refused,
+    this.listening = false,
+    this.ignoredOrder,
   });
 }
 
@@ -67,6 +76,7 @@ abstract class Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   });
 
   /// False when the queue is full: the rest waits for the next unlock.
@@ -88,6 +98,11 @@ abstract class Outbox {
 
   /// Upload what's queued as soon as there's a network.
   Future<void> kick();
+
+  /// Stage 4d: the listener checks in now (the open vault was told this
+  /// phone is revoked). An order that passes the check is carried out at
+  /// once; the app's process may end before this returns.
+  Future<void> checkin();
 }
 
 class PlatformOutbox implements Outbox {
@@ -114,6 +129,8 @@ class PlatformOutbox implements Outbox {
       hasStopCode: m['stop'] == true,
       tor: m['tor'] == true,
       refused: m['refused'] as String?,
+      listening: m['listening'] == true,
+      ignoredOrder: m['ignoredOrder'] as String?,
     );
   }
 
@@ -127,8 +144,10 @@ class PlatformOutbox implements Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   }) =>
       _ch.invokeMethod<void>('arm', {
+        'listen': listen,
         'server': server,
         'pins': pins,
         'torSigner': torSigner,
@@ -188,6 +207,15 @@ class PlatformOutbox implements Outbox {
       // Not on a phone.
     }
   }
+
+  @override
+  Future<void> checkin() async {
+    try {
+      await _ch.invokeMethod<String>('checkin');
+    } catch (_) {
+      // Not on a phone.
+    }
+  }
 }
 
 /// The queue in memory, with a size cap: for tests.
@@ -212,6 +240,8 @@ class MemoryOutbox implements Outbox {
       hasStopCode: s['stop'] != null,
       tor: s['tor'] == true,
       refused: s['refused'] as String?,
+      listening: s['listen'] != null,
+      ignoredOrder: s['ignored'] as String?,
     );
   }
 
@@ -225,9 +255,11 @@ class MemoryOutbox implements Outbox {
     required DateTime expires,
     required String armId,
     Uint8List? stopTag,
+    Map<String, Object?>? listen,
   }) async {
     state = {
       ...?state,
+      'listen': listen,
       'server': server,
       'pins': pins,
       'torSigner': torSigner,
@@ -290,11 +322,19 @@ class MemoryOutbox implements Outbox {
   @override
   Future<void> kick() async {}
 
+  /// Tests: how often the vault asked for a check-in.
+  int checkins = 0;
+
+  @override
+  Future<void> checkin() async => checkins++;
+
   /// What the phone's background job does (Outbox.kt, QueuePass): sends
   /// the queue in order with the upload token; once a pass has emptied it,
   /// says so (Stage 4d). Told the phone is revoked (410), it stops for good:
   /// queue and login gone, "revoked" kept for the vault. Returns how many
-  /// entries went.
+  /// entries went. (On the phone, a queue that listens has its listener
+  /// check in first, with the order-only login, which alone is handed an
+  /// erase order; tests run [listen] for that step.)
   Future<int> deliver(SyncApi api) async {
     final s = state;
     if (s == null || s['token'] == null) return 0;
@@ -329,6 +369,44 @@ class MemoryOutbox implements Outbox {
         ..['refused'] = 'revoked';
     }
     return sent;
+  }
+
+  /// The order this queue's phone carried out (Stage 4d), as [listen] did.
+  String? erasedBy;
+
+  /// What the phone's listener does (Outbox.kt listen, Orders.kt, the
+  /// Eraser's receipt), for tests: checks in with the order-only login; an
+  /// order is carried out only if it passes the check against the
+  /// recovery public key, for this account and device; then the queue is
+  /// gone ("erased") and a receipt signed with the phone's receipt key is
+  /// sent. Returns "none", "ignored" or "erased".
+  Future<String> listen(SyncApi api) async {
+    final l = state?['listen'] as Map?;
+    if (l == null) return 'none';
+    final order = await api.checkin(queueEmpty: queue.isEmpty);
+    if (order == null) return 'none';
+    final o = EraseOrder.parse(order);
+    final ok = await o.verify(
+      recoveryPublicKey: base64Decode(l['rpk'] as String),
+      account: l['account'] as String,
+      device: l['device'] as String,
+    );
+    if (!ok) {
+      state!['ignored'] = o.orderId;
+      return 'ignored';
+    }
+    final seed = base64Decode(l['seed'] as String);
+    state = null;
+    queue.clear();
+    erasedBy = o.orderId;
+    final r = await EraseReceipt.make(
+      key: await Ed25519().newKeyPairFromSeed(seed),
+      account: o.account,
+      device: o.device,
+      orderId: o.orderId,
+    );
+    await api.sendReceipt(o.orderId, r.bytes);
+    return 'erased';
   }
 
   static bool _same(Uint8List a, Uint8List b) {

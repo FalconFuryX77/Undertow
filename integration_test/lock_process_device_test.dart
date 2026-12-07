@@ -29,7 +29,7 @@ import 'package:provider/provider.dart';
 
 import 'support/pins.dart';
 
-const pin = 'lockproc-pin';
+const pin = 'lockproc-1';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();

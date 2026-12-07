@@ -21,6 +21,18 @@ class LogOp {
       : type = 'del',
         manifestId = null,
         parent = null;
+  /// Stage 4d: this device's erase-receipt public key (hex Ed25519), which
+  /// the phone that may one day order it erased checks a receipt with.
+  /// Engines before Stage 4d skip it: it is neither a put nor a deletion,
+  /// and its file name can't be a real file's.
+  const LogOp.receiptKey(String publicKeyHex)
+      : type = 'rk',
+        file = receiptKeyFile,
+        version = publicKeyHex,
+        manifestId = null,
+        parent = null;
+  static const String receiptKeyFile = '~receipt-key';
+
   const LogOp._(this.type, this.file, this.version, this.manifestId, this.parent);
 
   Map<String, dynamic> toJson() => {

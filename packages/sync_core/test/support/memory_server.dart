@@ -30,6 +30,11 @@ class MemoryServer {
   /// revoked; a `revoked` one is answered 410.
   final Map<String, String> deviceStates = {};
 
+  /// Stage 4d part 2: an erase order waiting for each device (handed out by
+  /// [MemoryApi.checkin] once the device is revoked), and the receipts sent.
+  final Map<String, Uint8List> orders = {};
+  final Map<String, Uint8List> receipts = {};
+
   void _refuseRevoked(String? device) {
     if (deviceStates[device] == 'revoked') throw ApiException(410, '{"detail":"device revoked"}');
   }
@@ -178,12 +183,19 @@ class MemoryApi extends SyncApi {
   }
 
   @override
-  Future<void> checkin({required bool queueEmpty}) async {
-    server._refuseRevoked(device);
-    if (queueEmpty && server.deviceStates[device] == 'restricted') {
-      server.deviceStates[device!] = 'revoked';
+  Future<Uint8List?> checkin({required bool queueEmpty}) async {
+    if (queueEmpty && server.deviceStates[device] == 'restricted') server.deviceStates[device!] = 'revoked';
+    if (server.deviceStates[device] == 'revoked') {
+      final o = server.orders[device];
+      if (o != null) return o;
       server._refuseRevoked(device);
     }
+    return null;
+  }
+
+  @override
+  Future<void> sendReceipt(String orderId, Uint8List receipt) async {
+    server.receipts[orderId] = Uint8List.fromList(receipt);
   }
 
   @override
@@ -198,6 +210,7 @@ class MemoryApi extends SyncApi {
           state: server.deviceStates[id] ?? 'active',
           revokeBy: null,
           lastSent: null,
+          order: null,
         ),
     ];
   }

@@ -169,6 +169,40 @@ class LogRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday_after)
 
 
+class Order(Base):
+    """An erase order for a device (Stage 4d; see app/orders.py), signed with
+    the account's recovery key, handed to the device once it is revoked."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(32), index=True)
+    device_id: Mapped[str] = mapped_column(String(32), index=True)
+    blob: Mapped[bytes] = mapped_column(LargeBinary)
+    mode: Mapped[str] = mapped_column(String(12))
+    #: Days (see utcday).
+    valid_until: Mapped[datetime] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcday)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: As the phone sent it; only the new phone can check its signature.
+    receipt: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    receipt_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class OrderTombstone(Base):
+    """An order not yet handed out when its account was closed ("Start
+    over"): kept under the hashes of the device's logins that can still ask
+    for it, until they expire. Nothing else of the account is kept."""
+
+    __tablename__ = "order_tombstones"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(String(32))
+    blob: Mapped[bytes] = mapped_column(LargeBinary)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
 class ServerMeta(Base):
     """One-time upgrades already done to this database."""
 
