@@ -23,7 +23,11 @@ class SyncKeys {
   /// bytes. Safe: a nonce repeats only for identical plaintext.
   final Uint8List nonce;
 
-  SyncKeys._(this.epoch, this.cdc, this.id, this.piece, this.manifest, this.log, this.nonce);
+  /// Sealed mode (docs/SEALED_DESIGN.md §4.2): hides the throwaway public
+  /// key in each sealed piece, so a sealed piece looks like random bytes.
+  final Uint8List mask;
+
+  SyncKeys._(this.epoch, this.cdc, this.id, this.piece, this.manifest, this.log, this.nonce, this.mask);
 
   static Future<SyncKeys> derive(Uint8List srk, {int epoch = 0}) async {
     Future<Uint8List> k(String what) => hkdf(srk, 'sync/$what/e$epoch');
@@ -35,6 +39,7 @@ class SyncKeys {
       await k('manifest'),
       await k('log'),
       await k('nonce'),
+      await k('sealed-mask'),
     );
   }
 }

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'crypto.dart';
 import 'crypto.dart' as c;
 import 'keys.dart';
+import 'sealed.dart';
 
 /// Padmé padding (Nikitin et al., 2019): pads length L so the result leaks
 /// O(log log L) bits about L, with at most ~12% overhead.
@@ -52,7 +53,18 @@ class PieceCodec {
   static const int _header = 5; // codec(1) ‖ length(4)
 
   final SyncKeys keys;
-  PieceCodec(this.keys);
+
+  /// Sealed mode, on the phone: content pieces are sealed to this reader
+  /// public key (docs/SEALED_DESIGN.md §4.2) instead of under `K_piece`.
+  /// Manifests stay under `K_manifest`.
+  final Uint8List? sealTo;
+
+  /// The reader program: the private keys it opens sealed pieces with.
+  final List<ReaderKeyPair> readers;
+
+  PieceCodec(this.keys, {this.sealTo, this.readers = const []});
+
+  bool get sealed => sealTo != null;
 
   /// `HMAC-SHA256(K_id, plaintext)` as hex: the server can't compute names
   /// for content it wants to look for.
@@ -60,6 +72,14 @@ class PieceCodec {
 
   /// Seals [plain] under its name [id]: uncompressed, padded to its bucket.
   Future<Uint8List> seal(String id, Uint8List plain, {bool manifest = false}) async {
+    final to = sealTo;
+    if (to != null && !manifest) {
+      final inner = Uint8List(_header + sealedDataSize(plain.length));
+      inner[0] = codecNone;
+      ByteData.sublistView(inner).setUint32(1, plain.length);
+      inner.setRange(_header, _header + plain.length, plain);
+      return sealBox(keys: keys, readerPublic: to, aad: sealedPieceAad(id), label: 'piece', inner: inner);
+    }
     final inner = Uint8List(_header + pieceBucket(plain.length));
     inner[0] = codecNone;
     ByteData.sublistView(inner).setUint32(1, plain.length);
@@ -99,8 +119,24 @@ class PieceCodec {
     return c.seal(manifest ? keys.manifest : keys.piece, inner, aad, nonce: nonce);
   }
 
+  /// Opens a piece or manifest. With [readers], a content piece sealed to
+  /// one of them is opened first; otherwise (and on the phone, always) as
+  /// a non-sealed piece, so a phone can't open a sealed piece.
   Future<Uint8List> open(String id, Uint8List sealed, {bool manifest = false}) async {
+    if (!manifest && readers.isNotEmpty) {
+      try {
+        final inner = await openBox(keys: keys, readers: readers, aad: sealedPieceAad(id), label: 'piece', sealed: sealed);
+        return _unpack(id, inner);
+      } on IntegrityException {
+        // Not sealed to a key held here: perhaps a piece from before
+        // sealed mode.
+      }
+    }
     final inner = await c.open(manifest ? keys.manifest : keys.piece, sealed, _aad(id, manifest));
+    return _unpack(id, inner);
+  }
+
+  Future<Uint8List> _unpack(String id, Uint8List inner) async {
     if (inner.length < _header) throw IntegrityException('piece too short');
     final codec = inner[0];
     final len = ByteData.sublistView(inner).getUint32(1);
