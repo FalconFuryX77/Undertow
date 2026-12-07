@@ -104,15 +104,15 @@ class _BackupScreenState extends State<BackupScreen> {
     }
   }
 
-  /// Shows the code and asks for its last group back. True once confirmed.
-  Future<bool> _confirmRecoverySecret(String code) async {
+  /// Shows the code and asks for two of its groups back. True once confirmed.
+  Future<bool> _confirmRecoverySecret(String code, {String? intro}) async {
     // Copying 64 characters onto paper takes longer than the inactivity
     // timeout, and writing produces no touches: hold that lock meanwhile.
     final ok = await context.read<UnlockProvider>().holdingInactivityLock(
           () => showDialog<bool>(
             context: context,
             barrierDismissible: false,
-            builder: (_) => _RecoveryCodeDialog(code: code),
+            builder: (_) => _RecoveryCodeDialog(code: code, intro: intro),
           ),
         );
     return ok == true;
@@ -241,63 +241,7 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// Asks for the recovery code (for revoking, starting over). Never kept.
-  Future<Uint8List?> _askRecoveryCode(String why) async {
-    final c = TextEditingController();
-    String? problem;
-    final result = await context.read<UnlockProvider>().holdingInactivityLock(
-          () => showDialog<Uint8List>(
-            context: context,
-            builder: (ctx) => StatefulBuilder(
-              builder: (ctx, setLocal) => AlertDialog(
-                title: Text('Recovery code'),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(why, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('recovery-input'),
-                      controller: c,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      enableIMEPersonalizedLearning: false,
-                      maxLines: 3,
-                      minLines: 2,
-                      style: AppFonts.firaCode(fontSize: 13, color: Ui.ink),
-                      decoration: InputDecoration(
-                        hintText: 'xxxx xxxx xxxx …',
-                        hintStyle: AppFonts.firaCode(fontSize: 13, color: Ui.ink3),
-                        errorText: problem,
-                        filled: true,
-                        fillColor: Ui.canvas,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
-                      ),
-                    ),
-                  ],
-                ),
-                actions: [
-                  TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-                  TextButton(
-                    key: const Key('recovery-ok'),
-                    onPressed: () {
-                      final secret = VaultSync.parseRecoverySecret(c.text);
-                      if (secret == null) {
-                        setLocal(() => problem = 'That is not a recovery code (16 groups of 4).');
-                        return;
-                      }
-                      Navigator.pop(ctx, secret);
-                    },
-                    child: const Text('Continue'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-    c.dispose();
-    return result;
-  }
+  Future<Uint8List?> _askRecoveryCode(String why) => askBackupRecoveryCode(context, why);
 
   Future<void> _restoreMissing() async {
     final session = context.read<VaultService>().session;
@@ -319,6 +263,12 @@ class _BackupScreenState extends State<BackupScreen> {
             child: Text('…as the backup was on a date I choose (undoes later changes and deletions)',
                 style: AppFonts.ui(color: Ui.ink2)),
           ),
+          SimpleDialogOption(
+            key: const Key('restore-ignore-revoked'),
+            onPressed: () => Navigator.pop(ctx, 'revoked'),
+            child: Text('…ignoring everything revoked phones did (for a phone that was taken)',
+                style: AppFonts.ui(color: Ui.ink2)),
+          ),
         ],
       ),
     );
@@ -334,13 +284,16 @@ class _BackupScreenState extends State<BackupScreen> {
       if (day == null || !mounted) return;
       asOf = DateTime(day.year, day.month, day.day, 23, 59, 59);
     }
-    final r = await _withProgress('Reading the backup…', (p) => _sync.restoreMissing(session, asOf: asOf, onProgress: p));
+    final r = await _withProgress(
+      'Reading the backup…',
+      (p) => _sync.restoreMissing(session, asOf: asOf, ignoreRevoked: choice == 'revoked', onProgress: p),
+    );
     if (r != null && mounted) {
       final what = r.restored == 0
           ? 'Nothing to restore: every backed-up file is already here.'
           : 'Restored ${r.restored} ${r.restored == 1 ? 'file' : 'files'}'
               '${r.failed.isEmpty ? '' : '; ${r.failed.length} could not be restored'}.';
-      setState(() => _note = '$what${_unreadableNote(r.unreadable)}');
+      setState(() => _note = '$what${_unreadableNote(r.unreadable)}${_conflictNote(r.conflicts)}');
     }
   }
 
@@ -437,22 +390,102 @@ class _BackupScreenState extends State<BackupScreen> {
     if (session == null || _busy) return;
     final pending = _sync.startOverPending(session);
     final secret = await _askRecoveryCode(pending
-        ? 'Finish starting over: the rest of the vault is uploaded to the new account, then the old one is closed.'
-        : 'If a phone with access to this backup was taken: this vault moves to a new backup account with '
-            'new keys, everything is uploaded again, and the old account (which that phone could reach) is '
-            'closed and emptied on the server. Needs the recovery code.');
+        ? 'Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the '
+            'old one is closed. Needs the old recovery code.'
+        : 'If a phone with access to this backup was taken, or the recovery code may have been seen: this vault '
+            'moves to a new backup account with new keys and a new recovery code. Files that are only in the '
+            'backup come back to this phone first. Everything is uploaded again and checked, and only then is '
+            'the old account closed and emptied on the server. Version history stays with the old account and '
+            'goes with it. Type the current recovery code.');
     if (secret == null || !mounted) return;
-    final r = await _withProgress('Starting over…', (p) => _sync.startOver(session, secret, onProgress: p));
-    if (r != null && mounted) {
-      setState(() {
-        _lastRun = r;
-        _devices = null;
-        _note = 'Moved to a new backup account; the old one is closed.';
-      });
+    Uint8List? fresh;
+    String? invite;
+    if (_sync.startOverNeedsNewCode(session) && !VaultSync.hasInvite(session)) {
+      // Connected before v3.4, when the invite code wasn't kept.
+      invite = await _askInvite();
+      if (invite == null || !mounted) {
+        CryptoPrimitives.wipe(secret);
+        return;
+      }
+    }
+    // Each question is asked when the checks reach it, before anything
+    // changes; then the run goes again with the answer.
+    RevokedFiles? revokedFiles;
+    var withoutOldHistory = false;
+    try {
+      while (mounted) {
+        final r = await _withProgress<Object>('Starting over…', (p) async {
+          try {
+            return await _sync.startOver(session, secret,
+                newSecret: fresh,
+                invite: invite,
+                revokedFiles: revokedFiles,
+                withoutOldHistory: withoutOldHistory,
+                onProgress: p);
+          } on StartOverLeavesFiles catch (e) {
+            return e;
+          } on StartOverOldHistoryUnchecked catch (e) {
+            return e;
+          } on StartOverNeedsNewCode catch (e) {
+            return e;
+          }
+        });
+        if (!mounted) return;
+        if (r is StartOverLeavesFiles) {
+          revokedFiles = await _askLeftBehind(r.count);
+          if (revokedFiles == null) break;
+          continue;
+        }
+        if (r is StartOverOldHistoryUnchecked) {
+          if (!await _askWithoutOldHistory()) break;
+          withoutOldHistory = true;
+          continue;
+        }
+        if (r is StartOverNeedsNewCode) {
+          final code = VaultSync.newRecoverySecret();
+          final ok = await _confirmRecoverySecret(
+            VaultSync.formatRecoverySecret(code),
+            intro: 'This is the NEW recovery code, for the new backup account. Once the old account is closed '
+                'the old code opens nothing. Write the new one on paper, keep it away from the phone, and destroy '
+                'the old one when this has finished.',
+          );
+          if (!ok || !mounted) {
+            CryptoPrimitives.wipe(code);
+            break;
+          }
+          fresh = code;
+          continue;
+        }
+        if (r is StartOverSummary) {
+          setState(() {
+            _lastRun = r.backup;
+            _devices = null;
+            _note = 'Moved to a new backup account with the new recovery code; the old account is closed.'
+                '${r.broughtBack == 0 ? '' : ' ${r.broughtBack} ${r.broughtBack == 1 ? 'file' : 'files'} that '
+                    'were only in the old backup came back to this phone first.'}'
+                '${r.leftBehind == 0 ? '' : ' As you chose, ${r.leftBehind} ${r.leftBehind == 1 ? 'file' : 'files'} '
+                    'that revoked phones saved were left, and went with the old backup.'}'
+                '${r.oldHistoryChecked ? '' : " The old backup's history did not pass its checks, so nothing was "
+                    'taken from it; what this phone holds was moved.'}';
+          });
+        }
+        break;
+      }
+    } finally {
+      CryptoPrimitives.wipe(secret);
+      if (fresh != null) CryptoPrimitives.wipe(fresh);
+      if (mounted) setState(() {}); // "Finish starting over", if it stopped part-way
     }
   }
 
+  Future<RevokedFiles?> _askLeftBehind(int count) => showLeftBehindDialog(context, count);
+  Future<bool> _askWithoutOldHistory() => showWithoutOldHistoryDialog(context);
+
   String? _note;
+
+  /// The server's invite code, for the new account of "start over"; empty
+  /// if the server needs none. Null if cancelled.
+  Future<String?> _askInvite() => showDialog<String>(context: context, builder: (_) => const _InviteDialog());
 
   // Results, notes and errors are shown at the top of the list, but the
   // controls that produce them (restore, free up space, phones) are further
@@ -678,6 +711,10 @@ class _BackupScreenState extends State<BackupScreen> {
           const SizedBox(height: 18),
           _primaryButton('Back up now', _busy ? null : _backupNow),
           ..._feedback(),
+          if (s != null && VaultSync.alarm(s) != null) ...[
+            const SizedBox(height: 14),
+            _alarmCard(s, VaultSync.alarm(s)!),
+          ],
         ]),
       ),
       if (s != null)
@@ -764,6 +801,12 @@ class _BackupScreenState extends State<BackupScreen> {
     ];
   }
 
+  /// See [RestoreSummary.conflicts].
+  static String _conflictNote(int n) => n == 0
+      ? ''
+      : ' $n ${n == 1 ? 'file was' : 'files were'} changed on two phones at the same time: the later change '
+          'is the current one, the other is kept in Version history.';
+
   /// See [RestoreSummary.unreadable].
   static String _unreadableNote(int n) => n == 0
       ? ''
@@ -792,6 +835,40 @@ class _BackupScreenState extends State<BackupScreen> {
       '${formatBytes(s.wireBytes)} sent in ${s.elapsed.inSeconds} s.',
     );
   }
+
+  /// What the checks found wrong with the server, until the user says
+  /// they have seen it.
+  Widget _alarmCard(VaultSession s, BackupAlarm a) => Container(
+        key: const Key('backup-alarm'),
+        padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: Ui.alert.withValues(alpha: 0.6)),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: Icon(Icons.report_gmailerrorred_rounded, color: Ui.alert, size: 18),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: Text(a.message, style: Ui.detail(color: Ui.ink))),
+          ]),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const Key('backup-alarm-dismiss'),
+              onPressed: _busy
+                  ? null
+                  : () async {
+                      await _sync.dismissAlarm(s);
+                      if (mounted) setState(() {});
+                    },
+              child: const Text('I have read this'),
+            ),
+          ),
+        ]),
+      );
 
   Widget _okCard(String text, {Key? key}) => Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Padding(
@@ -916,13 +993,162 @@ class _BackupScreenState extends State<BackupScreen> {
       );
 }
 
+/// For "start over": the old backup holds [count] files that revoked phones
+/// saved and this vault doesn't have. Null: cancel. The safe choice has the
+/// focus.
+Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => showDialog<RevokedFiles>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Files only the old backup has'),
+        content: Text(
+          'The old backup holds $count ${count == 1 ? 'file' : 'files'} that ${count == 1 ? 'is' : 'are'} not on '
+          'this phone, saved by ${count == 1 ? 'a phone' : 'phones'} you have revoked. Starting over closes the '
+          'old backup and deletes what it holds.\n\n'
+          'Bring them back into this vault too: they may include what a phone in the wrong hands added, so '
+          'look at them afterwards. Leave them: they are deleted with the old backup, for good.',
+          style: Ui.detail(color: Ui.ink2),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('left-behind-cancel'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('left-behind-leave'),
+            onPressed: () => Navigator.pop(ctx, RevokedFiles.leave),
+            child: const Text('Leave them', style: TextStyle(color: Ui.alert)),
+          ),
+          TextButton(
+            key: const Key('left-behind-bring'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, RevokedFiles.bringBack),
+            child: const Text('Bring them back too'),
+          ),
+        ],
+      ),
+    );
+
+/// The old backup's history fails its checks. True: go on without it.
+Future<bool> showWithoutOldHistoryDialog(BuildContext context) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text("The old backup can't be checked"),
+        content: Text(
+          "The old backup's history did not pass its checks: the server shows an older or changed history "
+          'than this phone saw before. Nothing can be brought back from it.\n\n'
+          'If you go on, what this phone holds moves to the new account, and anything that only the old '
+          'backup holds is lost when it is closed.',
+          style: Ui.detail(color: Ui.ink2),
+        ),
+        actions: [
+          TextButton(
+            key: const Key('old-history-cancel'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            key: const Key('old-history-go-on'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Go on without it', style: TextStyle(color: Ui.alert)),
+          ),
+        ],
+      ),
+    ) ==
+    true;
+
+/// Asks for the backup's recovery code, for something that needs it
+/// (revoking, starting over, removing from the server). Never kept.
+Future<Uint8List?> askBackupRecoveryCode(BuildContext context, String why) =>
+    context.read<UnlockProvider>().holdingInactivityLock(() => showRecoveryInputDialog(context, why));
+
+/// The prompt itself: the code typed, parsed, or null if cancelled.
+Future<Uint8List?> showRecoveryInputDialog(BuildContext context, String why) =>
+    showDialog<Uint8List>(context: context, builder: (_) => _RecoveryInputDialog(why: why));
+
+/// The recovery-code prompt. Owns its text controller, so the controller
+/// lives as long as the dialog, closing animation included. (Disposed by
+/// the caller as soon as the dialog returned, as before, it was still used
+/// by the closing animation's frames, and Flutter threw.)
+class _RecoveryInputDialog extends StatefulWidget {
+  final String why;
+  const _RecoveryInputDialog({required this.why});
+
+  @override
+  State<_RecoveryInputDialog> createState() => _RecoveryInputDialogState();
+}
+
+class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
+  final _c = TextEditingController();
+  String? _problem;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        // Scrolls: with the keyboard up, a long explanation doesn't fit.
+        scrollable: true,
+        title: const Text('Recovery code'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.why, style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('recovery-input'),
+              controller: _c,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              maxLines: 3,
+              minLines: 2,
+              style: AppFonts.firaCode(fontSize: 13, color: Ui.ink),
+              decoration: InputDecoration(
+                hintText: 'xxxx xxxx xxxx …',
+                hintStyle: AppFonts.firaCode(fontSize: 13, color: Ui.ink3),
+                errorText: _problem,
+                filled: true,
+                fillColor: Ui.canvas,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('recovery-ok'),
+            onPressed: () {
+              final secret = VaultSync.parseRecoverySecret(_c.text);
+              if (secret == null) {
+                setState(() => _problem = 'That is not a recovery code (16 groups of 4).');
+                return;
+              }
+              Navigator.pop(context, secret);
+            },
+            child: const Text('Continue'),
+          ),
+        ],
+      );
+}
+
 /// Shows the recovery code, then hides it and asks for two of its groups,
 /// chosen at random, so confirming proves the code was written down.
 /// Owns its text controllers, so they live exactly as long as the dialog
 /// (including its closing animation).
 class _RecoveryCodeDialog extends StatefulWidget {
   final String code;
-  const _RecoveryCodeDialog({required this.code});
+  final String? intro;
+  const _RecoveryCodeDialog({required this.code, this.intro});
 
   @override
   State<_RecoveryCodeDialog> createState() => _RecoveryCodeDialogState();
@@ -993,9 +1219,10 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
           children: showCode
               ? [
                   Text(
-                    'This recovery code is the only way to get your backup onto a new phone, '
-                    'or to cut off a phone that was taken. It is never stored on this phone. '
-                    'Write it on paper and keep it away from the phone.',
+                    widget.intro ??
+                        'This recovery code is the only way to get your backup onto a new phone, '
+                            'or to cut off a phone that was taken. It is never stored on this phone. '
+                            'Write it on paper and keep it away from the phone.',
                     style: AppFonts.ui(fontSize: 13, color: Ui.ink2),
                   ),
                   const SizedBox(height: 16),
@@ -1057,4 +1284,49 @@ class _RecoveryCodeDialogState extends State<_RecoveryCodeDialog> {
             ],
     );
   }
+}
+
+/// Asks for the server's invite code (for "start over"). Owns its text
+/// controller, so it lives through the closing animation.
+class _InviteDialog extends StatefulWidget {
+  const _InviteDialog();
+
+  @override
+  State<_InviteDialog> createState() => _InviteDialogState();
+}
+
+class _InviteDialogState extends State<_InviteDialog> {
+  final _c = TextEditingController();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        scrollable: true,
+        title: const Text('Invite code'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('The new account is made on the same server. If it needs an invite code, type it here; '
+              'otherwise leave this empty.', style: AppFonts.ui(fontSize: 13, color: Ui.ink2)),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('start-over-invite'),
+            controller: _c,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('start-over-invite-ok'),
+            onPressed: () => Navigator.pop(context, _c.text.trim()),
+            child: const Text('Continue'),
+          ),
+        ],
+      );
 }

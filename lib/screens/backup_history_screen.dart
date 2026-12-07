@@ -5,6 +5,8 @@ import '../providers/unlock_provider.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
 import '../theme/ui.dart';
+import '../vault/crypto_primitives.dart';
+import 'backup_screen.dart' show askBackupRecoveryCode;
 
 /// Every file this vault's backup has seen, with its versions: a deleted
 /// file or an older version can be brought back as a copy.
@@ -72,6 +74,52 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     }
   }
 
+  /// "Remove from the backup now", for a file deleted from the vault and
+  /// from the backup: its pieces leave the server at once.
+  Future<void> _removeNow(BackupFileHistory f) async {
+    final session = context.read<VaultService>().session;
+    if (session == null || _busy) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove from the backup now'),
+        content: Text(
+          'Deletes this file\'s encrypted pieces from the server now, instead of at the next "Free up server '
+          'space". Every version of it goes; none can be restored afterwards.\n\n'
+          'What this cannot do: a server that kept copies (its own backups, or a server that does not really '
+          'delete) may still have the encrypted pieces. And the backup\'s log still shows that something was '
+          'saved and later deleted, and when, though not its name or content.',
+          style: Ui.detail(color: Ui.ink2),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            key: const Key('remove-now-go'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Continue', style: TextStyle(color: Ui.alert)),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    final secret = await askBackupRecoveryCode(
+      context,
+      'Removing anything from the backup needs the recovery code, so a phone in the wrong hands can never '
+      'erase what already reached the server.',
+    );
+    if (secret == null || !mounted) return;
+    final r = await _run('Removing…', (_) => _sync.removeNow(session, f, secret));
+    CryptoPrimitives.wipe(secret);
+    if (r != null && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(r.piecesDeleted == 0
+            ? 'Nothing left to remove: it was already gone from the server.'
+            : 'Removed ${f.title} from the server.'),
+      ));
+      await _load();
+    }
+  }
+
   static String _when(DateTime t) {
     final l = t.toLocal();
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -82,9 +130,11 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   Widget _version(BackupFileHistory f, BackupVersionInfo v, int i) {
     final state = v.current
         ? 'current'
-        : v.deleted
-            ? 'deleted ${_when(v.retired!)}'
-            : 'replaced ${_when(v.retired!)}';
+        : v.conflict
+            ? 'conflict copy: changed on another phone at the same time as the current version'
+            : v.deleted
+                ? 'deleted ${_when(v.retired!)}'
+                : 'replaced ${_when(v.retired!)}';
     return Padding(
       padding: const EdgeInsets.fromLTRB(Ui.gutter + 16, 6, 8, 6),
       child: Row(children: [
@@ -164,6 +214,19 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
                                 ),
                                 children: [
                                   for (var i = 0; i < f.versions.length; i++) _version(f, f.versions[i], i),
+                                  if (f.deleted && !f.inVault && f.versions.any((v) => v.available))
+                                    Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: Padding(
+                                        padding: const EdgeInsets.only(left: Ui.gutter + 8),
+                                        child: TextButton(
+                                          key: Key('remove-now-${f.fileId}'),
+                                          onPressed: _busy ? null : () => _removeNow(f),
+                                          child: const Text('Remove from the backup now',
+                                              style: TextStyle(color: Ui.alert)),
+                                        ),
+                                      ),
+                                    ),
                                   const SizedBox(height: 8),
                                 ],
                               ),

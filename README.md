@@ -48,8 +48,9 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * **Keeps uploading while locked:** with no connection, what's left waits in a sealed queue that the phone sends when a network appears, even with the vault locked. The phone keeps only a login that can add to the backup, never read or delete it. In a tense moment, "Clear cache" in Video Trimmer's menu, or a stop code typed on the lock screen (it looks like a wrong PIN), wipes the queue and that login. So does opening a different vault: the queue belongs to the vault that was open last.
 * **Small previews first:** new photos, videos and recordings go up as a small copy, then in full; full-size originals can wait for Wi-Fi.
 * **Restore in the app** with the recovery code: set up a new phone, bring back deleted files, or go back to how the backup was on a given day.
-* **Version history:** every version of every file, kept until you free up space (which needs the recovery code, so a taken phone can't erase the backup).
-* **Phones with access:** see them, revoke a lost one, or start over on a fresh account.
+* **Version history:** every version of every file, kept until you free up space (which needs the recovery code, so a taken phone can't erase the backup). A deleted file can be removed from the server at once.
+* **Phones with access:** see them, revoke a lost one, restore without what a revoked phone did, or start over on a fresh account with new keys and a new recovery code (the new backup is checked complete before the old one is closed).
+* **A server that misbehaves is caught:** if it shows an older or altered history than the vault saw before, reorders changes between phones, or holds something other than what the phone sent, the app notices, says so, and doesn't build on it (since v3.4).
 * **Every vault can back up**, each to its own account with its own recovery code, so a decoy's code can never reach the real vault's backup.
 * **Over Tor**, through the Orbot app, if you choose.
 
@@ -60,6 +61,7 @@ Settings → Backup sends the open vault to a server you run ([server/README.md]
 * After an ordinary decoy unlock, recordings still waiting for another vault stay on the phone, sealed. Someone with root can see that they exist. A duress PIN shreds them.
 * Unlock is PIN-only by design: a finger can be pressed to a sensor by force, and it can't tell the real vault from a decoy.
 * The hidden recorder shows up the way Android requires: the green microphone dot while recording (and the camera dot while the capture keys use the camera), and the app listed as running while armed. Photos and videos from the capture keys record no place. If music or a video is playing, the volume keys control that instead. On Samsung phones, set the app's battery use to Unrestricted.
+* A vault notices a backup server that rolls back or alters what it showed that vault before. A new phone being restored has seen nothing yet, so it can't tell an old copy of the backup from the current one.
 * On Android 7–10, images are decoded inside the app instead of the isolated process, and PDFs can't be opened.
 * Android only. There is no iOS version: iOS works too differently for this design to carry over, and it would need its own.
 
@@ -82,9 +84,9 @@ flutter run
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Unit / widget (desktop) | `flutter test` | Container format (including the format 1 migration, the v3.4 upgrade with crashes at every step, chains of decoys, duress), the hardware cost of a guess, the minimum PIN length, the keypad, crypto, tamper detection, unlock flow, lockout, exports and their list, backup against a real server (history, pruning, previews, restore, Tor) |
-| Sync engine | `cd packages/sync_core && dart test` | End to end against the real server through a flaky link; dedup, resume, padding, chain checks, pruning |
-| Sync server | `cd server && python -m pytest -q -s` | API, auth, append-only, log ordering, recovery, resumability |
+| Unit / widget (desktop) | `flutter test` | Container format (including the format 1 migration, the v3.4 upgrade with crashes at every step, chains of decoys, duress), the hardware cost of a guess, the minimum PIN length, the keypad, crypto, tamper detection, unlock flow, lockout, exports and their list, backup against a real server (history, pruning, previews, restore, Tor, a rollback and junk raising alarms, start over with a new code, remove now) |
+| Sync engine | `cd packages/sync_core && dart test` | End to end against the real server through a flaky link; dedup, resume, padding, chain checks, pruning; a server that rolls back, reorders or pre-fills (`attack_test.dart`); a backup made by the previous code still restores (`fixture_test.dart`) |
+| Sync server | `cd server && python -m pytest -q -s` | API, auth, append-only, log ordering, recovery, resumability; what an upload-only login can and can't do to stored pieces |
 | On-device core | `bash tool/device_test.sh integration_test/vault_device_test.dart <device>` | Real Keystore binding and the hardware chain (measured), upgrading a vault written the v3.4 way, a wrong PIN costing the full chain, native AES-GCM, production Argon2id, exports through the native writer, "This phone", timings |
 | Stage 3b in the app | `bash tool/stage3b_shots.sh <device>` | A vault left by v3.4 opened through the keypad and upgraded, the suggestions, "This phone", an export listed and deleted from the vault, earlier exports removed; screenshots into `build/tmp/stage3b_shots/` |
 | Exports into picked documents | `bash tool/saf_export_test.sh <device>` | Presses Save in Android's own picker: an export into a `content://` document, listed, deleted, reported gone; a lock during such an export deletes it before the lock completes |

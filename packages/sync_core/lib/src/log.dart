@@ -45,6 +45,13 @@ class LogBody {
   final DateTime time;
   final List<LogOp> ops;
 
+  /// Where the server listed this record, and when the server says it
+  /// took it. Not part of the sealed record: set by [verifyLog] from what
+  /// the server sent alongside. Used for paging and for pruning, never for
+  /// deciding which change replaces which.
+  int seq = 0;
+  DateTime? serverTime;
+
   LogBody({required this.device, required this.counter, required this.prevHash, required this.time, required this.ops});
 
   /// Padded: 0x01 ‖ u32 length ‖ JSON ‖ zeros, to a Padmé size of at least
@@ -90,13 +97,33 @@ class LogBody {
 List<int> _aad(String device, int counter) => utf8.encode('log:$device:$counter');
 
 /// A device's position in its own chain. Persist it; it's needed to append.
+///
+/// [digest] commits to the whole chain up to [counter] (every record's
+/// hash, in order; see [chainDigest]), so a position remembered from an
+/// earlier read pins every record before it too, not only the last one.
+/// Positions saved before Stage 4a have none (empty) and pin only the last
+/// record, as they did then.
 class ChainState {
   int counter;
   String lastHash;
-  ChainState({this.counter = 0, this.lastHash = ''});
+  String digest;
+  ChainState({this.counter = 0, this.lastHash = '', this.digest = ''});
 
-  Map<String, dynamic> toJson() => {'c': counter, 'h': lastHash};
-  static ChainState fromJson(Map<String, dynamic> j) => ChainState(counter: j['c'] as int, lastHash: j['h'] as String);
+  Map<String, dynamic> toJson() => {'c': counter, 'h': lastHash, if (digest.isNotEmpty) 'd': digest};
+  static ChainState fromJson(Map<String, dynamic> j) =>
+      ChainState(counter: j['c'] as int, lastHash: j['h'] as String, digest: (j['d'] as String?) ?? '');
+}
+
+/// The running digest of a chain after one more record whose sealed bytes
+/// hash to [recordHash]: SHA-256 of the previous digest and that hash.
+Future<String> chainDigest(String previous, String recordHash) async =>
+    hex(await sha256(utf8.encode('chain:$previous:$recordHash')));
+
+/// The server showed a history that is shorter than, or different from,
+/// one this client already confirmed: records it had accepted are gone or
+/// were changed. Nothing is accepted from such a log.
+class RollbackException extends IntegrityException {
+  RollbackException(super.message);
 }
 
 class LogSealer {
@@ -154,32 +181,44 @@ class LogSealer {
 /// compare), so what an unreadable record replaced is lost, and the caller
 /// should say so.
 ///
-/// [knownHeads] are chain positions this client saw before (its journal):
-/// each must still be in the log with the same hash, or the server dropped
-/// (rolled back) or rewrote records it had already accepted. [headsOut]
-/// receives every chain's latest position, to remember for next time.
+/// [knownHeads] are chain positions this client confirmed before (its
+/// journal). Each must still be in the log, with the same record at that
+/// position and, where the position carries a digest, the same records
+/// before it; otherwise the server dropped (rolled back) or rewrote records
+/// it had already accepted, and a [RollbackException] is thrown. That
+/// includes swapping an earlier record for junk, which the rule above
+/// would otherwise let through. [headsOut] receives every chain's latest
+/// position, with its digest, to remember for next time.
+///
+/// [serverTimes] (by `seq`) are copied onto the bodies as
+/// [LogBody.serverTime].
 Future<List<LogBody>> verifyLog(
   LogSealer sealer,
   List<({int seq, String device, int counter, Uint8List record})> records, {
   Map<String, ChainState>? knownHeads,
   Map<String, ChainState>? headsOut,
   List<({String device, int counter})>? unreadableOut,
+  Map<int, DateTime>? serverTimes,
 }) async {
-  final last = <String, (int, String)>{};
+  final last = <String, (int, String, String)>{};
   final afterUnreadable = <String>{};
   final out = <LogBody>[];
   for (final r in records) {
-    final (prevCounter, prevHash) = last[r.device] ?? (0, '');
+    final (prevCounter, prevHash, prevDigest) = last[r.device] ?? (0, '', '');
     if (r.counter != prevCounter + 1) {
       throw IntegrityException('device ${r.device}: expected record ${prevCounter + 1}, got ${r.counter}');
     }
     final h = hex(await sha256(r.record));
+    final digest = await chainDigest(prevDigest, h);
     final known = knownHeads?[r.device];
-    if (known != null && known.counter == r.counter && known.lastHash != h) {
-      throw IntegrityException('device ${r.device}: record ${r.counter} differs from the one seen before');
+    if (known != null && known.counter == r.counter) {
+      if (known.lastHash != h || (known.digest.isNotEmpty && known.digest != digest)) {
+        throw RollbackException(
+            'device ${r.device}: the records up to ${r.counter} differ from the ones this phone confirmed before');
+      }
     }
     final body = await sealer.tryOpen(r.device, r.counter, r.record);
-    last[r.device] = (r.counter, h);
+    last[r.device] = (r.counter, h, digest);
     if (body == null) {
       unreadableOut?.add((device: r.device, counter: r.counter));
       afterUnreadable.add(r.device);
@@ -188,17 +227,20 @@ Future<List<LogBody>> verifyLog(
     if (!afterUnreadable.remove(r.device) && body.prevHash != prevHash) {
       throw IntegrityException('device ${r.device}: chain broken at record ${body.counter}');
     }
+    body
+      ..seq = r.seq
+      ..serverTime = serverTimes?[r.seq];
     out.add(body);
   }
   knownHeads?.forEach((device, known) {
     final seen = last[device]?.$1 ?? 0;
     if (seen < known.counter) {
-      throw IntegrityException(
-          'device $device: the server no longer has records $seen+1..${known.counter} it accepted before');
+      throw RollbackException(
+          'device $device: the server no longer has records ${seen + 1}..${known.counter} it accepted before');
     }
   });
   if (headsOut != null) {
-    last.forEach((device, v) => headsOut[device] = ChainState(counter: v.$1, lastHash: v.$2));
+    last.forEach((device, v) => headsOut[device] = ChainState(counter: v.$1, lastHash: v.$2, digest: v.$3));
   }
   return out;
 }
