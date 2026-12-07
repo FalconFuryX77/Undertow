@@ -27,7 +27,34 @@ import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:provider/provider.dart';
 
+import 'package:gesture_unlock/cover/cover_settings.dart';
+import 'package:gesture_unlock/cover/cover_theme.dart';
+
 import 'support/pins.dart';
+
+/// Counts every use of the sealed settings store. On Android its first use
+/// in a process makes the store's key file (shared_prefs/
+/// FlutterSecureKeyStorage.xml), which an erased phone must not hold.
+class CountingStorage implements FlutterSecureStorage {
+  int calls = 0;
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    calls++;
+    return Future<Null>.value(null);
+  }
+}
+
+class CountingCoverStore implements CoverStore {
+  int calls = 0;
+  @override
+  Future<String?> read(String key) async {
+    calls++;
+    return null;
+  }
+
+  @override
+  Future<void> write(String key, String? value) async => calls++;
+}
 
 const realPin = '48291357', decoyPin = '11122233', duressPin = '99900011';
 
@@ -256,6 +283,52 @@ void main() {
       await settled(u);
       expect(u.shortPinSuggested, isFalse);
       u.dispose();
+    });
+  });
+
+  group('an erased phone holds nothing in the sealed settings store', () {
+    test('starting the app (the lock state) reads nothing from it', () async {
+      await setUpVault();
+      await vault.eraseEverything();
+      final store = CountingStorage();
+      final u = UnlockProvider(
+        vaultService: vault,
+        authService: AuthService(storage: store),
+        shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+        afterLock: () async {},
+      );
+      await settled(u);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(u.isErased, isTrue);
+      expect(store.calls, 0, reason: 'no lock settings or counters read');
+      u.dispose();
+    });
+
+    test('set up: the same start does read it (so the test above means something)', () async {
+      await setUpVault();
+      final store = CountingStorage();
+      final u = UnlockProvider(
+        vaultService: vault,
+        authService: AuthService(storage: store),
+        shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+        afterLock: () async {},
+      );
+      await settled(u);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(store.calls, greaterThan(0));
+      u.dispose();
+    });
+
+    test('the cover settings: not read, and a theme chosen is not written, when erased', () async {
+      final store = CountingCoverStore();
+      final c = CoverSettings(store);
+      await c.load(askSkin: false, persist: false);
+      await c.setTheme(GalleryTheme.moss);
+      expect(c.theme, GalleryTheme.moss, reason: 'still applies while the app runs');
+      expect(store.calls, 0);
+      final kept = CoverSettings(store);
+      await kept.load(askSkin: false);
+      expect(store.calls, greaterThan(0), reason: 'a set-up phone reads them');
     });
   });
 

@@ -68,8 +68,12 @@ no_dialogs() { # no crash / not-responding dialog, no crash in the log
   [ -z "$c" ] || bad "$1: a crash was logged: $(printf '%s' "$c" | head -n 3)"
 }
 
-resumed_main() { # MainActivity of this app is what is on screen
-  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | grep -q "$ACT\|com.videotrimmer.local.MainActivity"
+resumed_main() { # this app's MainActivity (or a launcher skin of it) is what is on screen
+  # dumpsys shortens a class in the app's own package: "<pkg>/.MainActivity".
+  # Since the classes moved into com.videotrimmer.local (the app id), that is
+  # how it prints; the full name only matched while they were elsewhere.
+  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" |
+    grep -qE "$PKG/(com\.videotrimmer\.local)?\.(MainActivity|Pictures|PhotoAlbum|Snapshots|MyCamera)[ }]"
 }
 
 gone_within() { # gone_within <pid> <seconds>: true once that pid no longer runs
