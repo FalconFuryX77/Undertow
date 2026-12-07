@@ -75,6 +75,7 @@ if [ ! -f "$APK" ]; then
   bad "no debug build at $APK to test launch switches with"
 else
   "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null
+  grant_media "$ADB" "$DEVICE" "$PKG"
   "$ADB" -s "$DEVICE" logcat -c
   "$ADB" -s "$DEVICE" shell am start -n "$PKG/com.videotrimmer.local.MainActivity" \
     --ei vm-service-port $PORT --ei observatory-port $PORT --ez verbose-logging true >/dev/null

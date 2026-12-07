@@ -76,6 +76,7 @@ if [ "${SKIP_BUILD:-0}" != "1" ]; then
   ( cd "$ROOT" && flutter build apk --debug -t integration_test/shells_device_main.dart >"$WORK/build.log" 2>&1 ) || { tail -20 "$WORK/build.log"; fail "build"; }
 fi
 A install -r "$(win "$ROOT/build/app/outputs/flutter-apk/app-debug.apk")" >/dev/null || fail "install app"
+grant_media "$ADB" "$DEVICE" "$PKG"
 for i in 0 1 2 3 4 5 6 7 8; do install_shell "$i"; done
 echo "installed the app and shells 0-8 ($(stat -c %s "$ROOT/build/app/generated/shellAssets/debug/packs/s0.apk") bytes each)"
 

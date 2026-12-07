@@ -533,6 +533,10 @@ def main() -> int:
             print(b.stdout[-3000:] + b.stderr[-3000:])
             return 1
     adb("install", "-r", os.path.join(ROOT, "build", "app", "outputs", "flutter-apk", "app-debug.apk"), check=True)
+    # The cover gallery asks for photo and video access at its first start;
+    # the prompt over the app would stop the run (see tool/phone_guard.sh).
+    for p in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE"):
+        adb("shell", "pm", "grant", PKG, "android.permission." + p)
 
     env = dict(os.environ)
     w = WORK.replace("\\", "/")

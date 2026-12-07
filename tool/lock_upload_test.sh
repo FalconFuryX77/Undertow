@@ -77,6 +77,7 @@ flutter build apk --debug -t integration_test/lock_upload_device_test.dart \
   { tail -n 20 build/tmp/lock_upload_build.log; bad "build failed"; exit 1; }
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
+grant_media "$ADB" "$DEVICE" "$PKG"
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c
 sh am start -n "$ACT" >/dev/null

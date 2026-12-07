@@ -49,6 +49,7 @@ ext="/sdcard/Android/data/$PKG/files/Download"
 APK="$ROOT/build/app/outputs/flutter-apk/app-debug.apk"
 APK="$(cygpath -w "$APK" 2>/dev/null || echo "$APK")"
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || fail "install"
+grant_media "$ADB" "$DEVICE" "$PKG"
 
 # 1. Set up.
 sh_ am start -W -n "$ACT" --es eraseTest prepare >/dev/null

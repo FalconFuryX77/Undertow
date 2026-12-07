@@ -87,6 +87,7 @@ flutter build apk --debug -t integration_test/lock_process_device_test.dart > bu
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
 for p in RECORD_AUDIO CAMERA; do sh pm grant "$PKG" "android.permission.$p" >/dev/null 2>&1 || true; done
+grant_media "$ADB" "$DEVICE" "$PKG"
 mkdir -p "$SHOTS"
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b crash -c 2>/dev/null || true

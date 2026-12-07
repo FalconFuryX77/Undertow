@@ -28,3 +28,14 @@ phone_guard() {
   fi
   return 0
 }
+
+# The cover gallery asks for photo and video access the first time it
+# opens; Android's prompt over the app would stop a scripted run (what is
+# on screen, a start delivered to the app under it). Grant it after each
+# install, as tool/device_test.sh does for flutter test runs.
+grant_media() {
+  local adb="$1" device="$2" pkg="$3" p
+  for p in READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_EXTERNAL_STORAGE; do
+    "$adb" -s "$device" shell pm grant "$pkg" "android.permission.$p" >/dev/null 2>&1 || true
+  done
+}
