@@ -25,7 +25,7 @@ set -uo pipefail
 DEVICE="${1:?device id}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.example.gesture_unlock.MainActivity"
+ACT="$PKG/com.videotrimmer.local.MainActivity"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 SHOTS="build/tmp/lock_process"
 FAIL=0
@@ -56,7 +56,7 @@ fails_in_log() {
 }
 
 recorder_up() { # the recorder service runs, in the foreground, in …:media
-  local d; d="$(sh dumpsys activity services "$PKG/com.example.gesture_unlock.RecorderService")"
+  local d; d="$(sh dumpsys activity services "$PKG/com.videotrimmer.local.RecorderService")"
   printf '%s\n' "$d" | grep -q "isForeground=true" &&
     printf '%s\n' "$d" | grep -q "$PKG:media"
 }
@@ -69,7 +69,7 @@ no_dialogs() { # no crash / not-responding dialog, no crash in the log
 }
 
 resumed_main() { # MainActivity of this app is what is on screen
-  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | grep -q "$ACT\|com.example.gesture_unlock.MainActivity"
+  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | grep -q "$ACT\|com.videotrimmer.local.MainActivity"
 }
 
 gone_within() { # gone_within <pid> <seconds>: true once that pid no longer runs

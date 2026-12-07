@@ -441,7 +441,7 @@ void main() {
       final aliases = manifest.findAllElements('activity-alias').toList();
       expect(aliases.length, Skin.all.length);
       for (final k in Skin.all) {
-        final a = aliases.firstWhere((a) => 'com.example.gesture_unlock${attr(a, 'name')}' == k.alias);
+        final a = aliases.firstWhere((a) => 'com.videotrimmer.local${attr(a, 'name')}' == k.alias);
         expect(attr(a, 'targetActivity'), '.MainActivity');
         expect(attr(a, 'label'), k.label);
         expect(attr(a, 'enabled'), k == Skin.defaultSkin ? 'true' : 'false');
@@ -460,7 +460,7 @@ void main() {
     });
 
     test('Skins.kt knows the same aliases', () {
-      final kt = File('android/app/src/main/kotlin/com/example/gesture_unlock/Skins.kt').readAsStringSync();
+      final kt = File('android/app/src/main/kotlin/com/videotrimmer/local/Skins.kt').readAsStringSync();
       for (final k in Skin.all) {
         expect(kt, contains('"${k.id}" to "\$PKG.${k.alias.split('.').last}"'));
       }

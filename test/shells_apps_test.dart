@@ -13,7 +13,7 @@ void main() {
     expect([for (final (s, _) in pairs) s], ShellApps.suffixes);
     expect([for (final (_, l) in pairs) l], ShellApps.labels);
 
-    final kt = File('android/app/src/main/kotlin/com/example/gesture_unlock/Shells.kt').readAsStringSync();
+    final kt = File('android/app/src/main/kotlin/com/videotrimmer/local/Shells.kt').readAsStringSync();
     final ktList = RegExp(r'SUFFIXES = listOf\(([^)]*)\)').firstMatch(kt)![1]!;
     expect(RegExp(r'"(\w+)"').allMatches(ktList).map((m) => m[1]).toList(), ShellApps.suffixes);
 

@@ -24,7 +24,7 @@ import secrets
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KOTLIN_PKG = 'com.example.gesture_unlock'
+KOTLIN_PKG = 'com.videotrimmer.local'
 KOTLIN_OUT = 'android/app/src/main/kotlin/%s/Tx.kt' % KOTLIN_PKG.replace('.', '/')
 TARGETS = [
     # (texts.txt, generated file, Dart files to extract from, import line)

@@ -1,7 +1,6 @@
 # Texts kept out of the built app as plain text (tool/texts.py).
 # name: text, with {0} {1} for values; \n is a line break.
 # After editing: python tool/texts.py gen
-comExampleGestureUnlock: com.example.gesture_unlock
 encryptedfilepath: encryptedFilePath
 isdecoy: isDecoy
 vault: vault/

@@ -67,7 +67,7 @@ from conftest import Account, b64, pub_bytes  # noqa: E402
 DEVICE = sys.argv[1] if len(sys.argv) > 1 else "emulator-5554"
 ADB = os.environ.get("ADB", "adb")
 PKG = "com.videotrimmer.local"
-ACT = f"{PKG}/com.example.gesture_unlock.MainActivity"
+ACT = f"{PKG}/com.videotrimmer.local.MainActivity"
 SERVER_PORT, RELAY_PORT, CONTROL_PORT = 8463, 8465, 8466
 TLS = os.path.join(ROOT, "packages", "sync_core", "test", "tls")
 WORK = os.path.join(ROOT, "build", "tmp", "remote_erase_test")

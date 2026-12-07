@@ -23,7 +23,7 @@ DEVICE="${1:?device id}"
 SERVER_LOG="${2:-}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.example.gesture_unlock.MainActivity"
+ACT="$PKG/com.videotrimmer.local.MainActivity"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 RELAY_PORT="${RELAY_PORT:-8081}"
 # The server behind the relay, and how the phone addresses it. For a pinned

@@ -112,7 +112,7 @@ Security-relevant changes are marked **security**.
 
 - **security** A text search of the app file (`strings`, or a scanner
   looking for words) no longer finds what the app is. The texts that say
-  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 435 of them
+  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 433 of them
   in Dart and Kotlin) are kept XOR-ed with a key made fresh at each
   release build and decoded when shown (`tool/texts.py`, from readable
   `texts.txt` files). Release builds obfuscate Dart names

@@ -25,7 +25,7 @@ export MSYS_NO_PATHCONV=1
 DEVICE="${1:-emulator-5554}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.example.gesture_unlock.MainActivity"
+ACT="$PKG/com.videotrimmer.local.MainActivity"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 

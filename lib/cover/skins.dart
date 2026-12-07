@@ -1,4 +1,3 @@
-import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/services.dart';
 
 /// A skin: the name and icon the phone's launcher shows for the app. Each
@@ -14,7 +13,7 @@ class Skin {
 
   Skin(this.id, this.label, this.alias);
 
-  static final String _pkg = Tx.comExampleGestureUnlock;
+  static const String _pkg = 'com.videotrimmer.local';
 
   static List<Skin> all = [
     Skin('pictures', 'Pictures', '$_pkg.Pictures'),

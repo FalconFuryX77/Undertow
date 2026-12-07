@@ -26,7 +26,7 @@ val keyProps = Properties().apply {
 }
 
 android {
-    namespace = "com.example.gesture_unlock"
+    namespace = "com.videotrimmer.local"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
