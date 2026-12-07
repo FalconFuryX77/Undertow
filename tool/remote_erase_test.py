@@ -242,11 +242,20 @@ class NewPhone:
 
 # ── Cases ──
 
+def grant_media() -> None:
+    """The cover gallery asks for photo and video access at its first start;
+    Android's prompt over the app would take the hooks' starts (they would
+    go to the app under it). `pm clear` takes the grant back, so after each."""
+    for p in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE"):
+        adb("shell", "pm", "grant", PKG, "android.permission." + p)
+
+
 def fresh(phone_state: str) -> str:
     """Cleared app data, something of each kind to erase, the queue armed.
     Returns the container's hash."""
     stop_app()
     adb("shell", "pm", "clear", PKG)
+    grant_media()
     start("prepare")
     time.sleep(4)
     stop_app()
@@ -533,10 +542,7 @@ def main() -> int:
             print(b.stdout[-3000:] + b.stderr[-3000:])
             return 1
     adb("install", "-r", os.path.join(ROOT, "build", "app", "outputs", "flutter-apk", "app-debug.apk"), check=True)
-    # The cover gallery asks for photo and video access at its first start;
-    # the prompt over the app would stop the run (see tool/phone_guard.sh).
-    for p in ("READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_EXTERNAL_STORAGE"):
-        adb("shell", "pm", "grant", PKG, "android.permission." + p)
+    grant_media()
 
     env = dict(os.environ)
     w = WORK.replace("\\", "/")
