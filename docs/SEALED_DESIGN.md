@@ -1,8 +1,11 @@
 # Sealed mode — design
 
-**Status:** design only. Nothing here is built. Where this document says
-what the code does today, it was read in this branch (`stage-6-sealed`) and
-the file and function are named; anything not read is marked *assumed*.
+**Status:** built (Stage 6), steps 1 to 5 of §7; where the build differs
+from the design below, §10 says so. The design text is kept as it was
+agreed. Where it says what the code did before this stage, it was read in
+this branch (`stage-6-sealed`) and the file and function are named;
+anything not read is marked *assumed* (§10 says which of those were
+checked since).
 Related: [SYNC_DESIGN.md](SYNC_DESIGN.md), [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md),
 [THREAT_MODEL.md](THREAT_MODEL.md).
 
@@ -599,3 +602,57 @@ Found by reading the code:
 9. **The device list assumes every device is a phone** (Stage 4d prompts).
 10. **The sync CLI keeps keys in plain JSON** by design, so the reader
     needs its own encrypted state.
+
+## 10. As built (Stage 6)
+
+Where the build differs from the text above, or settles what it left open:
+
+- **X25519 is the pure-Dart one** (`DartX25519`, named in
+  `packages/sync_core/lib/src/sealed.dart`), on the phone as on the
+  computer, so `cryptography_flutter` can't route it to platform code. The
+  fixed vectors (`sealedVectors`, `expectedSealedVectors`) give the same
+  bytes on the PC and on the emulator (Android, x86_64), and the reader's
+  public key for a fixed private key matches OpenSSL's (through Python).
+- **The reader's commands:** `init [--from-code]`, `join`, `list`, `get
+  [--as-of]`, `off`, `fingerprint` (also prints the public key). The
+  passphrase comes from `UNDERTOW_READER_PASSPHRASE` or is typed; codes can
+  come from a file (`--code-file`). No Tor and no QR code in the reader.
+- **When Start over is needed:** when the vault's sync journal has any
+  item in it at the moment the key is confirmed. Until Start over has
+  finished, everything new is sealed but nothing is released.
+- **Disconnect** with sealed items is allowed; the sealed placeholders stay
+  in the vault (hidden from the list, counted), rather than being removed.
+  The reader key setting goes with the account.
+- **The vault list** hides sealed items and shows their number in the
+  meter's caption ("· 2 sealed"); the Backup screen has a "N items sealed"
+  row, the sealed key and its fingerprint, and the offer with "Seal to this
+  key" / "Not now". A declined offer is not shown again; a newer
+  announcement is.
+- **Restore at setup on a new phone** restores what it can read and skips
+  sealed files without saying how many (the setup screen was left
+  unchanged); "Restore files from the backup" on the Backup screen says how
+  many sealed files it left.
+- **A server without piece digests** (older than v3.4): a sealed phone
+  cannot check what it holds, so a file is not committed there
+  (`UntrustedPieceException`). Sealed mode needs a server from v3.4 on.
+
+The *assumed* points of the design, checked since:
+
+- `upsertItem` on a released entry changes only the item and keeps the
+  entry's release record and missing key (read in `VaultContainer.upsertItem`;
+  exercised by `test/sealed_mode_test.dart`).
+- No extras key other than the sync journal held per-item titles in the
+  test vault: the test searches every extras value and every item for
+  the titles and tags after a sealed release and finds none. Keys written
+  by features the test doesn't use (an exports list, for one) were not
+  checked.
+- Pure-Dart P-256 is unimplemented in the locked `cryptography` 2.9.0 too
+  (read in its `lib/src/dart/ecdh.dart`).
+
+Where it was run: the sync engine, reader and app tests on the PC against
+the real server (`dart test`, `flutter test`, `tool/sealed_reader_test.sh`),
+and `tool/sealed_phone_test.sh` on the emulator (Android, x86_64): the phone
+took the key from its log, started over sealed, released the video and the
+PDF with no title left in the vault, kept the note and the favourite, and
+the reader on the PC restored all four byte for byte. Not run on a real
+phone.

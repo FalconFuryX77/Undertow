@@ -3,6 +3,48 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 6 (unreleased): sealed mode
+
+- **security** **Sealed mode** (off unless you set it up): the backup is
+  sealed to a key held by a reader program on your computer
+  (`packages/sync_core/bin/reader.dart`), so this phone can put material
+  into the backup but cannot read it back. Once the backup is shown to
+  hold an item, the phone keeps nothing readable of it by default: no
+  copy, no title, no thumbnail. A phone that is taken, or hacked, then
+  gives up only what had not yet reached the server, what is opened while
+  someone watches, and what stays readable by design (below). Design and
+  every limit: [docs/SEALED_DESIGN.md](docs/SEALED_DESIGN.md).
+- How it is set up: `reader init` on the computer makes the key (and a
+  reader code to write on paper: without the key file and that code, the
+  sealed backup can't be opened, and the recovery code can't open it);
+  `reader join` with the recovery code publishes the key in the backup's
+  log, signed with the recovery code; the vault offers it at its next
+  backup with a fingerprint to compare, and nothing changes until you
+  confirm. A vault that already has a backup must then "Start over on a
+  new account": what the old account holds is readable with the phone's
+  keys, and nothing is released until it is closed. Then `reader join`
+  again with the new code. `reader get` restores everything on the
+  computer, `reader off` (with the recovery code) asks the phone to stop
+  sealing; the phone has no switch of its own.
+- What stays readable on the phone: **notes and favourites** (notes live
+  inside the vault's index and can't be released yet), anything not yet
+  shown to be on the server, and recordings waiting from a locked phone.
+  **The decoy is not sealed** unless you set it up the same way.
+- The phone can't bring a sealed item back, ever, and can no longer
+  "Start over" once items are sealed, so the recovery code can't be
+  replaced from the phone after that. If the server loses a sealed item,
+  it is gone.
+- Use the server's **append-only mode** with it (advised, not enforced:
+  the phone can't see the server's setting): without it, a phone in the
+  wrong hands can delete pieces from the server before it is revoked.
+- The reader shows in the phone list as "Reader (computer)", not as a
+  phone, and is not offered the revoke or erase choices meant for phones.
+- The server sees what it saw before, plus one more device (the reader),
+  its logins and where it connects from, and its downloads when you read
+  the archive. Piece sizes are the same as before.
+- Docs: SYNC_DESIGN no longer says notes are inlined in the manifest; the
+  code never did that.
+
 ## Stage 4d (unreleased): erasing a phone remotely
 
 - **security** When you revoke another phone (after a restore, from the
