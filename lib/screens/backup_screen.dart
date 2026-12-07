@@ -15,6 +15,7 @@ import '../vault/crypto_primitives.dart';
 import '../vault/vault_container.dart';
 import 'backup_history_screen.dart';
 import 'fetch_dialog.dart';
+import 'other_phones.dart';
 import 'pin_dialogs.dart';
 import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
@@ -386,16 +387,30 @@ class _BackupScreenState extends State<BackupScreen> {
     if (list != null && mounted) setState(() => _devices = list);
   }
 
-  Future<void> _revoke(BackupDevice d) async {
+  /// Stage 4d: keep, revoke now, or revoke after it has sent what it
+  /// holds, for one other phone; a phone already being revoked can only be
+  /// revoked now. Needs the recovery code, asked after the choice.
+  Future<void> _choose(BackupDevice d) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final secret = await _askRecoveryCode(
-      'Revoking needs the recovery code. The server refuses that phone from then on; '
-      'anything it already uploaded stays in the backup.',
-    );
+    final Map<String, PhoneChoice>? choices = d.restricted
+        ? {d.id: PhoneChoice.revokeNow}
+        : await context.read<UnlockProvider>().holdingInactivityLock(() => askOtherPhones(context, [d]));
+    if (choices == null || !mounted) return;
+    final choice = choices[d.id];
+    if (choice == null || choice == PhoneChoice.keep) return;
+    final secret = await _askRecoveryCode(choice == PhoneChoice.revokeNow
+        ? 'Revoking needs the recovery code. The server refuses that phone from then on; anything it already '
+            'uploaded stays in the backup.'
+        : 'This needs the recovery code. From now on that phone can no longer read or change the backup; it may '
+            'finish sending what it holds, for up to 14 days, and is then refused.');
     if (secret == null || !mounted) return;
-    final ok = await _withProgress('Revoking…', (_) async {
-      await _sync.revoke(session, secret, [d.id]);
+    final ok = await _withProgress(choice == PhoneChoice.revokeNow ? 'Revoking…' : 'Asking the server…', (_) async {
+      try {
+        await _sync.applyChoices(session, secret, choices);
+      } finally {
+        CryptoPrimitives.wipe(secret);
+      }
       return true;
     });
     if (ok == true) await _loadDevices();
@@ -587,22 +602,22 @@ class _BackupScreenState extends State<BackupScreen> {
         ),
       ];
     }
-    String day(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}-${t.day.toString().padLeft(2, '0')}';
     return [
       for (final d in list)
         UiRow(
+          key: Key('device-${d.id}'),
           icon: d.revoked != null
               ? Icons.block_rounded
               : (d.isThisPhone ? Icons.smartphone_outlined : Icons.phone_android_outlined),
           title: d.isThisPhone ? 'This phone' : 'Another phone',
-          detail: d.revoked != null ? 'Added ${day(d.added)} · revoked ${day(d.revoked!)}' : 'Added ${day(d.added)}',
+          detail: phoneDetail(d),
           chevron: false,
           trailing: d.isThisPhone || d.revoked != null
               ? null
               : TextButton(
                   key: Key('revoke-${d.id}'),
-                  onPressed: _busy ? null : () => _revoke(d),
-                  child: const Text('Revoke', style: TextStyle(color: Ui.alert)),
+                  onPressed: _busy ? null : () => _choose(d),
+                  child: Text(d.restricted ? 'Revoke now' : 'Revoke…', style: const TextStyle(color: Ui.alert)),
                 ),
         ),
     ];

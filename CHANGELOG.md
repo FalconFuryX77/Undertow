@@ -3,6 +3,27 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Stage 4d (unreleased): what happens to the other phone after a restore
+
+- After a restore, the new phone lists the account's other phones (the
+  day each was added and last sent something) and asks, with nothing
+  chosen beforehand: keep it, revoke it now, or revoke it after it has
+  sent what it holds. The last: from that moment it can no longer read or
+  change the backup; what its locked queue holds may still arrive for up
+  to 14 days (until its upload login expires), or until it reports its
+  queue empty; then the server revokes it. "Decide later" leaves them
+  fully active. The same choices are on the Backup screen's phone rows. A
+  server older than this offers only keep and revoke now, and says why.
+- **security** A revoked phone stops for good. Before, the server answered
+  it as it answers an expired login, and its locked upload job tried again
+  every 15 minutes for up to 14 days. Now it is told it is revoked; the
+  job shreds its queue and login and cancels itself, and the vault says so
+  once at its next unlock.
+- Opening the vault of a phone being revoked no longer throws away what
+  its locked queue still holds (that queue may still send it).
+- Server: revoking again no longer moves the revoked date to today; a
+  login of any scope other than full or upload-only can no longer upload.
+
 ## v3.4.0 (unreleased): a locked vault is locked in memory too
 
 Every item marked **security** was a flaw in all earlier versions.

@@ -64,6 +64,10 @@ class AutoBackup {
   StreamSubscription<Object?>? _net;
   VaultSession? _session;
   bool _running = false;
+
+  /// The server no longer lets this phone back up (Stage 4d): no more
+  /// tries until the next unlock.
+  bool _refused = false;
   bool _online = true;
   int _failures = 0;
 
@@ -94,6 +98,7 @@ class AutoBackup {
     detach();
     _session = s;
     _failures = 0;
+    _refused = false;
     // The upload queue belongs to the vault that was open last: another
     // vault's is wiped now, before anything else, and without the network.
     unawaited(sync.claimQueue(s).catchError((Object _) => false));
@@ -123,7 +128,7 @@ class AutoBackup {
 
   bool get _active {
     final s = _session;
-    return s != null && s.isOpen && identical(vaults.session, s) && sync.status(s).isConnected && isEnabled(s);
+    return !_refused && s != null && s.isOpen && identical(vaults.session, s) && sync.status(s).isConnected && isEnabled(s);
   }
 
   void _changed() {
@@ -181,6 +186,13 @@ class AutoBackup {
       if (s.isOpen && !VaultSync.isBackedUp(s)) _schedule(_delayAfterChange(s));
     } catch (e) {
       if (!s.isOpen) return; // locked mid-run: nothing to report
+      if (e is PhoneRefusedException) {
+        // Revoked, or only finishing what the locked queue holds (Stage
+        // 4d): trying again changes nothing, so no more tries this unlock.
+        _refused = true;
+        state.value = AutoBackupState(lastError: e.message);
+        return;
+      }
       final wait = backoff[_failures.clamp(0, backoff.length - 1)];
       _failures++;
       // A refused certificate is never "couldn't reach the server".

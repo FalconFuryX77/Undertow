@@ -85,6 +85,14 @@ def test_revoked_device_loses_access_immediately(phone):
     r = account.client.post(
         "/v1/auth/token", json={"account_id": account.id, "device_id": dev, "nonce": n, "signature": b64(sig)}
     )
+    # Stage 4d: the device itself is told it is revoked (410, not "try
+    # again"); without its key, nothing about its state is said.
+    assert r.status_code == 410
+    n = account.nonce()
+    sig = Ed25519PrivateKey.generate().sign(signed_message(f"login:{dev}", account.id, n, b""))
+    r = account.client.post(
+        "/v1/auth/token", json={"account_id": account.id, "device_id": dev, "nonce": n, "signature": b64(sig)}
+    )
     assert r.status_code == 401
 
 
@@ -517,7 +525,8 @@ def test_upload_tokens_can_be_revoked_and_die_with_their_device(phone):
         f"/v1/accounts/{account.id}/devices/{dev}", headers=account.recovery_header(f"revoke-device:{dev}")
     )
     assert r.status_code == 204
-    assert account.client.post("/v1/pieces/missing", json={"ids": []}, headers=up2).status_code == 401
+    # Refused, and told why (Stage 4d), so that a locked phone stops.
+    assert account.client.post("/v1/pieces/missing", json={"ids": []}, headers=up2).status_code == 410
 
 
 def test_old_databases_gain_the_token_scope_column(tmp_path):

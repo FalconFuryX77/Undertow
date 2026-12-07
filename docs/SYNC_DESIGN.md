@@ -263,6 +263,8 @@ device key.
 | `POST /v1/auth/challenge` · `POST /v1/auth/token` | Challenge-response login with the device key |
 | `POST /v1/devices` | Register a device. Authorised by a recovery-key signature or a one-time pairing code |
 | `DELETE /v1/devices/{id}` | Revoke a device (recovery-key signature) |
+| `POST …/devices/{id}/restrict` | Stage 4d, "revoke after it has sent what it holds" (recovery-key signature): no full login from then on (no reading, listing, deleting, or renewing the upload login); the device's upload-only logins keep working until the last of them expires, or until it reports its queue empty; then it is revoked. A device with no upload login is revoked at once |
+| `POST /v1/checkin` | Stage 4d: the locked phone's queue reports `{"queue": "empty"}` with its upload-only login after a pass that emptied it. A restricted device is revoked then and answered `410`. Unknown fields are ignored (the next stage adds to it) |
 | `POST /v1/pairing` · `…/{code}/exchange` | One-time pairing code; relays an X25519 key exchange so SRK never appears in a QR image |
 | `GET/PUT /v1/escrow` | 4 fixed escrow slots holding SRKs wrapped under each vault's RS (writes need a recovery-key signature) |
 | `POST /v1/pieces/missing` | Body: up to 500 ids. Returns the ones the server doesn't have, and (full logins only, v3.4) `digests`: the SHA-256 of what it holds under the others. An upload-only login is told only which are missing (Stage 4b: and `GET /v1/uploads/{id}`, `PUT`, `PATCH` no longer tell it the size or digest of a stored piece) |
@@ -632,6 +634,52 @@ each file's `mac` before importing it into the local vault.
    old account and then closed it.
 3. Anything the seized phone could already read (its own vault, and data it
    had downloaded) stays exposed. Revocation stops future access only.
+
+### 10.1 After a restore: the other phones (Stage 4d)
+
+At the end of a restore, while the recovery code is still in hand, the new
+phone lists every other phone of the account that is neither revoked nor
+being revoked (the server's device list: the day it was added, and the
+day it last added to the log), with nothing chosen beforehand. For each:
+
+- **Keep it**: nothing changes.
+- **Revoke it now** (`DELETE …/devices/{id}`): the server refuses it from
+  then on. What it saved while offline and had not sent never arrives.
+- **Revoke it after it has sent what it holds** (`POST …/devices/{id}/restrict`):
+  at once it gets no full login, so it can no longer read, list, delete,
+  or renew its upload login; what its locked queue holds may still arrive
+  with the upload-only login it has, until that login expires (at most 14
+  days, the day is shown) or its queue reports empty after a pass that
+  emptied it (`POST /v1/checkin`). Then the server revokes it. Nothing
+  else can tell how much it still holds: the server and the new phone see
+  only what arrives, and the report is the phone's own word (lying
+  "empty" only ends its own time sooner; the deadline caps the rest).
+  A phone whose queue was already empty never reports and is revoked at
+  the deadline. A phone with no upload login is revoked at once.
+- **Decide later**: nothing changes; the other phones stay fully active.
+  The same choices are on the Backup screen's phone rows (with the code).
+
+A server older than Stage 4d has no restricted state: only keep and revoke
+now are offered there, and why.
+
+**A revoked phone goes quiet.** Before Stage 4d the server answered a
+revoked phone's upload login with the same 401 as an expired one, and the
+locked phone tried again every 15 minutes until the login expired, up to
+14 days. Now its own logins are answered `410 device revoked` (a login
+only after the device's signature checks); the locked sender then shreds
+its queue and login, cancels itself for good and keeps "revoked" for the
+vault, which says so once at its next unlock. The vault opened online is
+told the same (or "being revoked", 403) and automatic backup stops trying
+until the next unlock. What a 410 tells a network observer: nothing the
+status code itself shows (it is inside TLS); the size of the answer differs
+from a 401's by a few bytes, and the phone then stops connecting, which
+anyone watching its traffic could notice. The server learns nothing new.
+
+**Released items (Stage 4c).** A phone that is revoked or being revoked can
+no longer fetch the full size of items it kept only as a preview. They stay
+in the backup, and the new phone has them. The prompt says so: if the owner
+still uses that phone, they open its vault and "Fetch everything back"
+first, or choose Keep.
 
 ## 11. Decoys and sync
 

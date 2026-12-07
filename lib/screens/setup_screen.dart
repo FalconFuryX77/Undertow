@@ -12,6 +12,7 @@ import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
 import '../vault/vault_container.dart';
 import 'move_in_screen.dart';
+import 'other_phones.dart';
 import '../cover/trimmer_home_screen.dart';
 import 'vault_home_screen.dart';
 import '../theme/ui.dart';
@@ -198,6 +199,10 @@ class _SetupScreenState extends State<SetupScreen> {
         });
         return;
       }
+      // Stage 4d: the other phones of this backup (the one this replaces,
+      // most likely), while the recovery code is still in hand.
+      setState(() => _progressText = 'Looking for other phones…');
+      await _otherPhones(session, sync, secret);
       _open(session);
     } catch (e) {
       if (mounted) {
@@ -209,6 +214,49 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     } finally {
       CryptoPrimitives.wipe(secret);
+    }
+  }
+
+  /// Asks what happens to each other phone that is neither revoked nor
+  /// being revoked: keep, revoke now, or revoke after it has sent what it
+  /// holds, and does it with [secret]. Nothing is chosen beforehand;
+  /// "Decide later" changes nothing. Without a connection now, it is left
+  /// for Backup › Phones.
+  Future<void> _otherPhones(VaultSession session, VaultSync sync, Uint8List secret) async {
+    final unlock = context.read<UnlockProvider>();
+    List<BackupDevice> others;
+    try {
+      others = [for (final d in await sync.devices(session)) if (!d.isThisPhone && d.isActive) d];
+    } catch (_) {
+      return;
+    }
+    String? problem;
+    while (others.isNotEmpty && mounted && session.isOpen) {
+      if (problem != null) {
+        final p = problem;
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            content: Text(p, style: Ui.detail()),
+            actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+          ),
+        );
+        if (!mounted) return;
+      }
+      if (!mounted) return;
+      final ctx = context;
+      final choices = await unlock.holdingInactivityLock(() => askOtherPhones(ctx, others, afterRestore: true));
+      if (choices == null || !mounted) return;
+      try {
+        await sync.applyChoices(session, secret, choices);
+        return;
+      } on SyncSetupException catch (e) {
+        problem = e.message;
+      } catch (e) {
+        problem = 'That could not be done now ($e). Nothing was changed. You can choose again, or later in '
+            'Backup › Phones.';
+      }
     }
   }
 
