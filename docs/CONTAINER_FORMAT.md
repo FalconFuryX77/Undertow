@@ -61,7 +61,7 @@ Chunk 0 (header, 65536 bytes)
 
 Record r (8192 bytes, at 0x40 + r·8192)
   +0      PIN slot         60 bytes   seal(KEK_pin, VK, aad=[0x01, r])
-  +64     Duress slot      60 bytes   seal(KEK_duress, VK, aad=[0x02, r])   (§8.3)
+  +64     Duress slot      60 bytes   seal(KEK_duress, 32 random bytes, aad=[0x02, r])   (§8.3; held VK before Stage 4d)
   +124    (random)          4 bytes
   +128    Pending PIN slot 60 bytes   a PIN slot being written (§5); random otherwise
   +188    (reserved)       68 bytes   random filler (see §12)
@@ -157,9 +157,11 @@ then read both superblocks of record `r` and keep the valid one with the
 higher generation. A slot that opened under `KEK_pin_old`, or only in the
 pending position, is written again (§4.1).
 
-If no PIN slot opens, the same keys are tried against the **duress slots**
-of all 4 records (§8.3). A wrong PIN costs the same as a right one: one
-Argon2id, `n + 2` hardware HMACs, and the AES-GCM attempts. (A container
+The same keys are always tried against the **duress slots** of all 4
+records too (§8.3), whether or not a PIN slot opened (since Stage 4d;
+before, only when none did). A wrong PIN costs the same as a right one, a
+decoy's or a duress PIN: one Argon2id, `n + 2` hardware HMACs, and the
+AES-GCM attempts. (A container
 with no hardware cost yet runs no chain until its first upgrade.)
 
 **Writing a PIN slot** (setup, a PIN change, a decoy, a move, an upgrade)
@@ -331,24 +333,25 @@ are among the ones given away.
 
 ### 8.3 Duress PIN
 
-A vault that hosts a decoy may set a duress PIN: its duress slot holds the
-vault's own key sealed under `KEK_duress`. When the duress PIN is entered:
+Since Stage 4d any vault may set a duress PIN; no decoy is needed. Its
+duress slot holds 32 random bytes sealed under `KEK_duress`: only whether
+it opens matters. When it opens at the lock screen, nothing is unlocked;
+the app erases everything on the phone (§13). The container is not changed
+by the unlock itself.
 
-1. The vault's record is overwritten whole (PIN slot, duress slot,
-   superblocks), then its index chunks (which hold every file key). Nothing
-   in it can be opened again, with any PIN or code.
-2. Its decoy opens in its place and takes over its space: its ceiling
-   becomes the destroyed vault's ceiling (the whole file, for a vault set up
-   alone), and the destroyed vault's record becomes one of its spares.
-
-The destroyed vault's file chunks stay as unreadable ciphertext until the
-decoy writes over them. A vault above the destroyed one (if it was itself a
-decoy) sees its decoy as damaged and keeps to the chunks it owns.
+A duress PIN set before Stage 4d holds the vault's own key (`VK`) in its
+slot: until then the duress PIN destroyed the vault that set it (its record,
+then its index chunks) and opened its decoy in its place, with the
+destroyed vault's space. That behaviour is gone; such a slot now opens the
+same erase. It cannot be rewritten without the duress PIN, so the vault
+says once that the meaning changed and asks for the duress PIN to be set
+again (`duress.erase` in its settings marks a slot written since; the
+notice, once read, sets `duress.notice`).
 
 The duress PIN must differ from every PIN and duress PIN in the container
-(checked the same way as PINs). It goes with the decoy: removing the decoy
-clears it. Moving the vault to another phone clears it too, because the
-duress slot is bound to the old phone's hardware like the PIN slots.
+(checked the same way as PINs). It no longer goes with the decoy. Moving
+the vault to another phone clears it, because the duress slot is bound to
+the old phone's hardware like the PIN slots.
 
 ### 8.4 Transfer slot
 
@@ -426,3 +429,77 @@ PIN slot (since v3.4). A blob left there by the gesture
 version can't open as a duress slot (different key and associated data), so
 it reads as an unused slot, and the app deletes the `k0`–`k3` keystore keys
 on startup, so the blob can no longer be opened by anyone.
+
+## 13. After an erase (Stage 4d)
+
+The eraser (`Eraser.kt`) deletes every keystore key the app holds first
+(`db0`, `db1`, `rc0`, the legacy ones, flutter_secure_storage's): every PIN
+slot and the hardware-cost slot need `db1` or `db0` (§4), so from that
+moment no PIN opens anything, on any phone. Then it overwrites the
+container in place with random bytes (an AES-CTR keystream under a
+throwaway key) and **keeps it at the same size**, so the app still finds a
+container; then every folder the app can write to is emptied **by rule**
+(each file overwritten, then deleted), keeping only what is listed below,
+so a file no version names is erased too; then background work is
+cancelled and pruned. A flag written
+before anything is destroyed says which step was last done; an interrupted
+erase is finished at the next start (before Flutter runs) or by the upload
+job, and every step is safe to repeat.
+
+The app tells the three states apart without storing anything for it: no
+container (never set up, or data cleared: setup), a container and its keys
+(set up: the cover, whose hidden entrance leads to the PIN screen), a
+container without the keys (erased: the cover only; the hidden entrance
+does nothing and setup is not offered). A random file of the container's
+size reads as a container written before v3.4 whose PINs are all wrong
+(the hardware-cost slot doesn't open), so even a build that ignored the
+state would only ever say "wrong PIN". Clearing the app's data or
+reinstalling removes the file: the app starts at setup.
+
+Overwriting in place is a second layer only: flash storage and its file
+system may write the new bytes to other blocks and keep the old ones for a
+while. What protects is that the keys are gone, for everything that was
+sealed; for the two kinds of file that were never sealed (exports made
+before v3.4 into the app's own folders, and file-picker copies left by a
+killed import), only the overwrite and the deletion reach them.
+
+What the app can have on the phone, by version, and what an erase does
+with it (checked on the emulator with `tool/erase_kill_test.sh` and
+`integration_test/erase_device_test.dart`, which drop a file nobody names
+into every folder and find it gone):
+
+| Where | What | Versions | After an erase |
+|---|---|---|---|
+| `files/thumbnails.cache` | the container | all | overwritten, kept at its size |
+| `files/thumbnails.cache.tmp` | a container being made | all | erased |
+| `files/thumbnails.cache.move` | a vault being moved in: its transfer code opens it without this phone's keys | since moving vaults in | erased (missed by the first Stage 4d build, which erased a list of names) |
+| `files/thumbnails.idx`, `.tmp` | rollback state, sealed under `db0` | since rollback detection | erased |
+| `files/profileInstalled` | Android's profile installer marker | all | erased; Android writes it again at the next start, as on any install |
+| `no_backup/media_cache` | waiting recordings, photos, videos | since the hidden recorder | erased |
+| `no_backup/pv` | preview staging | since v3.0 | erased |
+| `no_backup/rc` | the upload queue and its login | since v3.1 | erased |
+| `no_backup/androidx.work.workdb*` | WorkManager's database (open while the app runs) | since v3.1 | kept, emptied: every job cancelled and pruned (on the emulator: no job and no name left) |
+| `no_backup/tc` | the eraser's own flag | Stage 4d | removed last |
+| `cache/` | file-picker copies; engine caches | all | erased |
+| `code_cache/` | the Android runtime's | all | not touched: the app writes nothing there (empty on the emulator) |
+| `app_flutter/` | Flutter's documents folder: decrypted exports fell back to it before v3.4; engine assets in debug builds | exports v3.0 to v3.3 | erased, but the engine's assets |
+| `shared_prefs/` | flutter_secure_storage: the lock screen's counters and settings, and their key | since v3.0 | erased; the plugin writes its key file again at the next start, as on any install |
+| `databases/` | nothing the app writes | — | erased |
+| `Android/data/<app>/files/Download` (shared storage) | decrypted exports | v3.0 to v3.3 | erased (missed by the first Stage 4d build) |
+| `Android/data/<app>/cache` | nothing the app writes | — | erased |
+| Exports since v3.4 | decrypted copies in folders the user chose | since v3.4 | out of reach; the vault's list of them goes with the vault |
+| `Movies/Video Trimmer` | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
+| The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
+| The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |
+
+**A container with no keys that the app did not erase** reads as erased.
+That happens if the phone's keystore loses the app's keys (Android's own
+documentation lists bugs on Android 12 to 14 where removing the screen
+lock deleted some keys; a factory reset; a tool that copies app data to a
+new phone without its keystore). Moving a vault in cannot cause it: the
+copy becomes the container only after this phone's keys are made. The
+owner then sees the cover with a hidden entrance that does nothing. The
+vault on the phone could not be opened anyway (the keys are gone); the
+backup can still be restored: clear the app's data (or reinstall), and
+restore at setup with the recovery code. Nothing in the app says this, on
+purpose: an erased phone must not differ from it.

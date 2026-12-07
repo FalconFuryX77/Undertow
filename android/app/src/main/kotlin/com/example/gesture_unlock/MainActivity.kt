@@ -179,6 +179,54 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
     }
 
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        // An erase that was interrupted (Stage 4d) is finished before
+        // Flutter starts: the keys go now, before Dart could open the
+        // container; the rest (overwriting it) carries on in the background.
+        // tool/erase_test hooks, debug builds only (run-as needs a debug build
+        // anyway): set up a phone to erase, or stop an erase right after the
+        // keys and end the process, as a phone switched off at that moment.
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            when (intent?.getStringExtra("eraseTest")) {
+                "prepare" -> prepareEraseTest()
+                "stopAfterKeys" -> {
+                    Eraser(Eraser.OnPhone(applicationContext)).runThroughKeys()
+                    android.os.Process.killProcess(android.os.Process.myPid())
+                }
+            }
+        }
+        Eraser.resumeAtStart(Eraser.OnPhone(applicationContext), erasing)
+        super.onCreate(savedInstanceState)
+    }
+
+    /**
+     * Debug builds only (tool/erase_kill_test.sh): the hardware keys made, a
+     * container-sized file, a waiting recording, a preview, a queue, an old
+     * export and a file nobody names in the cache, so an erase has
+     * something of each kind to remove. Not a real vault: the eraser does
+     * not read what it erases.
+     */
+    private fun prepareEraseTest() {
+        deviceHmac(ByteArray(32))
+        HardwareKey.key(keyStore)
+        val c = java.io.File(filesDir, Eraser.CONTAINER)
+        java.io.RandomAccessFile(c, "rw").use { raf ->
+            val block = ByteArray(1 shl 20) { (it * 31).toByte() }
+            raf.setLength(0)
+            repeat(16) { raf.write(block) }
+        }
+        java.io.File(noBackupFilesDir, "media_cache").apply { mkdirs() }.resolve("rec-test").writeBytes(ByteArray(5000))
+        java.io.File(noBackupFilesDir, "pv").apply { mkdirs() }.resolve("p.bin").writeBytes(ByteArray(500))
+        java.io.File(noBackupFilesDir, "rc/q").apply { mkdirs() }.resolve("e1").writeBytes(ByteArray(400))
+        java.io.File(noBackupFilesDir, "rc").resolve("s").writeBytes(ByteArray(40))
+        getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
+            ?.resolve("Interview notes.pdf")?.writeBytes(ByteArray(4096) { 7 })
+        cacheDir.resolve("unknown-future-file").writeText("erased by rule")
+    }
+
+    /** Erasing (Stage 4d): one at a time, off the platform thread. */
+    private val erasing = Executors.newSingleThreadExecutor()
+
     // By default Flutter reads engine switches from the launching intent,
     // which any app on the phone can send. Some of them make the engine
     // write what it draws to disk. Take none.
@@ -385,6 +433,48 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        // Stage 4d: erases everything (see Eraser). Answers once the keys are
+        // gone (after that nothing can be read); the rest goes on behind.
+        MethodChannel(messenger, "app.vault/erase").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "erase" -> erasing.execute {
+                    val target = Eraser.OnPhone(applicationContext)
+                    try {
+                        Eraser(target).runThroughKeys()
+                        mainHandler.post { result.success(true) }
+                    } catch (e: Throwable) {
+                        mainHandler.post { result.error("erase", e.javaClass.simpleName, null) }
+                        return@execute
+                    }
+                    try {
+                        Eraser(target).run()
+                    } catch (_: Throwable) {
+                        // Finished at the next start (the flag stays).
+                    }
+                }
+                // Device tests: whether an erase is still unfinished.
+                "pending" -> result.success(Eraser.pending(Eraser.OnPhone(applicationContext)))
+                // Device tests, debug builds only: an erase stopped right
+                // after the keys are gone (as if the phone went off then),
+                // and what the next start does about it (the same code as
+                // onCreate).
+                "eraseThroughKeys", "resumeAsAtStart" -> {
+                    if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) {
+                        result.notImplemented()
+                    } else {
+                        val target = Eraser.OnPhone(applicationContext)
+                        if (call.method == "eraseThroughKeys") {
+                            Eraser(target).runThroughKeys()
+                        } else {
+                            Eraser.resumeAtStart(target, erasing)
+                        }
+                        result.success(true)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(messenger, KEYS_CHANNEL).setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -394,6 +484,12 @@ class MainActivity : FlutterActivity() {
                         HardwareKey.chain(keyStore, call.argument<ByteArray>("data")!!, call.argument<Int>("rounds")!!)
                     }
                     "hwMeasure" -> onKeyThread(result) { HardwareKey.measureRoundNanos(keyStore) }
+                    // Whether the hardware keys a vault needs exist (Stage
+                    // 4d: a container without them is an erased one). Makes
+                    // no key.
+                    "keysPresent" -> onKeyThread(result) {
+                        keyStore.containsAlias(DEVICE_HMAC_ALIAS) || keyStore.containsAlias(HardwareKey.ALIAS)
+                    }
                     "gcmSealChunks" -> inBackground(result) {
                         gcmSealChunks(
                             call.argument<ByteArray>("key")!!,

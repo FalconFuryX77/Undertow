@@ -21,7 +21,9 @@ void main() async {
   // killed mid-import.
   unawaited(sweepPickedCopies());
   final vaultService = VaultService();
-  final isSetup = await vaultService.isSetUp();
+  // A container (set up, or erased: Stage 4d) opens on the cover; none,
+  // on setup. See VaultState.
+  final isSetup = await vaultService.state() != VaultState.none;
 
   runApp(SecretVaultApp(isSetupComplete: isSetup, vaultService: vaultService));
 }

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
+import 'package:gesture_unlock/vault/pin_policy.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'support/pins.dart';
@@ -537,18 +538,19 @@ void main() {
       // Its own PIN is refused, as a lone vault refuses its own.
       await expectLater(d.standInDecoySetup(pb(pins[3]), shown: true), throwsA(isA<CredentialInUseException>()));
       await d.standInDecoySetup(pb('765432'), shown: true);
-      // A duress PIN too, like a vault with a real decoy.
+      // A duress PIN too (Stage 4d: any vault may set one, with or without
+      // a decoy; it erases the phone).
       await d.setDuressPin(pb('duress-x'));
       expect(d.hasDuressPin, isTrue);
       await d.close();
       final c = VaultContainer(containerFile, crypto);
       expect(await c.unlockWithPin(pb('765432')), isNull, reason: 'the stand-in PIN opens nothing');
-      expect(await c.unlockWithPin(pb('duress-x')), isNull, reason: 'nor does its duress PIN, which destroys nothing');
+      await expectLater(c.unlockWithPin(pb('duress-x')), throwsA(isA<DuressPinEntered>()));
       final d2 = (await c.unlockWithPin(pb(pins[3])))!;
       expect(d2.hasDuressPin, isTrue);
       await d2.standInDecoySetup(pb(''), shown: false);
       expect(d2.showsDecoy, isFalse);
-      expect(d2.hasDuressPin, isFalse);
+      expect(d2.hasDuressPin, isTrue, reason: 'no longer tied to the decoy');
       await d2.close();
       final r = (await c.unlockWithPin(pb('482913')))!;
       expect(r.hasDecoy, isTrue, reason: 'the real vault is untouched');
@@ -893,7 +895,7 @@ void main() {
       await d2.close();
     });
 
-    test('the duress PIN destroys the vault that set it and opens its decoy, which takes its space', () async {
+    test('the duress PIN opens nothing and changes nothing in the container; the caller erases (Stage 4d)', () async {
       final s = await createVault(chunks: 32);
       await s.importBytes(pattern(200000, 3), _meta('secret', 'secret'));
       await s.createDecoy(pin: pb('111222'));
@@ -904,101 +906,108 @@ void main() {
       await s.setDuressPin(pb('999000'));
       await s.setDuressPin(pb('999000'));
       expect(s.hasDuressPin, isTrue);
+      expect(s.duressNoticeDue, isFalse, reason: 'set by this version: nothing to explain');
       await expectLater(s.changeDecoyPin(pb('999000')), throwsA(isA<CredentialInUseException>()));
       await expectLater(s.changePin(pb('999000')), throwsA(isA<CredentialInUseException>()));
       await s.close();
-      final d = await open('111222');
-      await d.importBytes(pattern(100000, 5), _meta('decoy', 'decoy'));
-      await d.close();
-      final record = File(containerFile.path).readAsBytesSync().sublist(0, ContainerLayout.chunkSize);
+      final before = await containerFile.readAsBytes();
 
-      final len = await containerFile.length();
-      final duress = await open('999000');
-      expect(duress.entries.single.item.id, 'decoy');
-      expect(await duress.readAll(duress.entryById('decoy')!), pattern(100000, 5));
-      expect(duress.hasDecoy, isFalse);
-      expect(duress.hasDuressPin, isFalse);
-      expect(duress.canManageDecoy, isTrue);
-      // The whole file is its own now: more than fitted below the real
-      // vault goes in without growing it.
-      await duress.importBytes(pattern(65508 * 25, 7), _meta('big', 'big'));
-      expect(await containerFile.length(), len);
-      expect(await duress.readAll(duress.entryById('big')!), pattern(65508 * 25, 7));
-      await duress.close();
-
-      expect(await tryOpen('482913'), isNull, reason: 'the real vault is gone');
-      expect(await tryOpen('999000'), isNull, reason: 'the duress PIN works once');
-      final d2 = await open('111222');
-      expect(d2.entries, hasLength(2));
-      await d2.close();
-      // One record was overwritten whole: the real vault's. (The filler
-      // after the superblocks changes only when a record is wiped.)
-      final after = File(containerFile.path).readAsBytesSync().sublist(0, ContainerLayout.chunkSize);
-      const tail = 256 + 2 * ContainerLayout.superSlotLen;
-      var changedRecords = 0;
-      for (var r = 0; r < ContainerLayout.recordCount; r++) {
-        final o = ContainerLayout.recordOffset(r);
-        var same = 0;
-        for (var i = tail; i < ContainerLayout.recordSize; i++) {
-          if (record[o + i] == after[o + i]) same++;
-        }
-        if (same < (ContainerLayout.recordSize - tail) ~/ 2) changedRecords++;
-      }
-      expect(changedRecords, 1, reason: 'the destroyed vault\'s record is new random bytes');
+      await expectLater(tryOpen('999000'), throwsA(isA<DuressPinEntered>()));
+      await expectLater(tryOpen('999000'), throwsA(isA<DuressPinEntered>()), reason: 'every time');
+      expect(await containerFile.readAsBytes(), before, reason: 'the container is the eraser\'s to destroy');
+      final again = await open('482913');
+      expect(await again.readAll(again.entryById('secret')!), pattern(200000, 3));
+      await again.close();
+      await (await open('111222')).close();
     });
 
-    test('a duress PIN inside a chain leaves the vaults above it alone', () async {
-      final s = await createVault(chunks: 48);
-      await s.importBytes(pattern(300000, 3), _meta('top', 'top'));
-      await s.createDecoy(pin: pb('pin-a-1'));
-      await s.close();
-      final a = await open('pin-a-1');
-      await a.importBytes(pattern(150000, 4), _meta('a', 'a'));
-      await a.createDecoy(pin: pb('pin-b-2'));
-      await a.setDuressPin(pb('duress-a'));
-      await a.close();
-      final b0 = await open('pin-b-2');
-      await b0.importBytes(pattern(100000, 5), _meta('b', 'b'));
-      await b0.close();
-
-      final b = await open('duress-a');
-      expect(b.entries.single.item.id, 'b');
-      for (var i = 0; i < 8; i++) {
-        await b.importBytes(pattern(200000, 20 + i), _meta('w$i', 'w$i'));
-      }
-      await b.close();
-      expect(await tryOpen('pin-a-1'), isNull);
-
-      final top = await open('482913');
-      expect(await top.readAll(top.entryById('top')!), pattern(300000, 3));
-      expect(top.decoyDamaged, isTrue, reason: 'its decoy is gone');
-      for (var i = 0; i < 3; i++) {
-        await top.importBytes(pattern(200000, 40 + i), _meta('t$i', 't$i'));
-      }
-      await top.close();
-      final b2 = await open('pin-b-2');
-      for (var i = 0; i < 8; i++) {
-        expect(await b2.readAll(b2.entryById('w$i')!), pattern(200000, 20 + i));
-      }
-      await b2.close();
-    });
-
-    test('the duress PIN needs a decoy, goes with it, and can be removed', () async {
-      final s = await createVault();
-      await expectLater(s.setDuressPin(pb('999000')), throwsStateError);
+    test('every guess costs the same hardware work: real, decoy, duress, wrong', () async {
+      final s = await createVault(chunks: 32);
       await s.createDecoy(pin: pb('111222'));
       await s.setDuressPin(pb('999000'));
+      await s.close();
+      final b = crypto.binding as FixedDeviceBinding;
+      Future<List<int>> cost(Future<void> Function() guess) async {
+        b.rounds.clear();
+        VaultSession.debugDuressScans = 0;
+        await guess();
+        // The duress slots too, every time (AES-GCM attempts, not hardware).
+        expect(VaultSession.debugDuressScans, 1);
+        return List.of(b.rounds);
+      }
+
+      final real = await cost(() async => (await open('482913')).close());
+      final decoy = await cost(() async => (await open('111222')).close());
+      final duress = await cost(() async {
+        try {
+          await tryOpen('999000');
+        } on DuressPinEntered {
+          // expected
+        }
+      });
+      final wrong = await cost(() async => expect(await tryOpen('000000'), isNull));
+      expect(real, isNotEmpty);
+      expect(decoy, real);
+      expect(duress, real);
+      expect(wrong, real);
+    });
+
+    test('the duress PIN needs no decoy, stays when the decoy goes, and can be removed', () async {
+      final s = await createVault();
+      await s.setDuressPin(pb('999000'));
+      expect(s.hasDuressPin, isTrue);
       await s.removeDuressPin();
       expect(s.hasDuressPin, isFalse);
       await s.close();
-      expect(await tryOpen('999000'), isNull);
+      expect(await tryOpen('999000'), isNull, reason: 'removed: it is a wrong PIN now');
       final s2 = await open('482913');
+      await s2.createDecoy(pin: pb('111222'));
       await s2.setDuressPin(pb('999000'));
       await s2.removeDecoy();
-      expect(s2.hasDuressPin, isFalse);
+      expect(s2.hasDuressPin, isTrue);
       await s2.close();
-      expect(await tryOpen('999000'), isNull);
-      await (await open('482913')).close();
+      await expectLater(tryOpen('999000'), throwsA(isA<DuressPinEntered>()));
+    });
+
+    test('a duress PIN set inside a decoy erases the phone too', () async {
+      final s = await createVault(chunks: 32);
+      await s.createDecoy(pin: pb('111222'));
+      await s.close();
+      final d = await open('111222');
+      await d.setDuressPin(pb('duress-d'));
+      await d.close();
+      await expectLater(tryOpen('duress-d'), throwsA(isA<DuressPinEntered>()));
+    });
+
+    test('a duress slot holds no vault key (Stage 4d); one set before held this vault\'s', () async {
+      final s = await createVault(chunks: 32);
+      await s.setDuressPin(pb('999000'));
+      await s.close();
+      expect(await VaultContainer(containerFile, crypto).debugDuressIsVaultKey(pb('482913'), pb('999000')), isFalse);
+    });
+
+    test('moving a vault keeps a long PIN carried over (new PINs are at most 10, Stage 4d)', () async {
+      final s = await createVault(chunks: 16);
+      await s.importBytes(pattern(50000, 3), _meta('top', 'top'));
+      final copy = File('${tmp.path}/moved.bin');
+      final code = await s.exportForTransfer((offset, slot) async {
+        final bytes = await containerFile.readAsBytes();
+        bytes.setRange(offset, offset + slot.length, slot);
+        await copy.writeAsBytes(bytes, flush: true);
+      });
+      await s.close();
+      final other = VaultCrypto(
+        minPinLength: 1,
+        binding: FixedDeviceBinding(Uint8List.fromList(List.filled(32, 7))),
+        pinParams: KdfParams.testing,
+        growChunks: 8,
+      );
+      final dest = File('${tmp.path}/other/c.bin');
+      await VaultContainer.completeTransfer(copy, dest, other, code, [pb('a long passphrase')]);
+      final r = (await VaultContainer(dest, other).unlockWithPin(pb('a long passphrase')))!;
+      expect(await r.readAll(r.entryById('top')!), pattern(50000, 3));
+      await expectLater(r.changePin(pb('another long one')), throwsA(isA<PinTooLongException>()), reason: 'a new one is not');
+      await r.close();
     });
 
     test('moving a chain of decoys moves them all; a duress PIN, bound to the old phone, stays behind', () async {

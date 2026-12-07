@@ -156,7 +156,7 @@ void main() {
       expect(await open('real-pin-34', using: oldCode), isNull, reason: 'the old, fast key no longer opens it');
     });
 
-    test('v3.4 fixture: the decoy PIN and the duress PIN still work after the real vault was upgraded', () async {
+    test('v3.4 fixture: the decoy PIN still works after the real vault was upgraded; the duress PIN opens nothing', () async {
       await fixture('v34.bin');
       await (await open('real-pin-34'))!.close();
       final d = (await open('decoy-pin-34'))!;
@@ -165,25 +165,23 @@ void main() {
       await d.close();
       expect(await open('decoy-pin-34', using: oldCode), isNull);
 
-      // The duress PIN (still under the old key) destroys the real vault
-      // and opens the decoy.
-      final duress = (await open('duress-pin-34'))!;
-      expect(duress.openedByDuress, isTrue);
-      expect(duress.entries.single.item.id, 'd0');
-      await duress.close();
-      expect(await open('real-pin-34'), isNull, reason: 'destroyed');
+      // The duress PIN (still under the old key) opened the decoy and
+      // destroyed the real vault until Stage 4d; now it opens nothing, and
+      // the caller erases the phone. The container itself is untouched.
+      await expectLater(open('duress-pin-34'), throwsA(isA<DuressPinEntered>()));
+      final real = (await open('real-pin-34'))!;
+      expect(real.duressNoticeDue, isTrue, reason: 'the vault says once what the duress PIN does now');
+      await real.close();
     });
 
     test('v3.4 fixture: setting the duress PIN again puts it under the new key', () async {
       await fixture('v34.bin');
       final s = (await open('real-pin-34'))!;
-      await s.setDuressPin(pb('new-duress-1'));
+      await s.setDuressPin(pb('new-dur-1'));
       expect(s.duressPinNeedsRenewal, isFalse);
       await s.close();
       expect(await open('duress-pin-34'), isNull, reason: 'the old duress PIN was replaced');
-      final duress = (await open('new-duress-1'))!;
-      expect(duress.openedByDuress, isTrue);
-      await duress.close();
+      await expectLater(open('new-dur-1'), throwsA(isA<DuressPinEntered>()));
     });
 
     test('format 1 fixture: opens with its PIN, upgrades, keeps its files', () async {

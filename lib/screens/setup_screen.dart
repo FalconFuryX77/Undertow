@@ -44,8 +44,8 @@ class _SetupScreenState extends State<SetupScreen> {
   static const int _minPinLen = PinPolicy.minLength;
 
   // The PIN is typed on the app's own keypad, as bytes (see PinPad).
-  final PinBuffer _pin = PinBuffer();
-  final PinBuffer _pinConfirm = PinBuffer();
+  final PinBuffer _pin = PinBuffer(max: PinPolicy.maxNewLength);
+  final PinBuffer _pinConfirm = PinBuffer(max: PinPolicy.maxNewLength);
 
   /// Which of the two PIN boxes the keypad types into.
   bool _typingConfirm = false;
@@ -97,7 +97,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (_pin.length < _minPinLen) {
       setState(() {
         _typingConfirm = false;
-        _errorMessage = 'Use at least $_minPinLen digits. Longer is much stronger.';
+        _errorMessage = 'Use $_minPinLen to ${PinPolicy.maxNewLength} characters. Letters and symbols make it much stronger.';
       });
       return;
     }
@@ -300,7 +300,8 @@ class _SetupScreenState extends State<SetupScreen> {
                     ? 'Enter the backup server and your recovery code, then a PIN for the vault on this phone '
                         '(it can differ from the old one).'
                     : 'This PIN encrypts your files, so there is no reset if you forget it. '
-                        'Use $_minPinLen or more digits. A passphrase ("abc" on the keypad) is best.',
+                        'Use $_minPinLen to ${PinPolicy.maxNewLength} characters. Letters and symbols ("abc" on '
+                        'the keypad) make it much stronger than digits alone.',
                 style: Ui.body(color: Ui.ink2, size: 15),
               ),
               const SizedBox(height: 28),
@@ -321,7 +322,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 PinField(
                   key: const Key('setup-pin'),
                   buffer: _pin,
-                  hint: '$_minPinLen+ digits or a passphrase',
+                  hint: '$_minPinLen to ${PinPolicy.maxNewLength} characters',
                   active: !_typingConfirm,
                   onTap: () => _typeInto(confirm: false),
                 ),
@@ -400,7 +401,12 @@ class _SetupScreenState extends State<SetupScreen> {
                   key: const Key('setup-move-in'),
                 ),
               const SizedBox(height: 18),
-              Text('You can add a decoy vault with its own PIN later, in Settings.', style: Ui.detail(color: Ui.ink3)),
+              Text(
+                'Later, in Settings. Decoy PIN: opens a second vault. Duress PIN: erases everything on this phone; '
+                'nothing opens.',
+                key: const Key('setup-pins-note'),
+                style: Ui.detail(color: Ui.ink3),
+              ),
             ],
           ),
         ),

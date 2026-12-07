@@ -287,22 +287,6 @@ void main() {
       await s.close();
     });
 
-    test('a session opened by the duress PIN', () async {
-      var s = await newVault();
-      await s.createDecoy(pin: pb('111222'));
-      await s.setDuressPin(pb('999000'));
-      await s.close();
-      s = await reopen('999000');
-      expect(s.openedByDuress, isTrue);
-      final sync = VaultSync(outbox: MemoryOutbox(), previews: _Previews());
-      await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
-      await s.importBytes(noise(2 * mb, 22), media('v', 'video/mp4'));
-      await sync.backupAll(s);
-      await sync.setKeep(s, KeepMode.previewsOnly);
-      await sync.backupAll(s);
-      expect(released(s), isEmpty);
-      await s.close();
-    });
 
     test('only queued: an offline backup releases nothing', () async {
       final (sync, s, _) = await connected();

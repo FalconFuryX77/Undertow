@@ -339,7 +339,20 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                   'guess: Settings, Change PIN.',
               onDismiss: unlockProvider.dismissShortPinSuggestion,
             ),
-          if (!_duressHintDismissed && (context.read<VaultService>().session?.duressPinNeedsRenewal ?? false))
+          // Stage 4d: a duress PIN set by an earlier version now erases
+          // everything; said once, here, until read.
+          if (context.read<VaultService>().session?.duressNoticeDue ?? false)
+            _Suggestion(
+              key: const Key('duress-meaning-hint'),
+              text: duressMeaningNotice,
+              onDismiss: () async {
+                await context.read<VaultService>().session?.duressNoticeSeen();
+                if (mounted) setState(() {});
+              },
+            ),
+          if (!_duressHintDismissed &&
+              !(context.read<VaultService>().session?.duressNoticeDue ?? false) &&
+              (context.read<VaultService>().session?.duressPinNeedsRenewal ?? false))
             _Suggestion(
               key: const Key('duress-renew-hint'),
               text: 'Your duress PIN was set by an older version, which protected it less. Set it again in '
@@ -660,3 +673,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     }
   }
 }
+
+/// Stage 4d: shown once in a vault whose duress PIN was set by an earlier
+/// version.
+const String duressMeaningNotice = 'Your duress PIN now erases everything on this phone, every vault and decoy '
+    'included, and nothing opens. It no longer opens the decoy. Set it again in Settings, Erase, to finish the '
+    'change.';

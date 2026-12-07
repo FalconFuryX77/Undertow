@@ -88,6 +88,14 @@ class ContainerLayout {
   static const int defaultGrowChunks = 4096;
 }
 
+/// The duress PIN was typed at the lock screen (Stage 4d): nothing opens,
+/// and the caller erases everything on the phone (see VaultService).
+class DuressPinEntered implements Exception {
+  const DuressPinEntered();
+  @override
+  String toString() => 'DuressPinEntered';
+}
+
 class CredentialInUseException implements Exception {
   @override
   String toString() => 'That PIN is already used by another vault.';
@@ -158,6 +166,11 @@ class VaultCrypto {
   /// explicitly.
   final int minPinLength;
 
+  /// The longest new PIN the container accepts ([PinPolicy.maxNewLength]
+  /// in the app; tests raise it to make vaults with the longer PINs earlier
+  /// versions allowed, which keep working).
+  final int maxPinLength;
+
   /// Tests only: write PIN slots the way v3.3 and v3.4 did (one hardware
   /// HMAC, no hardware-cost slot), and read them only that way, to build
   /// containers like the ones those versions left on phones.
@@ -169,6 +182,7 @@ class VaultCrypto {
     this.pinParams = KdfParams.pin,
     this.growChunks = ContainerLayout.defaultGrowChunks,
     this.minPinLength = PinPolicy.minLength,
+    this.maxPinLength = PinPolicy.maxNewLength,
     this.legacyWrites = false,
   }) : bulk = bulk ?? defaultBulkCrypto();
 
@@ -200,8 +214,11 @@ class VaultCrypto {
     }
   }
 
-  void checkNewPin(Uint8List pin) {
+  /// [keepLong]: a PIN carried over (moving a vault in), which may be as
+  /// long as it was (see [PinPolicy.maxNewLength]).
+  void checkNewPin(Uint8List pin, {bool keepLong = false}) {
     if (pin.length < minPinLength) throw PinTooShortException(minPinLength);
+    if (!keepLong && pin.length > maxPinLength) throw PinTooLongException(maxPinLength);
   }
 }
 
@@ -397,7 +414,7 @@ class VaultContainer {
       final vaults = await _readTransfer(session._raf, code);
       if (pins.length != vaults.length) throw ArgumentError('one PIN per vault');
       for (final pin in pins) {
-        crypto.checkNewPin(pin);
+        crypto.checkNewPin(pin, keepLong: true);
       }
       for (var i = 0; i < pins.length; i++) {
         for (var j = i + 1; j < pins.length; j++) {
@@ -532,7 +549,13 @@ class VaultContainer {
   ///
   /// Every guess costs the same: one Argon2id, the container's full chain
   /// of hardware HMACs (once it has a hardware cost) and one single
-  /// hardware HMAC, then every slot of every record tried with both keys.
+  /// hardware HMAC, then every PIN slot and every duress slot of every
+  /// record tried with both keys, whatever opened (Stage 4d: before, a PIN
+  /// that opened a vault skipped the duress slots).
+  ///
+  /// A duress PIN (Stage 4d) opens nothing: [DuressPinEntered] is thrown,
+  /// and the caller erases everything on the phone. Before, it destroyed
+  /// the vault that set it and opened that vault's decoy.
   ///
   /// A PIN slot written before v3.4 (one hardware HMAC) is written again
   /// under the current key once it has opened: the container gets its
@@ -545,10 +568,16 @@ class VaultContainer {
       final keys = await session._derive(pin);
       try {
         final hit = await session._findPinRecord(keys);
+        // Always looked for, so that every guess costs the same.
+        final duress = await session._findDuressSlot(keys);
+        if (duress != null) CryptoPrimitives.wipe(duress.$2);
         if (hit == null) {
-          // A duress PIN: destroys the vault that set it, opens its decoy.
-          final duress = await session._findDuressSlot(keys);
-          if (duress == null && onNoMatch != null) {
+          if (duress != null) {
+            keys.wipe();
+            await session.close();
+            throw const DuressPinEntered();
+          }
+          if (onNoMatch != null) {
             // A stop code set before or after the upgrade: either tag.
             for (final kek in keys.all) {
               try {
@@ -557,16 +586,12 @@ class VaultContainer {
             }
           }
           keys.wipe();
-          if (duress == null || !await session._executeDuress(duress.$1, duress.$2)) {
-            await session.close();
-            // Only the pre-3.4 key could be tried: whether this PIN opens a
-            // slot under the current key can't be known. An error, not "no".
-            final unknown = session._hwUnknown;
-            if (unknown != null) throw unknown;
-            return null;
-          }
-          session.openedByDuress = true;
-          return session;
+          await session.close();
+          // Only the pre-3.4 key could be tried: whether this PIN opens a
+          // slot under the current key can't be known. An error, not "no".
+          final unknown = session._hwUnknown;
+          if (unknown != null) throw unknown;
+          return null;
         }
         if (hit.rewrite && !crypto.legacyWrites && session._hwUnknown == null) {
           try {
@@ -588,6 +613,25 @@ class VaultContainer {
     } catch (_) {
       await session.close();
       rethrow;
+    }
+  }
+
+  /// Tests only: whether the duress slot [duressPin] opens holds the key of
+  /// the vault [pin] opens (it did before Stage 4d; it holds random bytes
+  /// since).
+  Future<bool> debugDuressIsVaultKey(Uint8List pin, Uint8List duressPin) async {
+    final session = await _openSession();
+    try {
+      final a = await session._derive(pin);
+      final hit = await session._findPinRecord(a);
+      a.wipe();
+      final b = await session._derive(duressPin);
+      final d = await session._findDuressSlot(b);
+      b.wipe();
+      if (hit == null || d == null) throw StateError('no such PIN');
+      return samePin(hit.vk, d.$2);
+    } finally {
+      await session.close();
     }
   }
 
@@ -858,14 +902,12 @@ class VaultSession {
   /// phone recorded for this vault (see RollbackGuard).
   bool rolledBack = false;
 
-  /// This session was opened by a duress PIN: the vault that set it has
-  /// just been destroyed. Kept in memory only, for the clean-up that
-  /// follows (what that vault left running while locked); never stored,
-  /// and never shown.
-  bool openedByDuress = false;
-
   /// This vault's commit number. Internal: not for display.
   int get generation => _r.gen;
+
+  /// Tests: how many times the duress slots were tried (every guess tries
+  /// them, whatever opened).
+  static int debugDuressScans = 0;
 
   /// Which of the four records this vault is. Internal: not for display.
   int get recordIndex => _r.record;
@@ -886,10 +928,27 @@ class VaultSession {
   /// vault set up alone always has; a decoy has, unless it's three deep).
   bool get canManageDecoy => _r.index.spares.isNotEmpty || hasDecoy;
 
-  /// Whether a duress PIN is set (it opens this vault's decoy and destroys
-  /// this vault).
+  /// Whether a duress PIN is set (Stage 4d: typed at the lock screen it
+  /// erases everything on the phone, and opens nothing).
   bool get hasDuressPin => _r.index.extras[duressKey] == true;
   static const String duressKey = 'duress';
+
+  /// Set when the duress PIN was set by Stage 4d or later: its slot holds
+  /// no vault key. A duress PIN set earlier holds this vault's key (it
+  /// opened the vault to destroy it) until it is set again.
+  static const String duressEraseKey = 'duress.erase';
+
+  /// A duress PIN set before Stage 4d, whose new meaning the vault has not
+  /// yet said (once, inside the vault; [duressNoticeSeen]).
+  bool get duressNoticeDue =>
+      hasDuressPin && _r.index.extras[duressEraseKey] != true && _r.index.extras[duressNoticeKey] != true;
+  static const String duressNoticeKey = 'duress.notice';
+
+  /// The notice of the duress PIN's new meaning was read.
+  Future<void> duressNoticeSeen() => _locked(() async {
+        _r.index.extras[duressNoticeKey] = true;
+        await _commit(_r);
+      });
 
   Future<int> get capacityBytes async => await _raf.length();
 
@@ -1038,9 +1097,10 @@ class VaultSession {
   /// kept copy) and flushed; then the index is committed, with the
   /// original's key gone; only then are the original's chunks overwritten.
   ///
-  /// Refused ([ReleaseRefusedException]) in a session opened by a duress
-  /// PIN, or one whose vault file was found rolled back ([rolledBack]): in
-  /// either, nothing on the phone should be given up.
+  /// Refused ([ReleaseRefusedException]) in a session whose vault file was
+  /// found rolled back ([rolledBack]): nothing on the phone should be given
+  /// up then. (Until Stage 4d also in a session opened by a duress PIN; a
+  /// duress PIN now opens nothing.)
   ///
   /// It doesn't take the caller's word that [rl] describes this content:
   /// first, inside the same lock as the release, the original is read and
@@ -1051,7 +1111,6 @@ class VaultSession {
   /// for good.) This reads and decrypts the whole original once more.
   Future<IndexEntry> release(String id, ReleasedRecord rl, {required Uint8List macKey, KeptCopy? preview}) {
     return _locked(() async {
-      if (openedByDuress) throw ReleaseRefusedException('the vault was opened by a duress PIN');
       if (rolledBack) throw ReleaseRefusedException('the vault file was found rolled back');
       final root = _r;
       final idx = root.index.entries.indexWhere((e) => e.item.id == id);
@@ -1702,10 +1761,7 @@ class VaultSession {
         }
       }
       root.index.extras[standInDecoyKey] = shown;
-      if (!shown) {
-        root.index.extras.remove(standInDecoyKey);
-        root.index.extras.remove(duressKey);
-      }
+      if (!shown) root.index.extras.remove(standInDecoyKey);
       await _commit(root);
     });
   }
@@ -1728,8 +1784,6 @@ class VaultSession {
       final decoy = _decoy;
       final chunks =
           decoy.selfAndDescendants.expand((v) => v.usedChunks).toList()..sort();
-      // The duress PIN opens this decoy: it goes with it.
-      if (hasDuressPin) await _clearDuressSlot(root);
       // First make every PIN below this vault stop working, so a crash at
       // any later point can't leave an openable vault this one no longer
       // protects. Superblocks stay until the unlink is committed (this vault
@@ -1788,37 +1842,42 @@ class VaultSession {
 
   // ─── Duress PIN ─────────────────────────────────────────────────
 
-  /// Sets (or replaces) the duress PIN. Entered on the lock screen it opens
-  /// this vault's decoy, and this vault is destroyed first: its PIN slot,
-  /// superblocks and index (with every file key) are overwritten, so
-  /// nothing in it can be opened again, with any PIN or code. The decoy
-  /// then takes over this vault's space. Needs a decoy.
+  /// Sets (or replaces) the duress PIN (Stage 4d). Typed at the lock screen
+  /// it opens nothing: everything on the phone is erased (every vault in
+  /// the container, decoys included; see VaultService.eraseEverything).
+  /// Any vault may set one; no decoy is needed.
+  ///
+  /// The slot holds 32 random bytes sealed under the duress PIN's key: only
+  /// whether it opens matters. (Before Stage 4d it held this vault's key,
+  /// and needed a decoy to open in its place.) The PIN must open nothing
+  /// else, as any new PIN.
   Future<void> setDuressPin(Uint8List pin) {
     return _locked(() async {
       final root = _r;
-      // A vault showing the stand-in decoy shows a duress PIN too (so the
-      // two can't be told apart), but its slot stays random: there's no
-      // decoy for it to open.
-      final standIn = !hasDecoy && root.index.extras[standInDecoyKey] == true;
-      if (!standIn) _decoy; // throws if there's none
       _crypto.checkNewPin(pin);
       final keys = await _derive(pin);
       try {
         if (await _pinInUse(keys, ownDuress: root.record)) throw CredentialInUseException();
         final kek = await _writeKey(keys);
-        if (!standIn) {
-          final sealed = await CryptoPrimitives.seal(kek, root.vk, _aadDuress(root.record));
-          _writeAt(ContainerLayout.recordOffset(root.record) + ContainerLayout.duressSlotOffset, sealed);
-          await _raf.flush();
-        }
+        // Tests' legacy writes make the slot an earlier version made.
+        final marker = _crypto.legacyWrites
+            ? Uint8List.fromList(root.vk)
+            : CryptoPrimitives.randomBytes(CryptoPrimitives.keyLen);
+        final sealed = await CryptoPrimitives.seal(kek, marker, _aadDuress(root.record));
+        CryptoPrimitives.wipe(marker);
+        _writeAt(ContainerLayout.recordOffset(root.record) + ContainerLayout.duressSlotOffset, sealed);
+        await _raf.flush();
       } finally {
         keys.wipe();
       }
       root.index.extras[duressKey] = true;
+      root.index.extras.remove(duressNoticeKey);
       if (_crypto.legacyWrites) {
         root.index.extras.remove(duressV2Key);
+        root.index.extras.remove(duressEraseKey);
       } else {
         root.index.extras[duressV2Key] = true;
+        root.index.extras[duressEraseKey] = true;
       }
       await _commit(root);
     });
@@ -1836,11 +1895,15 @@ class VaultSession {
     await _raf.flush();
     v.index.extras.remove(duressKey);
     v.index.extras.remove(duressV2Key);
+    v.index.extras.remove(duressEraseKey);
+    v.index.extras.remove(duressNoticeKey);
   }
 
-  /// The record whose duress slot opens with one of [keys], and that
-  /// vault's key. Tries every record with every key, like [_findPinRecord].
+  /// The record whose duress slot opens with one of [keys], and what the
+  /// slot held (a vault key if set before Stage 4d; random bytes since).
+  /// Tries every record with every key, like [_findPinRecord].
   Future<(int, Uint8List)?> _findDuressSlot(PinKeys keys) async {
+    debugDuressScans++;
     (int, Uint8List)? hit;
     for (var r = 0; r < ContainerLayout.recordCount; r++) {
       final raw = _readAt(
@@ -1859,40 +1922,6 @@ class VaultSession {
       }
     }
     return hit;
-  }
-
-  /// The duress PIN of [victim] was entered: destroy it and open its decoy
-  /// in its place, with all of its space. False (nothing changed) if it has
-  /// no decoy that loads.
-  Future<bool> _executeDuress(int victim, Uint8List vk) {
-    return _locked(() async {
-      final h = await _loadVault(victim, vk, depth: 0);
-      CryptoPrimitives.wipe(vk);
-      if (h.children.isEmpty) {
-        h.wipe();
-        return false;
-      }
-      final d = h.children.first;
-      final total = await _raf.length() ~/ ContainerLayout.chunkSize;
-      // The space the victim could use: below its ceiling, or the whole
-      // file if it grew the file right from its ceiling.
-      final g = h.index.grownFrom;
-      final region = g != null && g <= h.index.ceiling ? total : h.index.ceiling;
-      // Destroy first: the record (PIN, duress, superblocks), then the index
-      // (every file key). The files' chunks are now noise, free for reuse.
-      await _fillRandom(ContainerLayout.recordOffset(victim), ContainerLayout.recordSize);
-      await _raf.flush();
-      await _shredAfterCommit(h.indexExtents);
-      h.children.clear();
-      h.wipe();
-      _root = d;
-      d.index.ceiling = max(d.index.ceiling, region);
-      d.index.grownFrom = null;
-      // The victim's record is free now too.
-      d.index.spares = [...d.index.spares, victim]..shuffle(Random.secure());
-      await _commit(d);
-      return true;
-    });
   }
 
   /// Whether [kek] opens a PIN slot, or a duress slot other than
@@ -1993,7 +2022,6 @@ class VaultSession {
   /// encrypted under a key that's forgotten, and get reused over time.
   Future<void> _removeDamagedDecoy(_OpenVault root) async {
     final link = root.damaged.first;
-    if (hasDuressPin) await _clearDuressSlot(root);
     // Any decoy inside it can't be seen either: all the records this vault
     // gave away go.
     if (!root.index.spares.contains(link.record)) root.index.spares.add(link.record);

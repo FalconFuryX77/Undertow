@@ -28,6 +28,10 @@ abstract class DeviceBinding {
 
   /// What one round of [chain] costs on this phone (measured now).
   Future<Duration> measureRound();
+
+  /// Whether the keys a vault depends on exist (Stage 4d). Makes none. A
+  /// container with no such key is an erased one (see VaultState).
+  Future<bool> keysPresent();
 }
 
 /// How many rounds of [DeviceBinding.chain] a PIN guess costs: about
@@ -101,6 +105,9 @@ class AndroidDeviceBinding implements DeviceBinding {
     final ns = await _call<int>('hwMeasure', {}, (o) => o != null && o > 0);
     return Duration(microseconds: (ns / 1000).ceil());
   }
+
+  @override
+  Future<bool> keysPresent() => _call<bool>('keysPresent', {}, (o) => o != null);
 }
 
 /// Fallback for platforms without a native implementation (desktop,
@@ -142,6 +149,9 @@ class SoftwareDeviceBinding implements DeviceBinding {
     await chain(Uint8List(32), 64);
     return Duration(microseconds: (sw.elapsedMicroseconds / 64).ceil());
   }
+
+  @override
+  Future<bool> keysPresent() async => _secret != null || await _storage.read(key: _storageKey) != null;
 }
 
 Future<Uint8List> _softChain(Uint8List key, Uint8List input, int rounds) async {
@@ -169,11 +179,14 @@ class FixedDeviceBinding implements DeviceBinding {
     : secret = secret ?? Uint8List(32);
 
   @override
-  Future<Uint8List> bind(Uint8List input) =>
-      CryptoPrimitives.hmacSha256(secret, input);
+  Future<Uint8List> bind(Uint8List input) {
+    present = true; // as the keystore makes a key on first use
+    return CryptoPrimitives.hmacSha256(secret, input);
+  }
 
   @override
   Future<Uint8List> chain(Uint8List input, int n) async {
+    present = true;
     rounds.add(n);
     final key = await CryptoPrimitives.hmacSha256(secret, utf8.encode('db1'));
     try {
@@ -185,6 +198,20 @@ class FixedDeviceBinding implements DeviceBinding {
 
   @override
   Future<Duration> measureRound() async => perRound;
+
+  /// Whether its "hardware keys" exist ([forget] deletes them).
+  bool present = true;
+
+  /// As the eraser deletes the phone's keys: a new secret from now on, so
+  /// nothing made with the old one opens.
+  void forget() {
+    present = false;
+    final r = CryptoPrimitives.randomBytes(secret.length);
+    secret.setRange(0, secret.length, r);
+  }
+
+  @override
+  Future<bool> keysPresent() async => present;
 }
 
 DeviceBinding defaultDeviceBinding() =>

@@ -6,11 +6,39 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../vault/crypto_primitives.dart';
+import '../vault/eraser.dart';
 import '../vault/platform_keys.dart';
 import '../sync/outbox.dart';
 import '../vault/rollback_guard.dart';
 import 'security_channel_service.dart';
 import '../vault/vault_container.dart';
+
+/// What the app holds on this phone (Stage 4d), as the cover sees it.
+///
+/// - [none]: no container. A fresh install (or one whose data was
+///   cleared): the app starts at setup.
+/// - [setUp]: a container, and the hardware keys it needs. The cover; its
+///   hidden entrance leads to the PIN screen.
+/// - [erased]: a container, but none of the hardware keys (`db0`, `db1`).
+///   Left by the eraser: the container is random bytes of the same size
+///   and no PIN can open it, on any phone. The cover only: the hidden
+///   entrance does nothing and setup is not offered. Clearing the app's
+///   data or reinstalling gives [none].
+///
+/// Nothing is stored to say "erased": it is read from what the eraser had
+/// to leave anyway (the random container) and what it had to delete (the
+/// keys). Someone looking at the files sees what a set-up phone shows: a
+/// container of random-looking bytes. The difference is only in the
+/// phone's keystore, which a forensic tool with access to it can list.
+enum VaultState { none, setUp, erased }
+
+/// Everything was erased (by the duress PIN, or from inside a vault): the
+/// app is only the cover now.
+class PhoneErasedException implements Exception {
+  const PhoneErasedException();
+  @override
+  String toString() => 'PhoneErasedException';
+}
 
 /// App-wide owner of the vault container and the currently unlocked session.
 ///
@@ -82,6 +110,28 @@ class VaultService {
 
   Future<bool> isSetUp() async => (await containerFile()).exists();
 
+  /// See [VaultState]. Asks the keystore whether the keys exist; makes none.
+  /// If the keystore does not answer, a container counts as set up (never
+  /// as erased: that would hide a vault that is there).
+  Future<VaultState> state() async {
+    if (!await isSetUp()) return VaultState.none;
+    try {
+      return await crypto.binding.keysPresent() ? VaultState.setUp : VaultState.erased;
+    } catch (_) {
+      return VaultState.setUp;
+    }
+  }
+
+  /// Erases everything on this phone (Stage 4d): every vault in the
+  /// container (decoys included), the hardware keys, waiting recordings,
+  /// the upload queue, previews and caches (see Eraser.kt). The open vault
+  /// is closed first. Completes once nothing can be read any more; the rest
+  /// of the work goes on behind (and finishes at the next start).
+  Future<void> eraseEverything() async {
+    await lock();
+    await PhoneEraser.erase();
+  }
+
   Future<VaultContainer> _container() async =>
       VaultContainer(await containerFile(), crypto);
 
@@ -110,9 +160,23 @@ class VaultService {
   /// upload queue checks (and if so wipes itself). Replaced in tests.
   Future<void> Function(Uint8List stopTag) onWrongPin = (tag) => const PlatformOutbox().stopIfMatches(tag);
 
+  /// Throws [PhoneErasedException] after a duress PIN (Stage 4d): it opens
+  /// nothing, and everything on the phone has been erased.
   Future<VaultSession?> unlockWithPin(Uint8List pin) async {
     await lock();
-    final s = await (await _container()).unlockWithPin(pin, onNoMatch: onWrongPin);
+    final VaultSession? s;
+    try {
+      s = await (await _container()).unlockWithPin(pin, onNoMatch: onWrongPin);
+    } on DuressPinEntered {
+      try {
+        await PhoneEraser.erase();
+      } catch (_) {
+        // The eraser stopped part-way (the keystore refused, say): it left
+        // its flag, and the next start finishes it before anything can open
+        // the container. The app goes to the cover all the same.
+      }
+      throw const PhoneErasedException();
+    }
     _session = s;
     if (s != null) {
       await SecurityChannelService.setVaultOpen(true);

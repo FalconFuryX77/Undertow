@@ -616,7 +616,6 @@ class VaultSync {
       !keepSettings(s).hold &&
       !alarms(s).any((a) => holdKinds.contains(a.kind)) &&
       !startOverPending(s) &&
-      !s.openedByDuress &&
       !s.rolledBack;
 
   /// After an online backup with the full login, in its lock: released

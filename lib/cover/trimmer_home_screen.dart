@@ -99,6 +99,10 @@ class _TrimmerHomeScreenState extends State<TrimmerHomeScreen> {
     _lastTap = now;
     if (_taps < 3) return;
     _taps = 0;
+    // Erased (Stage 4d): the app is only the cover, and this does nothing.
+    // Not known yet (just after start): nothing either, rather than a guess.
+    final unlock = context.read<UnlockProvider>();
+    if (!unlock.stateKnown || unlock.isErased) return;
     final setUp = context.read<UnlockProvider>().isSetupComplete;
     Navigator.push(
       context,

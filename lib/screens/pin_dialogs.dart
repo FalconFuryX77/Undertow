@@ -86,8 +86,8 @@ class _NewPinDialog extends StatefulWidget {
 }
 
 class _NewPinDialogState extends State<_NewPinDialog> {
-  final _a = PinBuffer();
-  final _b = PinBuffer();
+  final _a = PinBuffer(max: PinPolicy.maxNewLength);
+  final _b = PinBuffer(max: PinPolicy.maxNewLength);
   bool _confirming = false;
   String? _error;
 
@@ -102,7 +102,7 @@ class _NewPinDialogState extends State<_NewPinDialog> {
     if (_a.length < widget.minLength) {
       setState(() {
         _confirming = false;
-        _error = 'Use at least ${widget.minLength} digits.';
+        _error = 'Use ${widget.minLength} to ${PinPolicy.maxNewLength} characters.';
       });
     } else if (!_confirming) {
       setState(() {

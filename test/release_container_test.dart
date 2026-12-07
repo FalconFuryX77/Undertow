@@ -215,26 +215,18 @@ void main() {
     await s.close();
   });
 
-  test('refused in a session opened by a duress PIN and in one found rolled back', () async {
+  test('refused in a session found rolled back (a duress PIN, since Stage 4d, opens no session at all)', () async {
     var s = await newVault();
     await s.importBytes(original, item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
     s.rolledBack = true;
     await expectLater(s.release('v', await recordFor(original), macKey: macKey), throwsA(isA<ReleaseRefusedException>()));
     expect(s.entryById('v')!.isReleased, isFalse);
-    await s.createDecoy(pin: pb('111222'));
     await s.setDuressPin(pb('999000'));
     await s.close();
-
-    // The duress PIN opens the decoy, in a session that gives nothing up.
-    s = await open('999000');
-    expect(s.openedByDuress, isTrue);
-    await s.importBytes(kept, item('d', 'd.jpg', 'image/jpeg', VaultCategory.image));
-    await expectLater(s.release('d', await recordFor(kept), macKey: macKey), throwsA(isA<ReleaseRefusedException>()));
-    expect(s.entryById('d')!.isReleased, isFalse);
-    await s.close();
-    // Opened normally, the same vault may.
-    s = await open('111222');
-    expect((await s.release('d', await recordFor(kept), macKey: macKey)).isReleased, isTrue);
+    await expectLater(open('999000'), throwsA(isA<DuressPinEntered>()));
+    // Opened normally (not rolled back), the same vault may.
+    s = await open('482913');
+    expect((await s.release('v', await recordFor(original), macKey: macKey)).isReleased, isTrue);
     await s.close();
   });
 

@@ -10,7 +10,10 @@ import 'ui.dart';
 /// bytes in one fixed buffer, zeroed as characters are deleted and when the
 /// buffer is cleared or disposed.
 class PinBuffer extends ChangeNotifier {
-  final Uint8List _buf = Uint8List(PinPolicy.maxLength);
+  /// [max]: the most it takes ([PinPolicy.maxNewLength] where a new PIN is
+  /// chosen; the lock screen takes longer ones set earlier).
+  PinBuffer({int max = PinPolicy.maxLength}) : _buf = Uint8List(max);
+  final Uint8List _buf;
   int _len = 0;
 
   int get length => _len;

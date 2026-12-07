@@ -747,9 +747,22 @@ class UploadGate(private val file: File) {
 
 /** WorkManager's entry point for [Outbox.upload]. */
 class OutboxWorker(context: Context, params: WorkerParameters) : Worker(context, params) {
-    override fun doWork(): Result = when (Outbox(applicationContext).upload()) {
-        Outbox.Run.DONE -> Result.success()
-        Outbox.Run.RETRY -> Result.retry()
+    override fun doWork(): Result {
+        // An erase that was interrupted (Stage 4d) is finished first, and
+        // nothing is sent: everything queued is being destroyed.
+        val target = Eraser.OnPhone(applicationContext)
+        if (Eraser.pending(target)) {
+            return try {
+                Eraser(target).run()
+                Result.success()
+            } catch (_: Exception) {
+                Result.retry()
+            }
+        }
+        return when (Outbox(applicationContext).upload()) {
+            Outbox.Run.DONE -> Result.success()
+            Outbox.Run.RETRY -> Result.retry()
+        }
     }
 }
 
