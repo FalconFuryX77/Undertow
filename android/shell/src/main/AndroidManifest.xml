@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A storage shell (docs/SHELLS_DESIGN.md): no permissions asked for,
+         no activity (so no launcher icon), no backup. It only holds one
+         file, opened for the main app through the provider below, which
+         only an app signed with the same key may use. -->
+    <permission
+        android:name="${mainAppId}.permission.PACK"
+        android:protectionLevel="signature" />
+    <application
+        android:label="${label}"
+        android:allowBackup="false"
+        android:hasCode="true">
+        <provider
+            android:name="pack.store.Store"
+            android:authorities="${applicationId}.store"
+            android:exported="true"
+            android:permission="${mainAppId}.permission.PACK" />
+    </application>
+</manifest>

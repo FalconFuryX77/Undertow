@@ -10,6 +10,7 @@ import '../vault/eraser.dart';
 import '../vault/platform_keys.dart';
 import '../sync/outbox.dart';
 import '../vault/rollback_guard.dart';
+import '../vault/shells/android_shells.dart';
 import 'security_channel_service.dart';
 import '../vault/vault_container.dart';
 
@@ -62,7 +63,7 @@ class VaultService {
   VaultService({VaultCrypto? crypto, Future<Directory> Function()? storageDir})
     : crypto =
           crypto ??
-          VaultCrypto(binding: defaultDeviceBinding()),
+          VaultCrypto(binding: defaultDeviceBinding(), shells: defaultShellHost()),
       _dirProvider = storageDir ?? getApplicationSupportDirectory;
 
   VaultSession? get session => (_session?.isOpen ?? false) ? _session : null;

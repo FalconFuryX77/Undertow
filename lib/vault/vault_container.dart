@@ -11,9 +11,14 @@ import 'bulk_crypto.dart';
 import 'crypto_primitives.dart';
 import 'pin_policy.dart';
 import 'platform_keys.dart';
+import 'shells/piece_io.dart';
+import 'shells/piece_sizes.dart';
+import 'shells/piece_store.dart';
+import 'shells/piece_table.dart';
 import 'vault_index.dart';
 
 export 'pin_policy.dart' show PinTooShortException;
+export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo;
 
 /// On-disk layout of the vault container.
 ///
@@ -176,6 +181,11 @@ class VaultCrypto {
   /// containers like the ones those versions left on phones.
   final bool legacyWrites;
 
+  /// Storage shells (Stage 4e, docs/SHELLS_DESIGN.md): where they come
+  /// from (null: none on this platform), and how large pieces may be.
+  final ShellHost? shells;
+  final PieceSizes pieceSizes;
+
   VaultCrypto({
     required this.binding,
     BulkCrypto? bulk,
@@ -184,7 +194,10 @@ class VaultCrypto {
     this.minPinLength = PinPolicy.minLength,
     this.maxPinLength = PinPolicy.maxNewLength,
     this.legacyWrites = false,
-  }) : bulk = bulk ?? defaultBulkCrypto();
+    this.shells,
+    PieceSizes? pieceSizes,
+  })  : bulk = bulk ?? defaultBulkCrypto(),
+        pieceSizes = pieceSizes ?? PieceSizes.production;
 
   /// The keys a PIN can open slots with. [pin] is read, not kept or wiped
   /// (the caller wipes it). [rounds] is the container's hardware cost, or
@@ -643,6 +656,7 @@ class VaultContainer {
       if (!crypto.legacyWrites) {
         try {
           session._rounds = await session._readHwSlot();
+          await session._openPieces();
         } on KeystoreUnavailableException catch (e) {
           // Unknown, not absent: the slot may be there and unreadable just
           // now. Only the pre-3.4 key is tried, nothing is upgraded, and no
@@ -737,7 +751,7 @@ class _OpenVault {
 /// An unlocked vault. Holds the keys in memory until [close] is called.
 class VaultSession {
   final VaultContainer _container;
-  final RandomAccessFile _raf;
+  RandomAccessFile _raf;
   final Uint8List _salt;
   _OpenVault? _root;
   bool _closed = false;
@@ -798,11 +812,23 @@ class VaultSession {
     }
   }
 
+  /// The piece table's key (Stage 4e, SHELLS_DESIGN §3): from the same
+  /// hardware operation as the hardware-cost slot's key.
+  Uint8List? _mapKey;
+
   /// The hardware cost stored in this container, or null if it has none
   /// (written before v3.4, or a copy moved from another phone, whose
   /// hardware key this phone doesn't have).
   Future<int?> _readHwSlot() async {
-    final key = await _hwSlotKey();
+    final input = Uint8List.fromList([..._salt, ...utf8.encode(_hwInfo)]);
+    final mac = await _crypto.binding.chain(input, 1);
+    final Uint8List key;
+    try {
+      key = await CryptoPrimitives.hkdf(mac, salt: _salt, info: _hwInfo);
+      _mapKey = await CryptoPrimitives.hkdf(mac, salt: _salt, info: PieceTable.info);
+    } finally {
+      CryptoPrimitives.wipe(mac);
+    }
     try {
       final sealed = _readAt(_raf, ContainerLayout.hwSlotOffset, ContainerLayout.hwSlotLen);
       final plain = await CryptoPrimitives.tryOpen(key, sealed, utf8.encode(_hwInfo));
@@ -843,6 +869,104 @@ class VaultSession {
   }
 
   Future<PinKeys> _derive(Uint8List pin) => _crypto.derive(pin, _salt, _rounds);
+
+  // ─── Storage shells (Stage 4e, docs/SHELLS_DESIGN.md) ───────────
+
+  /// Before the PIN: if the container has a piece table, its pieces are
+  /// opened and stand in for the file. Throws [ShellsMissingException] if
+  /// more than two shells are missing.
+  Future<void> _openPieces() async {
+    final key = _mapKey;
+    if (key == null) return;
+    final table = PieceTable.read(_raf, key);
+    if (table == null) return;
+    final host = _crypto.shells ?? (throw StateError('this container is spread over storage shells'));
+    _raf = (await PieceStore.open(_raf, table, key, host))!;
+  }
+
+  PieceStore? get _store {
+    final r = _raf;
+    return r is PieceStore ? r : null;
+  }
+
+  /// The vault is spread over storage shells.
+  bool get hasShells => _store != null;
+
+  /// Every piece (the main one first), for the vault's settings; empty
+  /// without shells.
+  List<PieceInfo> get storagePieces => _store?.pieces ?? const [];
+
+  /// Shells that are missing now (at most two, or the vault would not have
+  /// opened).
+  List<int> get lostShells => _store?.lostShells ?? const [];
+
+  /// The piece size for new data shells (the advanced setting), in bytes;
+  /// null: automatic.
+  int? get pieceFillSetting => _r.index.extras[pieceFillKey] as int?;
+  static const String pieceFillKey = 'shells.fill';
+
+  Future<void> setPieceFill(int? bytes) => _locked(() async {
+        if (bytes != null) _crypto.pieceSizes.withFill(bytes); // checks it fits the cap
+        _r.index.extras[pieceFillKey] = bytes;
+        await _commit(_r);
+      });
+
+  /// Installed shells this container doesn't use yet.
+  Future<List<int>> freeShells() async {
+    final host = _crypto.shells;
+    if (host == null) return const [];
+    final used = _store?.table.shells ?? const <int>[];
+    return [for (final s in await host.installed()) if (!used.contains(s)) s];
+  }
+
+  /// How many more shells the vault needs for its next growth step (0 if
+  /// it has room): 3 for the first (parity P and Q, and one data shell).
+  Future<int> shellsNeededToGrow() async {
+    final len = await _raf.length();
+    final step = _crypto.growChunks * ContainerLayout.chunkSize;
+    final store = _store;
+    if (store == null) {
+      return len + step > PieceStore.header + _crypto.pieceSizes.fill ? 3 : 0;
+    }
+    return store.roomLeft >= step ? 0 : max(1, (step - store.roomLeft + _dataFill - 1) ~/ _dataFill);
+  }
+
+  int get _dataFill => _crypto.pieceSizes.withFill(pieceFillSetting ?? _crypto.pieceSizes.fill).fill;
+
+  /// Takes [shells] (installed, unused) into the container: the first time,
+  /// the first two become parity P and Q and the rest data shells; later,
+  /// all become data shells. One table write each time (SHELLS_DESIGN §5).
+  Future<void> attachShells(List<int> shells) => _locked(() async {
+        final host = _crypto.shells ?? (throw StateError('no storage shells here'));
+        final store = _store;
+        if (store != null) {
+          await store.addDataShells(shells, _dataFill);
+          return;
+        }
+        if (shells.length < 2) throw ArgumentError('the first shells need two for parity');
+        final key = _mapKey ?? (throw StateError('the hardware key is not available'));
+        final len = await _raf.length();
+        final mainCapacity = max(_crypto.pieceSizes.fill, len - PieceStore.header);
+        _raf = await PieceStore.create(
+          _raf,
+          key,
+          host,
+          _crypto.pieceSizes,
+          mainCapacity: mainCapacity,
+          p: shells[0],
+          q: shells[1],
+          data: shells.sublist(2),
+          dataCapacity: _dataFill,
+        );
+      });
+
+  /// Rebuilds missing shells into their shell installed again, or into
+  /// another free one. Returns the shells still missing.
+  Future<List<int>> rebuildShells({void Function(double)? onProgress}) => _locked(() async {
+        final store = _store;
+        if (store == null) return const <int>[];
+        return store.rebuild(await freeShells(), onProgress: onProgress);
+      });
 
   /// The key a new PIN slot for [keys] is written under: the current one
   /// (after giving the container a hardware cost, if it had none).
@@ -2063,6 +2187,9 @@ class VaultSession {
     return _locked(() async {
       // Queued before a lock, but not started: don't start.
       if (_closing) throw lockedDuring('copy out');
+      // Not built for a vault spread over shells (SHELLS_DESIGN §9): the
+      // copy would hold only the main piece.
+      if (hasShells) throw UnsupportedError('moving a vault spread over storage pieces');
       final root = _r;
       final code = CryptoPrimitives.randomBytes(16);
       final vaults = [
@@ -2122,6 +2249,18 @@ class VaultSession {
   /// Tests: the vault's allocation restriction while a decoy is damaged.
   ({Set<int>? safe, int safeFrom}) get debugSafeArea => (safe: _r.safe, safeFrom: _r.safeFrom);
 
+  /// Tests: the process ends now (Stage 4e kill tests): the files are
+  /// closed without another write, and the session is unusable.
+  void debugDropFiles() {
+    _closed = true;
+    final r = _raf;
+    if (r is PieceStore) {
+      r.debugDrop();
+    } else {
+      r.closeSync();
+    }
+  }
+
   /// Locks the vault: wipes keys from memory and closes the file.
   Future<void> close() async {
     if (_closing || _closed) return;
@@ -2149,6 +2288,7 @@ class VaultSession {
     _root?.wipe();
     _root = null;
     CryptoPrimitives.wipe(_salt);
+    CryptoPrimitives.wipe(_mapKey);
     await _raf.close();
   }
 
@@ -2592,8 +2732,23 @@ class VaultSession {
     _raf.writeFromSync(bytes);
   }
 
-  Future<void> _fillRandom(int offset, int length) =>
-      _crypto.bulk.fillRandom(_raf, _container.file, offset, length);
+  Future<void> _fillRandom(int offset, int length) async {
+    final store = _store;
+    if (store != null) {
+      return store.fillRandom(
+        offset,
+        length,
+        (o, n) => _crypto.bulk.fillRandom(store.main, _container.file, o, n),
+        CryptoPrimitives.randomFill,
+      );
+    }
+    // No piece is ever larger than the cap (Stage 4e): the main file stops
+    // at its fill, and grows on only into shells.
+    if (offset + length > PieceStore.header + _crypto.pieceSizes.fill && offset + length > await _raf.length()) {
+      throw const NeedsMoreShellsException(3);
+    }
+    return _crypto.bulk.fillRandom(_raf, _container.file, offset, length);
+  }
 
   /// Keeps chunks that were just freed (and are about to be shredded) out
   /// of allocation for the rest of this operation. Without this the index

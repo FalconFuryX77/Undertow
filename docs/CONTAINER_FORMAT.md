@@ -58,6 +58,8 @@ Chunk 0 (header, 65536 bytes)
   0x8040  hardware-cost slot  92 bytes   seal(K_hw, [1, n (u32 BE), 0…], aad="sv/hw-slot")  (§4)
   0x809C  (random)      to end of chunk
   0x9000  transfer slot 2076 bytes   only in a copy made to move the vault (§8.4)
+  0xA000  piece table A 4096 bytes   only in a vault spread over storage shells (§14)
+  0xB000  piece table B 4096 bytes   the same, the other copy
 
 Record r (8192 bytes, at 0x40 + r·8192)
   +0      PIN slot         60 bytes   seal(KEK_pin, VK, aad=[0x01, r])
@@ -475,6 +477,7 @@ into every folder and find it gone):
 | Where | What | Versions | After an erase |
 |---|---|---|---|
 | `files/thumbnails.cache` | the container | all | overwritten, kept at its size |
+| Storage shells (other apps, Stage 4e) | parts of the container and its parity (SHELLS_DESIGN.md) | Stage 4e | every installed shell signed with the app's key: overwritten in place, kept at its size (step SHELLS); the apps stay installed |
 | `files/thumbnails.cache.tmp` | a container being made | all | erased |
 | `files/thumbnails.cache.move` | a vault being moved in: its transfer code opens it without this phone's keys | since moving vaults in | erased (missed by the first Stage 4d build, which erased a list of names) |
 | `files/thumbnails.idx`, `.tmp` | rollback state, sealed under `db0` | since rollback detection | erased |
@@ -509,3 +512,15 @@ vault on the phone could not be opened anyway (the keys are gone); the
 backup can still be restored: clear the app's data (or reinstall), and
 restore at setup with the recovery code. Nothing in the app says this, on
 purpose: an erased phone must not differ from it.
+
+## 14. Storage shells (Stage 4e)
+
+A vault larger than the main piece is spread over other apps (shells),
+with dual parity: see [SHELLS_DESIGN.md](SHELLS_DESIGN.md). The container
+format above is unchanged: its bytes are cut into pieces underneath it, and
+a piece table in chunk 0 (0xA000 and 0xB000) says where each is. Without
+shells both table slots are random bytes and the file is the whole
+container, as before. The main file never grows past 3 GB of data (3 GB
+plus chunk 0); a vault that needs more asks for shells. Versions before
+Stage 4e can't open a vault spread over shells (they read only the main
+file).

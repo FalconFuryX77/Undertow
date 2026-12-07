@@ -30,6 +30,13 @@
          photo picker and saved through MediaStore.) -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+    <!-- Storage shells (docs/SHELLS_DESIGN.md §6): installing them (Android
+         asks the user each time, and once allows this app to install apps),
+         and the signature permission that guards their file. Visible to
+         anyone who reads this manifest. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <permission android:name="${applicationId}.permission.PACK" android:protectionLevel="signature"/>
+    <uses-permission android:name="${applicationId}.permission.PACK"/>
     <application
         android:label="Video Trimmer"
         android:name="${applicationName}"
@@ -134,5 +141,16 @@
         <!-- Tor mode asks Orbot itself where its proxy is, and checks it is
              the Orbot seen before by its signing certificate (TorProxy.kt). -->
         <package android:name="org.torproject.android"/>
+        <!-- The storage shells (Shells.kt), to see whether each is installed. -->
+        <package android:name="${applicationId}.fx"/>
+        <package android:name="${applicationId}.codecs"/>
+        <package android:name="${applicationId}.filters"/>
+        <package android:name="${applicationId}.fonts"/>
+        <package android:name="${applicationId}.stickers"/>
+        <package android:name="${applicationId}.transitions"/>
+        <package android:name="${applicationId}.music"/>
+        <package android:name="${applicationId}.titles"/>
+        <package android:name="${applicationId}.overlays"/>
+        <package android:name="${applicationId}.presets"/>
     </queries>
 </manifest>
