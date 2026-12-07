@@ -108,6 +108,28 @@ Security-relevant changes are marked **security**.
 - Checked on the emulator with 8 MiB pieces (`tool/shells_test.sh`); not
   on a real phone, with a release build or at the production sizes.
 
+## Stage 5 (unreleased): nothing telling inside the app file
+
+- **security** A text search of the app file (`strings`, or a scanner
+  looking for words) no longer finds what the app is. The texts that say
+  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 435 of them
+  in Dart and Kotlin) are kept XOR-ed with a key made fresh at each
+  release build and decoded when shown (`tool/texts.py`, from readable
+  `texts.txt` files). Release builds obfuscate Dart names
+  (`tool/build_release.sh`; keep the symbol files with each release) and
+  run from a neutral path so the build folder's name does not get in.
+  Internal names are neutral: method channels (`app.media/...`), the
+  shells' asset folder, enum names, and the Kotlin package
+  (`com.videotrimmer.local`, the same as the app's id, which does not
+  change). `tool/apk_words_test.sh` checks a built APK: 1,953 hits in the
+  last release-mode build before this change, none after, with an
+  allow-list of library and engine names that every app carries, each
+  with its reason. This stops a casual look, not an analyst: the key is in
+  the app and the app shows every text.
+- After updating, set the assistant-button trigger again if you used it
+  (Android names it by the class that moved), choose your launcher skin
+  again (it returns to Pictures), and re-add a home-screen shortcut.
+
 ## Stage 4d (unreleased): erasing a phone remotely
 
 - **security** When you revoke another phone (after a restore, from the

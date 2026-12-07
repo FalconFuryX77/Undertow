@@ -38,14 +38,24 @@ it can't update a real install.
 3. Build:
 
    ```bash
-   flutter build apk --release --split-per-abi
-   flutter build apk --release
+   tool/build_release.sh --split-per-abi
+   tool/build_release.sh
    ```
 
    The first gives one APK per processor type (`arm64-v8a` is right for
    almost every phone from the last eight years), the second a universal
-   one.
-4. Check the signature and the package:
+   one. The script is `flutter build apk --release` with three additions,
+   so that a casual look inside the file shows nothing of what the app is:
+   the app's telling texts get a fresh key (`tool/texts.py gen`; the
+   regenerated `texts.g.dart` files need not be committed), Dart names are
+   obfuscated, and the build runs from a neutral path (a mapped drive
+   letter on Windows), because one generated file goes in under its full
+   path. **Keep `build/symbols/<version>/` with the release**: without it
+   an error report from that build can't be read.
+4. Check that the file says nothing: `tool/apk_words_test.sh
+   build/app/outputs/flutter-apk/app-release.apk` (and each per-ABI APK)
+   must find nothing.
+5. Check the signature and the package:
 
    ```bash
    apksigner verify --print-certs build/app/outputs/flutter-apk/app-release.apk
@@ -53,8 +63,8 @@ it can't update a real install.
    ```
 
    The certificate's SHA-256 must be the one above, the package
-   `com.videotrimmer.local`, the label "Video Trimmer".
-5. Name the files `Undertow-vX.Y.Z-<abi>.apk` and write their SHA-256s to
+   `com.videotrimmer.local`, the label "Pictures".
+6. Name the files `Undertow-vX.Y.Z-<abi>.apk` and write their SHA-256s to
    `SHA256SUMS.txt`.
 
 An organisation that wants its own identity can build with
