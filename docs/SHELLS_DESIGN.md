@@ -78,9 +78,8 @@ its capacity (changing it would mean moving gigabytes).
 **When shells start.** The main piece never grows past its fill. A vault
 that needs more room without enough shells installed stops growing and
 says so ("This vault needs more room"); the import is refused, nothing is
-lost. From 2 GB on (the owner's "over about 2 GB") the vault's settings
-suggest adding storage pieces ahead of time, so the first refusal is not a
-surprise. Shells installed early stay empty until the main piece is full.
+lost. From 2 GB on (the owner's "over about 2 GB") the Storage pieces screen
+suggests adding them ahead of time (nothing prompts the user elsewhere). Shells installed early stay empty until the main piece is full.
 
 ### 2.2 How much space
 
@@ -315,9 +314,52 @@ included (§9, decisions).
   piece table can't be read: which shell holds what can't be learned from
   the files.
 
-## 9. Status
+## 9. Status (2026-12-07)
 
-Filled in as each part is built: see the stage report. Until the device
-script (`tool/shells_test.sh`) has run, **everything that depends on
-Android** (installing, the launcher, signature checks, file descriptors,
-erasing shells) **is unverified**.
+**Built:** everything in §2 to §7: the parity maths, the split rule and
+cap, the piece table, the piece layer under the container, attaching and
+rebuilding shells, the 10 shell apps bundled in the main APK, installing
+them through Android, the erase step, and Settings > Storage pieces (with
+the piece-size setting). An import refused for lack of room says to add
+storage pieces.
+
+**Checked on this computer** (`flutter test`): every combination of two
+lost pieces rebuilt byte for byte; 7 GB splits 3 + 3 + 1; no piece over the
+cap for any vault size or setting; a vault over shells with every pair of
+shells lost, written while two are missing, rebuilt; three lost refused;
+killed at many points of a write, then two shells lost, still exact (the
+same test with the dirty marks switched off fails); killed while shells are
+first taken in. `EraserShellsTest` (JVM): shells overwritten at their size
+after the keys, a broken shell skipped, killed around the step and
+finished.
+
+**Checked on the emulator** (emulator-5554, `tool/shells_test.sh`, once,
+debug build, cap 8 MiB): only the main app has a launcher entry; a shell
+declares no activity and asks for no permission; a vault of 8 items spread
+over the main piece, 5 data shells and P and Q; two shells uninstalled: it
+opened and read, and once they were installed again it rebuilt them and
+opened whole; killed (kill -9) twice in the middle of writes: it opened
+and read; one shell installed by the app through Android's installer (the
+script tapped "Install", after granting the install switch with `appops`);
+an erase overwrote every shell at its size, and the PIN opened nothing
+after.
+
+**Not built, or limits:**
+- Moving a vault spread over shells to another phone (§8.4 of
+  `CONTAINER_FORMAT.md`) is refused: the copy would hold only the main
+  piece.
+- When more than two shells are missing the vault does not open, and the
+  lock screen treats it like a wrong PIN (a failed attempt); it does not
+  say that pieces are missing.
+- A piece size changed in the setting applies only to shells added later.
+- The stop code does not wipe shells (§7); nor does it touch the vault.
+- The first install needs Android's "Install unknown apps" switch for the
+  app; Play Protect may add its own dialog. Neither was seen on the
+  emulator (the switch was set by the script).
+
+**Not verified:** a release build (shells signed with the release key, the
+signature permission between release-signed apps); a real phone (only the
+emulator, Android image as installed there); the 4 GB production sizes on
+a device (only 8 MiB pieces were used; the cap is checked by unit tests);
+how long a rebuild or an erase of gigabyte shells takes; Play Protect;
+what Settings shows for a shell's size and name.
