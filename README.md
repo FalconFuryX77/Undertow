@@ -42,7 +42,7 @@ SHA-256 of the signing certificate:
 * **Exports you can find and delete.** An export goes where you choose, and the vault lists it (Settings → What I exported), where the copy can be deleted later.
 * **This phone** (Settings): whether a screen lock is set, where the vault's hardware key lives, which apps can read the screen, which keyboard is in use, and how old the security patch is.
 * **Secure delete.** Deleted files and old index copies are overwritten with random data, and their keys are dropped. Flash storage and its file system may write the new bytes elsewhere and keep the old blocks for a while, so the overwrite is a second layer at best; what protects is that the keys are gone.
-* **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. Every lock also ends the app's process, so what can't be wiped (text such as the typed PIN) goes with it; the hidden recorder runs apart and carries on. It also locks on app switch or inactivity, and Android's cloud and device-to-device backups are off.
+* **Lockout & panic.** After 5 failed attempts it locks out for 30 s, doubling each time up to 1 h. A hard shake locks an open vault and wipes the keys from memory. Every lock also ends the app's process, so what can't be wiped (text such as the typed PIN) goes with it; the hidden recorder runs apart and carries on. It also locks on app switch or inactivity (a restore from the backup ends first), and Android's cloud and device-to-device backups are off.
 
 ## Backup ☁️
 

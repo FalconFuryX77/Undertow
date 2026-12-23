@@ -35,7 +35,8 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   }
 
   /// Runs [op] with the vault kept from auto-locking, showing progress.
-  Future<T?> _run<T>(String start, Future<T> Function(void Function(int, int, String)) op) async {
+  /// [restore]: also if the app is left.
+  Future<T?> _run<T>(String start, Future<T> Function(void Function(int, int, String)) op, {bool restore = false}) async {
     final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
     setState(() {
@@ -44,7 +45,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
       _progress = start;
     });
     try {
-      return await vault.whileBusy(() => op((done, total, _) {
+      return await (restore ? unlock.whileRestoring<T> : vault.whileBusy<T>)(() => op((done, total, _) {
             unlock.onUserActivity();
             if (mounted && total > 0) setState(() => _progress = '$start ${(done * 100 / total).round()}%');
           }));
@@ -71,7 +72,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   Future<void> _restore(BackupFileHistory f, BackupVersionInfo v) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final title = await _run('Restoring…', (_) => _sync.restoreVersion(session, f, v));
+    final title = await _run('Restoring…', (_) => _sync.restoreVersion(session, f, v), restore: true);
     if (title != null && mounted) {
       sayInVault(context, SnackBar(content: Text('Restored as “$title”.')));
       await _load();

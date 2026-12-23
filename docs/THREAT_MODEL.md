@@ -48,7 +48,7 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
-| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built |
+| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. Leaving the app during a restore from the backup does not cut it off: the vault stays open, its keys in memory, until the restore ends, and then locks if the app is still away. **Until then whoever opens the app finds the vault open, without the PIN.** A hard shake still locks at once with the app on screen; whether Android passes on a shake while the app is in the background has not been checked |
 
 **Residual risk:** someone who watches you open the vault, or who knows this
 app, isn't fooled by the cover. That's what the decoy (A2) is for.

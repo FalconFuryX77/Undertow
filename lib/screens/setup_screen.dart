@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
+import '../models/vault_state.dart' show AccessState;
 import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
@@ -168,13 +169,11 @@ class _SetupScreenState extends State<SetupScreen> {
         CryptoPrimitives.wipe(pin);
       }
 
-      await unlock.onSetupComplete(restoring: _restore);
-      if (!mounted) return;
-      if (_restore) {
+      if (_restore && mounted) {
         _restoreInto = session;
-        await _runRestore(session);
-        return;
+        return await _runRestore(session);
       }
+      await unlock.onSetupComplete();
       _open(session);
     } catch (e) {
       if (mounted) {
@@ -187,8 +186,9 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  /// Brings the backed-up files into [session]. Can be repeated after a
-  /// failure; files already restored aren't fetched again.
+  /// Completes setup, and brings the backed-up files into [session]. Goes on
+  /// if the app is left meanwhile. Can be repeated after a failure; files
+  /// already restored aren't fetched again.
   Future<void> _runRestore(VaultSession session) async {
     final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
@@ -210,14 +210,12 @@ class _SetupScreenState extends State<SetupScreen> {
     }
 
     try {
-      final RestoreSummary r;
-      try {
-        r = await vault.whileBusy(() => sync.status(session).isConnected
+      final r = await unlock.whileRestoring(() async {
+        if (unlock.state != AccessState.open) await unlock.onSetupComplete();
+        return sync.status(session).isConnected
             ? sync.restoreMissing(session, onProgress: progress)
-            : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress));
-      } finally {
-        unlock.lockIfLeft();
-      }
+            : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress);
+      });
       _code.clear();
       if (!mounted) return;
       if (!vault.isStillOpen(session)) return _open(session);

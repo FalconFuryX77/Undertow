@@ -41,9 +41,15 @@ Security-relevant changes are marked **security**.
   that could not work. The app now goes to its cover, as after any lock.
 - **security** If the app was left while a new vault or a move in was still
   being made, the vault opened behind the user's back and stayed open until
-  the inactivity lock. It is now made to the end and then locked at once; a
-  restore begun that way runs to its end first. Coming back to the app, also
-  from a system picker, no longer counts as leaving it.
+  the inactivity lock. It is now made to the end and then locked at once.
+  Coming back to the app, also from a system picker, no longer counts as
+  leaving it.
+- A restore from the backup (at setup, "Restore files from the backup", or
+  one version of a file) is no longer cut off when the app is left. The
+  vault stays open for it and locks when it ends, or stays open if the user
+  is back by then. A panic lock still stops a restore at once. **Until it
+  ends, whoever opens the app finds the vault open, without the PIN.** Not
+  measured yet: how long Android itself lets the app go on once it is left.
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

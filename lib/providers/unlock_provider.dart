@@ -121,7 +121,7 @@ class UnlockProvider extends ChangeNotifier {
   int _suppressAutoLock = 0;
   bool _backgrounded = false;
 
-  bool get _shouldLockInBackground => _autoLockOnSwitch && _suppressAutoLock == 0;
+  bool get _shouldLockInBackground => _autoLockOnSwitch && _suppressAutoLock == 0 && !_restoring;
 
   Timer? _suppressedPauseTimer;
 
@@ -148,6 +148,25 @@ class UnlockProvider extends ChangeNotifier {
       return await op();
     } finally {
       _suppressAutoLock--;
+    }
+  }
+
+  /// The vault a restore from the backup is running into.
+  VaultSession? _restoringInto;
+
+  bool get _restoring => _vault.isStillOpen(_restoringInto);
+
+  /// Runs [op], a restore from the backup into the open vault, to its end
+  /// even if the app is left, which would otherwise lock the vault and cut
+  /// it off. If the app is still away then, the vault is locked at once. A
+  /// panic lock stops it.
+  Future<T> whileRestoring<T>(Future<T> Function() op) async {
+    final into = _restoringInto = _vault.session;
+    try {
+      return await _vault.whileBusy(op);
+    } finally {
+      if (identical(_restoringInto, into)) _restoringInto = null;
+      lockIfLeft();
     }
   }
 
@@ -478,20 +497,19 @@ class UnlockProvider extends ChangeNotifier {
   /// For the end of work that goes on when the app is left (a vault being
   /// made, moved in or restored): locks, as leaving the app would have done,
   /// if the app is still away. A screen of the system that the app opened
-  /// itself ([withoutAutoLock]) does not count.
+  /// itself ([withoutAutoLock]) does not count, and a restore ends first
+  /// ([whileRestoring]).
   void lockIfLeft() {
     if (_backgrounded && _shouldLockInBackground && _vault.isUnlocked) lockVault();
   }
 
   /// Called when setup has created the vault. The new vault is left
   /// unlocked; the setup screen navigates into it itself. If the app has
-  /// been left meanwhile, the vault is locked. Not before a restore
-  /// ([restoring]), which a lock would cut off: it calls [lockIfLeft] at
-  /// its end.
-  Future<void> onSetupComplete({bool restoring = false}) async {
+  /// been left meanwhile, the vault is locked ([lockIfLeft]).
+  Future<void> onSetupComplete() async {
     _vaultState = InstallState.setUp;
     _stateKnown = true;
-    if (!restoring) lockIfLeft();
+    lockIfLeft();
     if (_vault.isUnlocked) {
       await _onSuccessfulUnlock(announce: false);
     } else {
