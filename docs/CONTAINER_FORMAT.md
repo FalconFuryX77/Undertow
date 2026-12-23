@@ -225,11 +225,12 @@ The item id, the position and the last-chunk flag are all authenticated, so
 a reader detects any flipped bit, any chunk swapped in from another file,
 reordering, or truncation, and refuses the file.
 
-### 7.1 Released entries (Stage 4c, format only)
+### 7.1 Released entries (Stage 4c)
 
 The container can hold an item whose original is only in the backup: a
-*released* entry. Nothing in the app releases anything yet; this section
-describes what the index can now hold.
+*released* entry. "Keep on this phone" makes them (off by default,
+[SYNC_DESIGN.md](SYNC_DESIGN.md) §8.2); this section describes what the
+index holds.
 
 Such an entry has no `k`; `b` is still the original's length, and `x` lists
 the chunks of a small copy kept in its place (empty if none was kept). It
@@ -496,7 +497,7 @@ into every folder and find it gone):
 | `Android/data/<app>/files/Download` (shared storage) | decrypted exports | v3.0 to v3.3 | erased (missed by the first Stage 4d build) |
 | `Android/data/<app>/cache` | nothing the app writes | — | erased |
 | Exports since v3.4 | decrypted copies in folders the user chose | since v3.4 | out of reach; the vault's list of them goes with the vault |
-| `Movies/Video Trimmer` | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
+| `Movies/Clips` (before Stage 5: `Movies/Video Trimmer`) | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
 | The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
 | The keystore | `rc2`, the waiting receipt's key (an erase by an order only) | Stage 4d | kept by the key step; deleted with `no_backup/tr` |
 | The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |

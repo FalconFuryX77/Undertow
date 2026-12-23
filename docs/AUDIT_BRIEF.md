@@ -93,7 +93,7 @@ Added in the stages since v3.4, all unreleased:
 
 ## Where to look
 
-`android/…` below is `android/app/src/main/kotlin/com/example/gesture_unlock/`.
+`android/…` below is `android/app/src/main/kotlin/com/videotrimmer/local/`.
 
 | Area | Code | What to attack |
 |---|---|---|
@@ -111,7 +111,7 @@ Added in the stages since v3.4, all unreleased:
 | Isolated renderer | `android/…/PdfRenderService.kt`, `PdfSandbox.kt`, `lib/viewers/pdf_sandbox.dart` | Replies treated as hostile; timeouts |
 | Loopback media stream | `lib/viewers/vault_media_server.dart` | 127.0.0.1 only, random port, 256-bit path, ranges |
 | Exports | `lib/services/export_store.dart` (`ExportLog`), `android/…/ExportWriter.kt` | Decrypted copies outside the vault, and the list of them |
-| Moving a vault | `lib/vault/vault_container.dart` (`exportForTransfer`, `completeTransfer`), `lib/services/vault_mover.dart`, `android/…/FileMover.kt` | Transfer slot under a one-time code; refused for a vault over shells |
+| Moving a vault | `lib/vault/vault_container.dart` (`exportForTransfer`, `completeTransfer`; in parts, for a vault over shells: `exportPartsForTransfer`, `completePartsTransfer`, `MoveParts`), `lib/services/vault_mover.dart`, `android/…/FileMover.kt` | Transfer slot under a one-time code, which also seals the parts' sizes and SHA-256; a wrong, missing or swapped part |
 | The cover and its doors | `lib/cover/` (`door.dart`: `TitleTaps`, `StripDoor`; `cover_settings.dart`: `SecureCoverStore`; `gallery_home_screen.dart`), `android/…/Gallery.kt`, `android/…/Skins.kt` | Silent doors; where the order is kept; launcher aliases |
 | Window protections | `lib/services/security_channel_service.dart`, `android/…/MainActivity.kt` | `FLAG_SECURE` inside the vault only, hidden overlays, keyboard learning |
 | Backup engine | `packages/sync_core/lib/src/` (`engine.dart`: `SyncEngine`, `verifyForRelease`; `piece.dart`: `PieceCodec`; `log.dart`: `verifyLog`; `keys.dart`; `setup.dart`; `orders.dart`; `net.dart`: pinning) | Piece naming, sealing, padding, chain and rollback checks, junk replacement, pruning, pins |

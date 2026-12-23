@@ -2,7 +2,7 @@
 
 One vault spread over several apps on the same phone. This is the design;
 §9 says what of it is built and what has been checked, and where.
-Nothing here has run on a phone yet.
+It has run on the emulator only, never on a real phone.
 
 ## 1. The rules this follows (the owner's decisions)
 

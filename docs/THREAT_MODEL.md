@@ -303,7 +303,7 @@ ISP, state-level monitoring, or a hostile Wi-Fi network.
 
 | Defence | Status |
 |---|---|
-| Release builds accept only `https://` servers (the server needs a TLS proxy in front; the reference stack doesn't include one). The one exception is plain `http://` to the phone's own `127.0.0.1`, which only reaches a server through a USB tunnel and never crosses a network | Built |
+| Release builds accept only `https://` servers (the server needs a TLS proxy in front; the public Compose stack includes one, Caddy). The one exception is plain `http://` to the phone's own `127.0.0.1`, which only reaches a server through a USB tunnel and never crosses a network | Built |
 | Certificate pinning: the server's own key, carried in the address (`#pin=...`, a backup pin for key changes); checked in the TLS handshake by the app and by the locked phone's background sender, also through Tor, before any request, login or token is sent. A mismatch is a distinct error and an alarm, never retried and never queued as "offline" | Built (Stage 4b), when the operator gives a pinned address. Without one the Backup screen says "Not pinned", and anyone who can get a valid certificate for the server's name (a state, a compromised CA) can sit in the middle: they still can't read files, but see what the server sees and can take a login token |
 | A certificate the phone refuses (expired, self-made, wrong name) is reported as such, not as "no network", and not retried with the vault open. The locked phone's sender sends nothing to it, notes it for the vault to show, and tries again later (on this network or the next), so a Wi-Fi login page can't end uploading for good | Built (Stage 4b). Before, it looked like a dropped connection, in the open and from the locked queue |
 | Padded piece sizes, nothing compressed, fewer separate requests (one question per round instead of two) | Built (Stage 4b); see A5 |
@@ -332,8 +332,8 @@ and the device's credentials.
 | Defence | Status |
 |---|---|
 | Devices never hold the recovery secret (shown once when backup is set up); only it can revoke devices or let a revoked one back in | Built |
-| Revocation lists every registered device, so any device the seized phone paired before revocation can be cut off too | Server |
-| Revoking the seized device from another device stops all further server access | Server |
+| Revocation lists every registered device, so any device the seized phone paired before revocation can be cut off too | Built |
+| Revoking the seized device from another device stops all further server access | Built |
 | After a restore, the new phone asks what happens to each other phone: keep, revoke now, or revoke after it has sent what it holds (no full login from then on; its locked queue may finish within at most 14 days, then it is revoked). Nothing is chosen beforehand | Built (Stage 4d) |
 | A revoked phone is told it is revoked (410) and its locked sender stops for good, instead of knocking every 15 minutes for up to 14 days | Built (Stage 4d) |
 | A revoked phone can also be ordered erased, with the recovery code: it erases this app's data (every vault, decoys, waiting recordings, the queue) the next time it reaches the server, locked or open, without its PIN, and sends back a receipt signed with its own key that the new phone checks | Built (Stage 4d). Only a phone that runs the app and reaches the server gets it: off, offline, shielded, force-stopped, stopped with the stop code, opened as a decoy, or not opened online for the "keep listening" days (90 by default), it does not. A copy of the phone made before is out of reach. A receipt means the app did the erase, not that no copy exists. An order can act for 365 days. It can only be ordered together with the revoke: a phone revoked earlier without an order has stopped listening for good |

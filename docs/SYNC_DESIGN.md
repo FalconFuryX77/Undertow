@@ -25,7 +25,7 @@ or seized.
    and a number.
 
 **Non-goals (for now):** real-time collaboration, sharing with other people,
-Tor, iOS background upload, using third-party clouds directly.
+iOS background upload, using third-party clouds directly.
 
 ## 2. Where sync sits
 
@@ -437,7 +437,7 @@ existing secure delete) only after:
 If the vault is locked when this completes, the deletion is applied the next
 time it is unlocked.
 
-**In the sync engine (Stage 4c), with nothing in the app calling it yet:**
+**In the sync engine (Stage 4c), called by "Keep on this phone" (below):**
 `verifyForRelease` answers whether the phone may give up its copy of a
 file, checked at that moment with the device's full login (never the
 locked queue or an upload-only login): this phone's journal has that
@@ -503,7 +503,7 @@ while the phone is in a pocket. The options:
 | **B. Locked outbox** (recommended) | While unlocked, the engine pre-seals pieces and log records into an **outbox** of random-named files. A background uploader holding only a device credential uploads them. It never has SRK or file names | Pending material takes extra storage until sent (the outbox is capped, e.g. 2 GB; overflow waits for an unlock). A forensic examiner (A3) can see that an outbox and a credential exist, and how much is pending, but not which vault it belongs to or what it contains |
 
 The background credential is sealed under a hardware keystore key that needs
-no user authentication (`u0`). An examiner with root can therefore recover the
+no user authentication (`rc0`). An examiner with root can therefore recover the
 server address and device credential. The credential reveals that the phone
 backs up, not how many vaults it has: as built (§9.1), the queue serves one
 vault at a time.
@@ -550,7 +550,7 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   login) is backed up again as a newer version, whose upload replaces the
   junk (§8). The app raises an alarm when there was junk.
 - **Emergency stop**, for a tense moment, without unlocking anything:
-  "Clear cache" in Video Trimmer's menu, or the stop code typed on the lock
+  "Clear cache" in the cover gallery's menu, or the stop code typed on the lock
   screen (it looks like a wrong PIN). Either shreds the queue and its state,
   deletes the keystore key and cancels the job. Nothing in the vault or on
   the server is touched. The vault notices as soon as it's unlocked
@@ -955,7 +955,7 @@ real phone network, and the previews' effect on it.
 | M2 | `sync_core` and automatic backup in the app (mode A). **Done: on change, on unlock, when a network appears, with retries; over Tor through Orbot** |
 | M3 | Restore, recovery code, revocation, key rotation. **Done in the app (restore on a new phone, restore missing files "as of" a time or ignoring revoked phones, devices and revocation, "start over" on a new account with a new recovery code). Pairing by QR code is not built** |
 | M4 | Previews. **Done (§5)** |
-| M5 | Locked outbox (mode B) and offload. **Locked outbox built (§9.1). Offload not built (§8.2)** |
+| M5 | Locked outbox (mode B) and offload. **Done: the locked outbox (§9.1); offload as "Keep on this phone" (Stage 4c, §8.2), off by default** |
 | M6 | Version history UI, pruning, append-only mode; measurements published. **Done (§12, §14)** |
 
 ## 16. Open questions
