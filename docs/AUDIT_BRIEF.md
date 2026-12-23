@@ -107,7 +107,7 @@ Added in the stages since v3.4, all unreleased:
 | Recording while locked | `android/…/RecordingFormat.kt`, `RecorderService.kt`, `CaptureKeys.kt`, `HiddenCamera.kt`, `lib/recorder/vault_recorder.dart` (`RecordingKeys`) | Encryption to the vault's P-256 key; staging format v2; key rotation |
 | Assistant trigger | `android/…/AssistTriggerActivity.kt` (`fromSystem`) | Accepts only system callers |
 | Camera and video export | `android/…/VaultCamera.kt`, `PlaceTracker.kt`, `Mp4Export.kt` | Metadata kept as evidence; the MP4 writer over sealed staging |
-| Previews | `android/…/PreviewMaker.kt`, `lib/sync/previews.dart` | Transcoding from the loopback stream into sealed staging |
+| Previews, and only the audio of a video | `android/…/PreviewMaker.kt`, `lib/sync/previews.dart`, `lib/viewers/video_sound.dart` | Transcoding (or copying the sound) from the loopback stream into sealed staging |
 | Isolated renderer | `android/…/PdfRenderService.kt`, `PdfSandbox.kt`, `lib/viewers/pdf_sandbox.dart` | Replies treated as hostile; timeouts |
 | Loopback media stream | `lib/viewers/vault_media_server.dart` | 127.0.0.1 only, random port, 256-bit path, ranges |
 | Exports | `lib/services/export_store.dart` (`ExportLog`), `android/…/ExportWriter.kt` | Decrypted copies outside the vault, and the list of them |

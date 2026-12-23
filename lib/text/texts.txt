@@ -387,3 +387,13 @@ eraseNotify: erase-notify
 phoneNotificationAboutEraseOrdersNot: Phone notification about erase orders (not recommended)
 offWhenTheLockedPhoneMeets: Off: when the locked phone meets an erase order it does not carry out, this vault says so the next time it is opened, and nothing else shows. On: Android also shows a short notification under this app's name ("A request could not be completed.", or "Cleanup started." when an order is carried out). It never mentions the vault, but it can appear on the lock screen, and it shows that this app has something to say.
 thisVaultIsSpreadOverStorage: This vault is spread over storage pieces, and moving it as a file is not possible yet. To move it: back it up (Settings, Backup), then on the other phone choose "Restore from a backup" when setting up and type your recovery code. If that phone runs out of room past 3 GB, add storage pieces there (Settings, Storage pieces) and use "Restore files from the backup" again.
+saveOnlyTheAudio: Save only the audio
+savingTheAudio: Saving the audio
+soundNeedsTheFullSize: The sound is in the full size, which is in the backup. Fetch it first?
+soundSavedAsX: Saved as “{0}”.
+soundSavedConvertedX: Saved as “{0}”. This kind of sound can't be copied as it is, so it was converted (to AAC). The video still has the original.
+soundNoneFound: No sound was found in this video. Nothing was saved.
+soundUnreadable: This phone can't read the sound of this video. Nothing was saved.
+soundVideoDamaged: This video failed its integrity check: it was modified or damaged on disk. Its sound was not saved.
+soundPhoneFull: There is not enough free space on this phone. Nothing was saved.
+soundNotSavedX: The audio could not be saved ({0}).

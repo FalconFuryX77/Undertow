@@ -58,6 +58,33 @@ Security-relevant changes are marked **security**.
   video already has the sound.
 - Without the capture keys the assistant button works as before.
 
+## Unreleased: only the audio of a video
+
+- **Save only the audio**: in the menu (⋯) of a video opened in the vault.
+  The sound becomes an item of its own, an M4A next to the video, which
+  stays as it was. It has the video's name and date; the sound of a video
+  that arrived while the vault was locked says so too. It is backed up
+  like any other item.
+- The sound is copied as it is, not re-encoded, when it is AAC (what this
+  app and most phones record). Other formats (tried: Opus, AMR) are
+  converted to AAC, and the app says so when it is done.
+- The M4A itself holds no date, place or phone: the date is kept in the
+  vault, the rest only with the video. For evidence, keep the video.
+- Nothing readable is written to storage: the sound waits in a file sealed
+  to a key held only in memory, as previews do. Cancel, or a lock, ends it
+  with nothing saved. A video without sound, a format the phone can't read
+  and a full phone are said as such. If the full size is only in the
+  backup, the app asks to fetch it first; a sealed item can't be used.
+- Fixed on the way: the phone running out of storage while a backup
+  preview was being made could end the app; and sealed files left by a
+  preview that was cut off are now removed at the next start of the app,
+  not at the next preview.
+- Checked on the emulator (Android 16) with short test videos and one of
+  two hours (214 MB; its sound in 73 s, with memory use level). With the
+  app killed midway, what was left held nothing readable and was gone at
+  the next start. Not checked on a real phone, nor with a storage that is
+  really full.
+
 ## Stage 6 (unreleased): sealed mode
 
 - **security** **Sealed mode** (off unless you set it up): the backup is

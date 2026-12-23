@@ -447,6 +447,8 @@ class MainActivity : FlutterActivity() {
                 previews.handle(call, result)
             }
         }
+        // Made now, not at its first use: it shreds what a killed app left.
+        previews
 
         MethodChannel(messenger, RECORDER_CHANNEL).setMethodCallHandler { call, result ->
             handleRecorder(call, result)

@@ -171,6 +171,7 @@ class Mp4Exporter private constructor(
     private val publicKey: ByteArray?,
     private val privateKey: ByteArray,
     val scan: MediaScan,
+    audioTimes: Boolean,
 ) : Closeable {
     private val header: ByteArray
     val length: Long
@@ -182,15 +183,18 @@ class Mp4Exporter private constructor(
     private var currentAt = 0
 
     companion object {
-        /** Null if [file] isn't this vault's video (or has no samples). */
-        fun open(file: File, publicKey: ByteArray?, privateKey: ByteArray): Mp4Exporter? {
+        /**
+         * Null if [file] isn't this vault's video (or has no samples).
+         * [audioTimes]: see [Mp4Writer.header].
+         */
+        fun open(file: File, publicKey: ByteArray?, privateKey: ByteArray, audioTimes: Boolean = false): Mp4Exporter? {
             val scan = MediaScan.scan(file, publicKey, privateKey) ?: return null
-            return Mp4Exporter(file, publicKey, privateKey.copyOf(), scan)
+            return Mp4Exporter(file, publicKey, privateKey.copyOf(), scan, audioTimes)
         }
     }
 
     init {
-        header = Mp4Writer.header(scan)
+        header = Mp4Writer.header(scan, audioTimes)
         length = header.size + scan.payloadBytes
     }
 
@@ -294,12 +298,17 @@ object Mp4Writer {
         val duration: Long,
     )
 
-    fun header(scan: MediaScan): ByteArray {
+    /**
+     * [audioTimes]: time AAC by its samples' own times instead of as steady
+     * 1024-sample frames. For sound copied from a file the app didn't make:
+     * HE-AAC frames last twice as long, and there may be gaps.
+     */
+    fun header(scan: MediaScan, audioTimes: Boolean = false): ByteArray {
         val tracks = scan.tracks.filter { t -> (0 until scan.count).any { scan.sampleTrack[it].toInt() and 0xff == t.id } }
         val indices = tracks.associate { t ->
             t.id to (0 until scan.count).filter { scan.sampleTrack[it].toInt() and 0xff == t.id }.toIntArray()
         }
-        val timings = tracks.associate { t -> t.id to timing(t, indices.getValue(t.id), scan) }
+        val timings = tracks.associate { t -> t.id to timing(t, indices.getValue(t.id), scan, audioTimes) }
         val t0 = timings.values.minOf { it.startUs }
         // When it was recorded, in seconds since 1904 (MP4's epoch); 0 if unknown.
         val made = if (scan.startedAtMs > 0) scan.startedAtMs / 1000 + MP4_EPOCH_OFFSET else 0L
@@ -341,15 +350,15 @@ object Mp4Writer {
         return ftyp + moov + mdat
     }
 
-    private fun timing(t: MediaTrack, idx: IntArray, scan: MediaScan): Timing {
+    private fun timing(t: MediaTrack, idx: IntArray, scan: MediaScan, audioTimes: Boolean): Timing {
         val n = idx.size
-        if (!t.isVideo && t.mime == "audio/mp4a-latm") {
+        if (!t.isVideo && t.mime == "audio/mp4a-latm" && !audioTimes) {
             // AAC frames are exactly 1024 samples long: steady deltas, timed
             // from the first frame.
             val deltas = IntArray(n) { AAC_FRAME }
             return Timing(t.a, deltas, null, scan.samplePts[idx[0]], 0, n.toLong() * AAC_FRAME)
         }
-        val scale = VIDEO_TIMESCALE
+        val scale = if (!t.isVideo && audioTimes && t.a > 0) t.a else VIDEO_TIMESCALE
         val pts = LongArray(n) { scan.samplePts[idx[it]] }
         val sorted = pts.sortedArray()
         // Decode times are the sorted presentation times, shifted so no
@@ -360,7 +369,7 @@ object Mp4Writer {
         fun ticks(us: Long) = (us * scale + 500_000) / 1_000_000
         val deltas = IntArray(n)
         for (i in 0 until n - 1) deltas[i] = maxOf(1L, ticks(dts[i + 1]) - ticks(dts[i])).toInt()
-        deltas[n - 1] = if (n > 1) deltas[n - 2] else scale / 30
+        deltas[n - 1] = if (n > 1) deltas[n - 2] else if (t.isVideo) scale / 30 else AAC_FRAME
         val reordered = shift > 0 || (0 until n - 1).any { pts[it + 1] <= pts[it] }
         val offsets = if (reordered) IntArray(n) { (ticks(pts[it]) - ticks(dts[it])).toInt() } else null
         val first = sorted[0]
