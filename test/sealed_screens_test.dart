@@ -163,20 +163,26 @@ void main() {
       ));
       await settle(rounds: 10);
       await t.tap(find.byKey(const Key('devices-load')));
-      await settle();
+      for (var i = 0; i < 40 && find.text('This phone').evaluate().isEmpty; i++) {
+        await settle(rounds: 20); // the server's answer, however busy the computer is
+      }
       expect(find.text('This phone'), findsOneWidget);
       expect(find.text('Reader (computer)'), findsOneWidget);
       expect(find.text('Another phone'), findsNothing);
       expect(find.byKey(Key('device-$readerDevice')), findsOneWidget);
       expect(find.byKey(Key('revoke-$readerDevice')), findsNothing, reason: 'no revoke or erase choice for the reader');
 
+      // The vault's own lock first: only the first of two waits for the last
+      // write of the rollback state (thumbnails.idx), and while that file is
+      // open Windows does not let the folder be deleted.
       var locked = false;
-      unlock.lockVault();
       vault.lock().then((_) => locked = true);
-      for (var i = 0; i < 100 && !locked; i++) {
+      unlock.lockVault();
+      for (var i = 0; i < 1500 && !locked; i++) {
         await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
         await t.pump();
       }
+      expect(locked, isTrue, reason: 'every file of the vault is closed');
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(minutes: 10));
       await t.runAsync(() => tmp.delete(recursive: true));
