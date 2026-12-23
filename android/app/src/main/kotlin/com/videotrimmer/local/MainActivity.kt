@@ -165,12 +165,8 @@ class MainActivity : FlutterActivity() {
         ending = true
         if (!visible) {
             // Left with Home, say: onStop came before the lock, so a chosen
-            // skin is applied here. The process ends whatever happens to it.
-            try {
-                Skins.applyPending(applicationContext)
-            } finally {
-                die()
-            }
+            // skin is applied here.
+            applySkinAndDie()
             return
         }
         try {
@@ -182,8 +178,18 @@ class MainActivity : FlutterActivity() {
             return
         }
         // Should onStop never come, the process ends anyway: a locked vault
-        // matters more than how the app looks.
-        mainHandler.postDelayed(::die, 3000)
+        // matters more than how the app looks. onStop would have applied a
+        // chosen skin.
+        mainHandler.postDelayed(::applySkinAndDie, 3000)
+    }
+
+    /** The process ends whatever happens to the skin. */
+    private fun applySkinAndDie() {
+        try {
+            Skins.applyPending(applicationContext)
+        } finally {
+            die()
+        }
     }
 
     private fun die() {
