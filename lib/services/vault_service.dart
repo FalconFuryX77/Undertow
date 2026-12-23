@@ -195,6 +195,17 @@ class VaultService {
   /// wipes its own and never the next session's.
   Uint8List? _rollbackKey;
 
+  /// Records a commit of the open session. Taken out by a lock with
+  /// [_rollbackKey].
+  void Function(int gen)? _rollbackRecord;
+
+  /// How far ahead of the vault itself the recorded commit number is while
+  /// the warning about an older copy is still due: the next unlock finds the
+  /// vault older than recorded again. More than the few commits that could
+  /// go unrecorded if the app is killed. The state file is written as ever,
+  /// so nothing outside the vault tells.
+  static const int _dueAhead = 1000;
+
   /// The guard's work, one piece after the other for all sessions: they
   /// share its file, which is read and written back whole.
   Future<void> _rollbackWrites = Future.value();
@@ -215,21 +226,35 @@ class VaultService {
       }
       _rollbackKey = key;
       final record = s.recordIndex;
+      int reference(int gen) => s.rolledBack ? gen + _dueAhead : gen;
       final compared = _rollbackWrites.then((_) async {
         final stored = await guard.recorded(record, key);
-        // Warned once; the vault as it is now becomes the reference.
         s.rolledBack = stored != null && s.generation < stored;
-        await guard.record(record, key, s.generation);
+        await guard.record(record, key, reference(s.generation));
       });
       _rollbackWrites = compared.catchError((Object _) {});
       await compared;
-      return (gen) {
-        _rollbackWrites = _rollbackWrites.then((_) => guard.record(record, key, gen)).catchError((Object _) {});
-      };
+      void write(int gen) {
+        final number = reference(gen);
+        _rollbackWrites = _rollbackWrites.then((_) => guard.record(record, key, number)).catchError((Object _) {});
+      }
+
+      if (identical(_session, s)) _rollbackRecord = write;
+      return write;
     } catch (_) {
       // A broken state file mustn't lock anyone out.
       return null;
     }
+  }
+
+  /// The warning that an older copy of [s]'s file was put back has been
+  /// read, on its own screen: it is not given again, and the vault as it is
+  /// now is what a later copy is compared with. Until then it stays due,
+  /// over any number of unlocks. Does nothing once [s] is being locked.
+  void rollbackSeen(VaultSession s) {
+    if (!isStillOpen(s)) return;
+    s.rolledBack = false;
+    _rollbackRecord?.call(s.generation);
   }
 
   Future<void> lock() async {
@@ -237,6 +262,7 @@ class VaultService {
     final rollbackKey = _rollbackKey;
     _session = null;
     _rollbackKey = null;
+    _rollbackRecord = null;
     await SecurityChannelService.setVaultOpen(false);
     if (s != null) {
       final closing = s.close();

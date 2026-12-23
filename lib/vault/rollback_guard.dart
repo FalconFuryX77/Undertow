@@ -12,7 +12,8 @@ import 'platform_keys.dart';
 ///
 /// Each vault records its latest commit number in a small state file next
 /// to the container. On unlock, a vault whose commit number is lower than
-/// the recorded one was rolled back.
+/// the recorded one was rolled back. (Until its warning has been read, the
+/// recorded number is kept ahead of it: see VaultService.)
 ///
 /// The state file says nothing on its own: it is sealed under a key derived
 /// through this phone's hardware keystore (so a copy of it taken off the

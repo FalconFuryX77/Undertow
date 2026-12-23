@@ -58,7 +58,7 @@ void main() {
     await tmp.delete(recursive: true);
   });
 
-  test('putting back an older copy of the vault file is noticed once', () async {
+  test('putting back an older copy of the vault file is noticed until it has been read', () async {
     final s = await vault.create(pin: pb('482913'), initialChunks: 32);
     await s.upsertItem(_note('a'));
     await s.createDecoy(pin: pb('111222'));
@@ -81,10 +81,41 @@ void main() {
     s2 = (await vault.unlockWithPin(pb('482913')))!;
     expect(s2.rolledBack, isTrue);
     expect(s2.entries.map((e) => e.item.id), ['a'], reason: 'the deletion was undone');
+    // Locked before it was shown: still due, whatever is saved meanwhile.
     await vault.lock();
-    // Warned once; the vault as it is becomes the reference.
+    final state = File('${tmp.path}/${VaultService.rollbackStateName}');
+    for (var i = 0; i < 3; i++) {
+      final before = await state.readAsBytes();
+      s2 = (await vault.unlockWithPin(pb('482913')))!;
+      expect(s2.rolledBack, isTrue);
+      final after = await state.readAsBytes();
+      expect(after, hasLength(before.length));
+      expect(after, isNot(before), reason: 'written at every unlock, due or not: the file does not tell');
+      await s2.upsertItem(_note('c$i'));
+      await s2.upsertItem(_note('d$i'));
+      await vault.lock();
+    }
+    // Closed, but the lock was first, with a last change to carry out: due.
+    s2 = (await vault.unlockWithPin(pb('482913')))!;
+    s2.upsertItem(_note('last')).ignore();
+    final locking = vault.lock();
+    vault.rollbackSeen(s2);
+    await locking;
+    // Shown and closed: the vault as it is becomes the reference.
+    s2 = (await vault.unlockWithPin(pb('482913')))!;
+    expect(s2.rolledBack, isTrue);
+    vault.rollbackSeen(s2);
+    expect(s2.rolledBack, isFalse);
+    await vault.lock();
     s2 = (await vault.unlockWithPin(pb('482913')))!;
     expect(s2.rolledBack, isFalse);
+    final seen = await container.readAsBytes();
+    await s2.upsertItem(_note('e'));
+    await vault.lock();
+    // And the next older copy is noticed again.
+    await container.writeAsBytes(seen, flush: true);
+    s2 = (await vault.unlockWithPin(pb('482913')))!;
+    expect(s2.rolledBack, isTrue);
     await vault.lock();
   });
 

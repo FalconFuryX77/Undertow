@@ -13,6 +13,12 @@ Security-relevant changes are marked **security**.
   opened, and an older copy put back in between was not noticed. Each lock
   now ends only its own, and an unlock waits for the record. **This is in
   released versions too: v3.0.0 to v3.2.1.**
+- **security** The warning that an older copy of the vault file was put
+  back could be lost: it was given once, even if the app was left while the
+  PIN was being checked, or the vault locked before it was read. It is now
+  given at each unlock of that vault until it has been closed there, and
+  nothing outside that vault shows that it is due. **In released versions
+  too: v3.0.0 to v3.2.1.**
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a

@@ -92,12 +92,13 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
   }
 
   /// The container is older than the last version this phone saved: an
-  /// earlier copy of it was put back (see RollbackGuard).
-  void _warnIfRolledBack() {
-    final session = context.read<VaultService>().session;
+  /// earlier copy of it was put back (see RollbackGuard). Said at every
+  /// unlock until it has been closed here; a lock only takes it off.
+  Future<void> _warnIfRolledBack() async {
+    final vaults = context.read<VaultService>();
+    final session = vaults.session;
     if (session == null || !session.rolledBack) return;
-    session.rolledBack = false;
-    showVaultDialog<void>(
+    await showVaultDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.thisVaultWasRolledBack),
@@ -108,6 +109,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
       ),
     );
+    vaults.rollbackSeen(session);
   }
 
   @override

@@ -1175,7 +1175,8 @@ class VaultSession {
   void Function(int generation)? onCommitted;
 
   /// Set at unlock when the container is older than the last commit this
-  /// phone recorded for this vault (see RollbackGuard).
+  /// phone recorded for this vault (see RollbackGuard), until the warning
+  /// about it has been read (VaultService.rollbackSeen).
   bool rolledBack = false;
 
   /// This vault's commit number. Internal: not for display.
