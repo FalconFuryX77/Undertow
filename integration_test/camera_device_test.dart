@@ -109,6 +109,18 @@ void main() {
       return f.evaluate().isEmpty ? '' : (t.widget<Text>(f).data ?? '');
     }
 
+    /// Video mode, once its camera is open. Until then the screen still shows
+    /// the preview for photos, and a tap on the shutter does nothing: what
+    /// tells them apart is the preview's shape, 4:3 for photos.
+    Future<void> videoMode() async {
+      double shape() => t
+          .widget<AspectRatio>(find.ancestor(of: find.byType(Texture), matching: find.byType(AspectRatio)).first)
+          .aspectRatio;
+      final photos = shape();
+      await t.tap(find.byKey(const Key('camera-mode-video')));
+      await waitFor(() => find.byType(Texture).evaluate().isNotEmpty && shape() != photos, 'the video preview');
+    }
+
     List<VaultItem> items(ItemKind c) => svc.session!.entries.map((e) => e.item).where((i) => i.category == c).toList();
 
     Future<void> shot(String name) async {
@@ -184,9 +196,7 @@ void main() {
     await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the preview after the viewer');
 
     // ── 2. A video ──
-    await t.tap(find.byKey(const Key('camera-mode-video')));
-    await hold(2);
-    await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the video preview');
+    await videoMode();
     await shot('back-video');
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'recording to start');
@@ -247,9 +257,7 @@ void main() {
     }
 
     // ── 4. A video cut off by a lock moves in at the next unlock ──
-    await t.tap(find.byKey(const Key('camera-mode-video')));
-    await hold(2);
-    await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the video preview again');
+    await videoMode();
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'the second recording');
     await hold(3);
