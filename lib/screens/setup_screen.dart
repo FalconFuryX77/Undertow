@@ -168,7 +168,7 @@ class _SetupScreenState extends State<SetupScreen> {
         CryptoPrimitives.wipe(pin);
       }
 
-      await unlock.onSetupComplete();
+      await unlock.onSetupComplete(restoring: _restore);
       if (!mounted) return;
       if (_restore) {
         _restoreInto = session;
@@ -210,9 +210,14 @@ class _SetupScreenState extends State<SetupScreen> {
     }
 
     try {
-      final RestoreSummary r = await vault.whileBusy(() => sync.status(session).isConnected
-          ? sync.restoreMissing(session, onProgress: progress)
-          : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress));
+      final RestoreSummary r;
+      try {
+        r = await vault.whileBusy(() => sync.status(session).isConnected
+            ? sync.restoreMissing(session, onProgress: progress)
+            : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress));
+      } finally {
+        unlock.lockIfLeft();
+      }
       _code.clear();
       if (!mounted) return;
       if (!vault.isStillOpen(session)) return _open(session);

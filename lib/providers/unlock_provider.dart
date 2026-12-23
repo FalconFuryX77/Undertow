@@ -475,11 +475,23 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── Setup Callback ──────────────────────────────────────
 
+  /// For the end of work that goes on when the app is left (a vault being
+  /// made, moved in or restored): locks, as leaving the app would have done,
+  /// if the app is still away. A screen of the system that the app opened
+  /// itself ([withoutAutoLock]) does not count.
+  void lockIfLeft() {
+    if (_backgrounded && _shouldLockInBackground && _vault.isUnlocked) lockVault();
+  }
+
   /// Called when setup has created the vault. The new vault is left
-  /// unlocked; the setup screen navigates into it itself.
-  Future<void> onSetupComplete() async {
+  /// unlocked; the setup screen navigates into it itself. If the app has
+  /// been left meanwhile, the vault is locked. Not before a restore
+  /// ([restoring]), which a lock would cut off: it calls [lockIfLeft] at
+  /// its end.
+  Future<void> onSetupComplete({bool restoring = false}) async {
     _vaultState = InstallState.setUp;
     _stateKnown = true;
+    if (!restoring) lockIfLeft();
     if (_vault.isUnlocked) {
       await _onSuccessfulUnlock(announce: false);
     } else {

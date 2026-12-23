@@ -201,6 +201,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Future<void> _finish() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
+    final nav = Navigator.of(context);
     final code = VaultMover.parseCode(_code.text);
     final copy = _copy;
     if (code == null || copy == null) return;
@@ -233,10 +234,13 @@ class _MoveInScreenState extends State<MoveInScreen> {
       }
       _vaults = -1; // done: the copy is now the container
       final session = await vaults.unlockWithPin(pins.first);
-      _code.clear();
+      if (mounted) _code.clear();
       await unlock.onSetupComplete();
-      if (!mounted || session == null) return;
-      openAfterSetup(Navigator.of(context), open: vaults.isStillOpen(session));
+      if (session == null) return;
+      // A lock takes this screen away, and setup is left under it: on to
+      // the cover all the same.
+      final open = vaults.isStillOpen(session);
+      if (mounted || (!open && nav.mounted)) openAfterSetup(nav, open: open);
     } on CredentialInUseException {
       setState(() {
         _busy = false;
@@ -288,7 +292,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final n = _vaults ?? 0;
+    final n = _pins.length;
     final step = _copy == null ? 1 : (_vaults == null ? 2 : 3);
     final title = switch (step) {
       1 => 'Choose the moved file',

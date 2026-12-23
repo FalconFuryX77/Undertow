@@ -104,6 +104,7 @@ class AppLifecycleScope extends StatefulWidget {
 class _AppLifecycleScopeState extends State<AppLifecycleScope>
     with WidgetsBindingObserver {
   StreamSubscription<void>? _lockSub;
+  AppLifecycleState? _last;
 
   @override
   void initState() {
@@ -131,6 +132,11 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final unlock = context.read<UnlockProvider>();
+    // `hidden` also comes on the way back from `paused`. That is not leaving:
+    // a vault still open then (a system picker, a restore) stays open.
+    final comingBack = state == AppLifecycleState.hidden && _last == AppLifecycleState.paused;
+    _last = state;
+    if (comingBack) return;
     // Only lock when the app is really backgrounded. `inactive` also fires
     // for system dialogs and the notification shade, and locking there
     // would cut off whatever the user is doing. FLAG_SECURE keeps the

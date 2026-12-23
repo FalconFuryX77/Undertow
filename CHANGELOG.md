@@ -39,6 +39,11 @@ Security-relevant changes are marked **security**.
   home screen was opened all the same (locked, and gone again at once), and
   a restore could go on asking about other phones or offer a "Try again"
   that could not work. The app now goes to its cover, as after any lock.
+- **security** If the app was left while a new vault or a move in was still
+  being made, the vault opened behind the user's back and stayed open until
+  the inactivity lock. It is now made to the end and then locked at once; a
+  restore begun that way runs to its end first. Coming back to the app, also
+  from a system picker, no longer counts as leaving it.
 
 ## Hidden recorder (unreleased): sound on the assistant button
 
