@@ -1,6 +1,7 @@
 // "Save only the audio" on screen: where it is offered, what it says when
 // it worked, when there is nothing to save, when the full size is only in
-// the backup or sealed away, and that Cancel, Back and a lock end it.
+// the backup or sealed away, and that Cancel, Back and a lock end it (after
+// a lock, nothing of it closes, opens or says anything on the cover).
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -10,7 +11,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
-import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/screens/fetch_dialog.dart';
@@ -25,6 +25,7 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:provider/provider.dart';
 
+import 'support/away.dart';
 import 'support/fake_sound.dart';
 import 'support/pins.dart';
 
@@ -86,7 +87,6 @@ void main() {
       afterLock: () async {},
     );
     phone = FakeSound(m4a, offline: true);
-    vaultRoutes.stack.clear(); // of the screens the last test ended with
   });
 
   tearDown(() async {
@@ -115,17 +115,9 @@ void main() {
         ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
         ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
       ],
-      child: MaterialApp(
-        navigatorKey: rootNavigatorKey,
-        scaffoldMessengerKey: rootMessengerKey,
-        navigatorObservers: [vaultRoutes],
-        home: const Scaffold(body: Text('cover')),
-      ),
+      child: RootedApp(vault: vault, home: const CoverHome()),
     ));
-    unawaited(rootNavigatorKey.currentState!.push(MaterialPageRoute<void>(
-      settings: RouteSettings(name: '${vaultRoutePrefix}file'),
-      builder: (_) => FileViewerScreen(item: it),
-    )));
+    unawaited(pushVaultScreen(FileViewerScreen(item: it)));
     await settle(t);
     return s;
   }
@@ -261,41 +253,73 @@ void main() {
     });
   }
 
-  for (final (moment, away) in [('panic lock', false), ('lock as the app is left', true)]) {
-    testWidgets('a $moment midway: the dialog goes with the vault, the cover stays, nothing was saved', (t) async {
-      phone.holdStaging = Completer();
-      await show(t, clip);
-      final sub = vault.onLocked.listen((_) => clearVaultFromScreen()); // as main.dart does
-      await choose(t, then: find.byKey(const Key('sound-progress')));
-      expect(find.byKey(const Key('sound-progress')), findsOneWidget);
-      if (away) {
-        // Nothing is drawn from here on, so the dialog, though off the
-        // navigator, is not disposed yet when the work ends.
-        for (final state in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
-          t.binding.handleAppLifecycleStateChanged(state);
-        }
-        unlock.lockVault();
-      } else {
-        unlock.triggerPanicLock();
+  for (final (how, away) in [('panic lock', false), ('lock as the app is left', true)]) {
+    Future<void> lockNow(WidgetTester t) => away ? lockInBackground(t, unlock) : lockOnScreen(t, unlock);
+
+    /// Back in the app: the cover as it was, with nothing of the vault on it
+    /// then or later.
+    Future<void> onlyTheCover(WidgetTester t) async {
+      await settle(t);
+      if (away) returnToApp(t);
+      for (var i = 0; i < 20; i++) {
+        await settle(t, rounds: 1);
+        expectOnlyTheCover();
+        expect(find.textContaining('clip'), findsNothing);
       }
-      await until(t, () => phone.stopped);
-      expect(phone.stopped, isTrue);
-      if (away) {
-        for (final state in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
-          t.binding.handleAppLifecycleStateChanged(state);
-        }
-        await settle(t);
-      }
-      expect(vaultRoutes.stack, hasLength(1), reason: 'the cover, and it was not closed too');
-      expect(find.text('cover'), findsOneWidget);
-      expect(find.byKey(const Key('sound-dialog')), findsNothing);
-      expect(find.byKey(const Key('sound-saved')), findsNothing);
+    }
+
+    /// What the vault holds, opened anew.
+    Future<List<String>> held(WidgetTester t) async {
       // (Pumped while waiting: the lock still running needs the test's clock.)
       VaultSession? again;
       unawaited(vault.unlockWithPin(pb('12345678')).then((s) => again = s));
       await until(t, () => again != null);
-      expect(titles(again!), ['clip.mp4']);
-      unawaited(sub.cancel()); // (awaited, it would wait for a pump)
+      return titles(again!);
+    }
+
+    testWidgets('a $how midway: the dialog goes with the vault, the cover stays, nothing was saved', (t) async {
+      phone.holdStaging = Completer();
+      await show(t, clip);
+      await choose(t, then: find.byKey(const Key('sound-progress')));
+      expect(find.byKey(const Key('sound-progress')), findsOneWidget);
+      await lockNow(t);
+      await until(t, () => phone.stopped);
+      expect(phone.stopped, isTrue);
+      await onlyTheCover(t);
+      expect(await held(t), ['clip.mp4']);
+      await done(t);
+    });
+
+    testWidgets('a $how when the sound is in the vault, before the dialog has closed: the cover stays, and it is not said',
+        (t) async {
+      final hold = phone.holdClosing = Completer();
+      await show(t, clip);
+      await choose(t, then: find.byKey(const Key('sound-progress')));
+      await until(t, () => phone.closed);
+      expect(find.byKey(const Key('sound-dialog')), findsOneWidget);
+      await lockNow(t);
+      hold.complete();
+      await onlyTheCover(t);
+      expect(await held(t), ['clip.m4a', 'clip.mp4']);
+      await done(t);
+    });
+
+    testWidgets('a $how while the full size is fetched first: the sound is not begun, and nothing opens on the cover',
+        (t) async {
+      final hold = Completer<void>(), fetching = Completer<void>();
+      fetchOriginal = (s, id, {onProgress, cancelled}) {
+        fetching.complete();
+        return hold.future;
+      };
+      await show(t, clip, then: release);
+      await choose(t, then: find.byKey(const Key('fetch-first')));
+      await t.tap(find.byKey(const Key('fetch-first-ok')));
+      await until(t, () => fetching.isCompleted);
+      expect(find.byKey(const Key('fetch-dialog')), findsOneWidget);
+      await lockNow(t);
+      hold.complete();
+      await onlyTheCover(t);
+      expect(phone.calls, isNot(contains('sound')));
       await done(t);
     });
   }

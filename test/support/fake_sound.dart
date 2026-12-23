@@ -21,6 +21,10 @@ class FakeSound {
   /// While set, the second `read` waits for it.
   Completer<void>? holdReading;
 
+  /// While set, `close` waits for it: the last thing after the sound is in
+  /// the vault.
+  Completer<void>? holdClosing;
+
   /// Reads nothing over the network (widget tests).
   bool offline;
 
@@ -75,6 +79,7 @@ class FakeSound {
         return out;
       case 'close':
         closed = true;
+        await holdClosing?.future;
         return null;
     }
     return null;

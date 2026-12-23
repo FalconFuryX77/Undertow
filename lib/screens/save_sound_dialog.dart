@@ -7,6 +7,7 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../services/vault_service.dart';
 import '../theme/app_fonts.dart';
@@ -18,22 +19,24 @@ import '../viewers/video_sound.dart';
 /// "Save only the audio": the sound of [video] becomes an item of its own
 /// ([VaultProvider.saveSound]), with progress, and Cancel. Its full size
 /// must be on the phone. Says how it went; a lock ends it with nothing
-/// saved.
+/// saved, and nothing is said then.
 Future<void> saveOnlyTheAudio(BuildContext context, VaultItem video) async {
-  final messenger = ScaffoldMessenger.of(context);
   final vault = context.read<VaultService>();
   final provider = context.read<VaultProvider>();
-  final saved = await showDialog<({VaultItem item, bool copied})>(
+  final saved = await showVaultDialog<({VaultItem item, bool copied})>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _SaveSoundDialog(vault: vault, provider: provider, video: video),
   );
-  if (saved == null) return;
-  messenger.showSnackBar(SnackBar(
-    key: const Key('sound-saved'),
-    duration: Duration(seconds: saved.copied ? 4 : 8),
-    content: Text(saved.copied ? Tx.soundSavedAsX(saved.item.title) : Tx.soundSavedConvertedX(saved.item.title)),
-  ));
+  if (saved == null || !context.mounted) return;
+  sayInVault(
+    context,
+    SnackBar(
+      key: const Key('sound-saved'),
+      duration: Duration(seconds: saved.copied ? 4 : 8),
+      content: Text(saved.copied ? Tx.soundSavedAsX(saved.item.title) : Tx.soundSavedConvertedX(saved.item.title)),
+    ),
+  );
 }
 
 class _SaveSoundDialog extends StatefulWidget {
@@ -68,11 +71,9 @@ class _SaveSoundDialogState extends State<_SaveSoundDialog> {
     if (!_stop.isCompleted) _stop.complete();
   }
 
-  /// Closes the dialog, if it still is on the screen. A lock takes it off,
-  /// but it stays mounted until the next frame: a pop would then close what
-  /// is under it, the cover.
+  /// Closes the dialog, unless a lock has taken it off already.
   void _leave([({VaultItem item, bool copied})? saved]) {
-    if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.pop(context, saved);
+    if (mounted) popVaultRoute(context, saved);
   }
 
   Future<void> _run() async {

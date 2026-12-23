@@ -144,7 +144,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       final s = context.read<VaultService>().session;
       if (s != null && SealedSettings.isSealedItem(s, _currentItem.id)) {
         // Nothing here can read it, or fetch it.
-        ScaffoldMessenger.of(context).showSnackBar(
+        sayInVault(
+          context,
           SnackBar(duration: const Duration(seconds: 8), content: Text(VaultSync.sealedFetchMessage)),
         );
         return;
