@@ -3,6 +3,16 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## A lock while something is still running (unreleased)
+
+- **security** If the vault locked while a decoy was being set up, the
+  vault was being moved out or a file was being exported, the message about
+  how it went (that a decoy vault was created, for one) could be shown on
+  the cover. It is no longer shown there.
+- If the vault locked in the background during a move out, a decoy setup
+  or a fetch from the backup, the end of that work closed the cover along
+  with its own progress dialog, leaving an empty screen. The cover stays.
+
 ## Hidden recorder (unreleased): sound on the assistant button
 
 - With the **capture keys** on, the assistant button (if the vault allows

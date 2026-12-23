@@ -3,6 +3,7 @@
 // screen's "Keep on this phone" with its warning and hold, and the guards.
 // No server: fetching is a stand-in that writes the original back.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -12,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/screens/backup_screen.dart';
@@ -30,6 +32,7 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:provider/provider.dart';
 
+import 'support/away.dart';
 import 'support/pins.dart';
 
 final Uint8List macKey = Uint8List.fromList(List.generate(32, (i) => 3 * i));
@@ -94,14 +97,16 @@ void main() {
     addTearDown(t.view.reset);
   }
 
-  Widget app(Widget home) => MultiProvider(
+  /// With [locks]: the app's own navigator, cleared when that vault locks,
+  /// as main.dart does.
+  Widget app(Widget home, {VaultService? locks}) => MultiProvider(
         providers: [
           Provider<VaultService>.value(value: vault),
           ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
           ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
           Provider<AutoBackup>.value(value: auto),
         ],
-        child: MaterialApp(home: home),
+        child: locks == null ? MaterialApp(home: home) : RootedApp(vault: locks, home: home),
       );
 
   VaultItem photoItem() => VaultItem(
@@ -245,6 +250,64 @@ void main() {
     expect(find.byKey(const Key('fetch-dialog')), findsNothing);
     expect(find.byKey(const Key('released-banner')), findsOneWidget);
     expect(vault.session!.entryById('p')!.isReleased, isTrue);
+    await done(t);
+  });
+
+  // However the fetch ends, a lock before that has taken the dialog off the
+  // navigator. In the background no frame is drawn, so it is still mounted.
+  for (final (how, end) in <(String, Object?)>[
+    ('fails', StateError('locked')),
+    ('is cancelled', const FetchCancelled()),
+    ('is done', null),
+  ]) {
+    testWidgets('a lock as the app is left, then the fetch $how: the dialog goes with the vault, the cover stays', (t) async {
+      phone(t);
+      await t.runAsync(released);
+      final hold = Completer<void>();
+      var ended = false;
+      fetchOriginal = (s, id, {onProgress, cancelled}) async {
+        await hold.future;
+        ended = true;
+        if (end != null) throw end;
+      };
+      await t.pumpWidget(app(const CoverHome(), locks: vault));
+      unawaited(pushVaultScreen(FileViewerScreen(item: photoItem())));
+      await settle(t, rounds: 20);
+      await t.tap(find.byKey(const Key('fetch-full')));
+      await t.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const Key('fetch-progress')), findsOneWidget);
+      await lockInBackground(t, unlock);
+      expect(find.byKey(const Key('fetch-dialog'), skipOffstage: false), findsOneWidget, reason: 'mounted: no frame since');
+      hold.complete();
+      await settle(t, rounds: 10);
+      expect(ended, isTrue);
+      returnToApp(t);
+      await settle(t, rounds: 10);
+      expectOnlyTheCover();
+      await done(t);
+    });
+  }
+
+  testWidgets('locked as the fetch is asked for: the dialog closes by itself', (t) async {
+    phone(t);
+    await t.runAsync(() async {
+      await released();
+      await vault.lock();
+    });
+    bool? got;
+    await t.pumpWidget(app(Scaffold(
+      body: Builder(
+        builder: (context) => TextButton(
+          onPressed: () async => got = await fetchFullSize(context, photoItem()),
+          child: const Text('go'),
+        ),
+      ),
+    )));
+    await t.tap(find.text('go'));
+    await settle(t, rounds: 10);
+    expect(got, isFalse);
+    expect(find.byKey(const Key('fetch-dialog')), findsNothing);
+    expect(find.text('go'), findsOneWidget);
     await done(t);
   });
 

@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_fonts.dart';
 import 'package:provider/provider.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/auth_service.dart';
 import '../services/vault_mover.dart';
@@ -63,7 +64,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   VaultSession? get _session => context.read<VaultService>().session;
 
   void _toast(String msg, {bool error = false}) {
-    if (!mounted) return;
+    if (!stillOnScreen(context)) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: error
@@ -165,7 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final progress = ValueNotifier<double>(0);
     var shown = false;
     final timer = Timer(const Duration(milliseconds: 400), () {
-      if (!mounted) return;
+      if (!stillOnScreen(context)) return;
       shown = true;
       showDialog<void>(
         context: context,
@@ -205,7 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       CryptoPrimitives.wipe(pin);
       timer.cancel();
-      if (shown && mounted) Navigator.of(context).pop();
+      if (shown && stillOnScreen(context)) Navigator.of(context).pop();
       progress.dispose();
     }
   }
@@ -490,7 +491,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } finally {
       copying = false;
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      if (stillOnScreen(context)) Navigator.of(context, rootNavigator: true).pop();
     }
     if (!mounted) return;
     if (failure != null || code == null) {

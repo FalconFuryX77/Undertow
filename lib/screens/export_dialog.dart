@@ -6,6 +6,7 @@ import '../models/vault_item.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../services/export_store.dart';
+import '../services/vault_service.dart';
 import '../vault/vault_container.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
@@ -65,6 +66,13 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
   if (ok != true || !context.mounted) return;
   final messenger = ScaffoldMessenger.of(context);
   final provider = context.read<VaultProvider>();
+  final vault = context.read<VaultService>();
+  // How it went is for the vault's eyes: after a lock, the cover is on the
+  // screen, and [messenger] would show it there.
+  void say(SnackBar message) {
+    if (vault.isUnlocked) messenger.showSnackBar(message);
+  }
+
   // The picker is another app's screen: the vault mustn't lock for that.
   final location = await context.read<UnlockProvider>().withoutAutoLock(
         () => pickExportDestination(item.title, item.mimeType.isEmpty ? 'application/octet-stream' : item.mimeType),
@@ -72,13 +80,13 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
   if (location == null) return;
   try {
     if (await provider.exportFile(item, exportSinkFor(location), location: location)) {
-      messenger.showSnackBar(const SnackBar(
+      say(const SnackBar(
         key: Key('export-done'),
         content: Text('Exported. Settings, What I exported, lists it.'),
       ));
     }
   } catch (e) {
-    messenger.showSnackBar(SnackBar(
+    say(SnackBar(
       content: Text('Export failed: $e'),
     ));
   }

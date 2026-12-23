@@ -56,6 +56,14 @@ class VaultRouteObserver extends NavigatorObserver {
 
 final VaultRouteObserver vaultRoutes = VaultRouteObserver();
 
+/// Whether the screen or dialog [context] belongs to is still on the
+/// navigator. To be asked, instead of only `mounted`, before anything is
+/// closed or said after a long wait: a lock takes every vault screen off at
+/// once, but in the background no frame is drawn, so they stay mounted until
+/// the app is back. A pop would then close the cover, and a message would be
+/// shown on it.
+bool stillOnScreen(BuildContext context) => context.mounted && (ModalRoute.of(context)?.isActive ?? false);
+
 /// What a lock removes from the screen at once: every vault screen and
 /// dialog, and any message a vault screen left showing ("Encrypted
 /// report.pdf…", "Duress PIN set."), which would otherwise stay on the

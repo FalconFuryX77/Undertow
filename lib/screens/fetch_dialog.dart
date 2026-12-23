@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
@@ -64,10 +65,16 @@ class _FetchDialogState extends State<_FetchDialog> {
     _run();
   }
 
+  /// Closes the dialog, unless a lock has already taken it off.
+  void _leave(bool ok) {
+    if (stillOnScreen(context)) Navigator.pop(context, ok);
+  }
+
   Future<void> _run() async {
     final s = widget.vault.session;
     if (s == null) {
-      if (mounted) Navigator.pop(context, false);
+      await Future<void>.value(); // from initState, the route can't be asked yet
+      _leave(false);
       return;
     }
     setState(() {
@@ -87,13 +94,13 @@ class _FetchDialogState extends State<_FetchDialog> {
             },
             cancelled: () => _cancel,
           ));
-      if (mounted) Navigator.pop(context, true);
+      _leave(true);
     } on FetchCancelled {
-      if (mounted) Navigator.pop(context, false);
+      _leave(false);
     } catch (e) {
       if (!mounted) return;
       if (!(widget.vault.session?.isOpen ?? false)) {
-        Navigator.pop(context, false);
+        _leave(false);
         return;
       }
       setState(() {
