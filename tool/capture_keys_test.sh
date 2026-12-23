@@ -17,7 +17,11 @@ set -uo pipefail
 DEVICE="${1:?device id}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-LOG="$(mktemp)"
+# Kept, with the phone's own log beside it: only the recorder's debug lines
+# ("rec: volume N", "rec: screenOn=...") tell a lost key from a failed photo.
+OUT="build/tmp/capture_keys_$(date +%m%d_%H%M%S)"
+mkdir -p "$OUT"
+LOG="$OUT/test.log"
 
 source "$(dirname "$0")/phone_guard.sh"
 phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
@@ -38,6 +42,8 @@ HARDWARE=false
 [ -n "$KEYDEV" ] && HARDWARE=true
 
 "$ADB" -s "$DEVICE" forward --remove-all >/dev/null 2>&1 || true
+"$ADB" -s "$DEVICE" logcat -T 1 -v threadtime > "$OUT/logcat.txt" 2>/dev/null &
+LOGCAT=$!
 ADB="$ADB" bash "$(dirname "$0")/device_test.sh" integration_test/capture_keys_device_test.dart "$DEVICE" \
   --dart-define=HARDWARE_KEYS=$HARDWARE > "$LOG" 2>&1 &
 TEST=$!
@@ -78,8 +84,7 @@ while kill -0 "$TEST" 2>/dev/null; do
       hold-down*) hold_down ;;
       *)
         if [[ "$ask" == screen-off* ]]; then
-          "$ADB" -s "$DEVICE" shell input keyevent KEYCODE_SLEEP
-          sleep 2
+          screen_off_listening "$ADB" "$DEVICE" "$PKG"
           ask="${ask#screen-off }"
         fi
         codes=()
@@ -97,7 +102,14 @@ done
 wait "$TEST"
 STATUS=$?
 "$ADB" -s "$DEVICE" shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
+kill "$LOGCAT" 2>/dev/null || true
 if [ "$EMULATOR" = 1 ]; then "$ADB" -s "$DEVICE" unroot >/dev/null 2>&1 || true; fi
-grep -E "^\[cap\]|^script:|All tests passed|Some tests failed|Timed out|Expected|Actual|EXCEPTION|STOP|reason" "$LOG" | cut -c1-300
-echo "log: $LOG"
+# With the lines after a match: Flutter wraps the failure message, and its
+# end (photos=, error=) is the part that explains it.
+grep -A 2 -E "^\[cap\]|All tests passed|Some tests failed|Timed out|Expected|Actual|EXCEPTION|STOP|reason" "$LOG"
+if [ "$STATUS" != 0 ]; then
+  echo "-- the recorder's own lines:"
+  grep -aE " rec +: " "$OUT/logcat.txt" | tail -40
+fi
+echo "log: $LOG (the phone's: logcat.txt beside it)"
 exit $STATUS

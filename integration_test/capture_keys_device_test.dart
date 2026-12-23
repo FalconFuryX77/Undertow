@@ -105,6 +105,9 @@ void main() {
     if (hardwareKeys) {
       // ── A held button counts once ──
       ask('hold-down');
+      // From the photo, not from the request: on a busy PC the press comes
+      // seconds later, and the camera has to open again after the video.
+      await until((s) => s.photos > photos, 'a photo from the held button');
       await hold(4);
       now = await VaultRecorder.status();
       expect(now.photos, photos + 1, reason: 'holding volume-down did not take exactly one photo');
