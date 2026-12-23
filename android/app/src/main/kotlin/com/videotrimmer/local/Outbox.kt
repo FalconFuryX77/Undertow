@@ -139,6 +139,18 @@ class Outbox(context: Context) {
             if (waitStored) stored(op)
         }
 
+        /**
+         * The job, once, at [at] (the phone's clock), network or not. For
+         * the end of the receipt's window (Stage 4d): the periodic job runs
+         * only with a network, and waits longer after each failure, so on a
+         * phone kept offline the receipt's file and key would stay for good.
+         */
+        fun scheduleAt(ctx: Context, at: Long) {
+            val b = OneTimeWorkRequestBuilder<OutboxWorker>()
+                .setInitialDelay(maxOf(0, at - System.currentTimeMillis()), TimeUnit.MILLISECONDS)
+            stored(WorkManager.getInstance(ctx).enqueueUniqueWork("$WORK-end", ExistingWorkPolicy.REPLACE, b.build()))
+        }
+
         private fun stored(op: androidx.work.Operation) {
             try {
                 op.result.get(5, TimeUnit.SECONDS)

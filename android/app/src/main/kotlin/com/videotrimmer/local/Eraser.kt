@@ -74,7 +74,8 @@ import javax.crypto.spec.SecretKeySpec
  * signed only at [Step.RECEIPT], once the keys, the container and every
  * other file are gone. If it can't be sent then (no network), the file and
  * its key stay, and the upload job tries again ([retryReceipt]) until it is
- * sent or the retry window ends; then both go. To someone who copies the
+ * sent or the retry window ends; then both go (a second job, which needs no
+ * network, sees to that). To someone who copies the
  * phone's files meanwhile, it is one small file of random-looking bytes;
  * to someone who can run code as the app on this phone, it says that an
  * erase was ordered and done, and gives the server address and the
@@ -186,8 +187,11 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         /** Sends [receipt] for [p]: the HTTP status; throws when there is no answer. */
         fun sendReceipt(p: Pending, receipt: ByteArray): Int
 
-        /** Makes the upload job try the receipt again later (WorkManager). */
-        fun scheduleRetry()
+        /**
+         * Makes the upload job (WorkManager) try the receipt again whenever
+         * there is a network, and at [until], network or not, end it.
+         */
+        fun scheduleRetry(until: Long)
         fun now(): Long = System.currentTimeMillis()
 
         /** Whether any of [VAULT_KEYS] is still there: the key step has not run (or they came back). */
@@ -387,6 +391,13 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
 
     private val flag = File(t.noBackup, FLAG)
 
+    /** What the waiting receipt needs; null if it can't be read. */
+    private fun waiting(): Pending? = try {
+        t.openPending(File(t.noBackup, PENDING).readBytes())?.let { Pending.decode(it) }
+    } catch (_: Exception) {
+        null
+    }
+
     /**
      * Signs and sends the receipt. True when it is done with (sent,
      * refused for good, unreadable, or past its window: [PENDING] and its key
@@ -397,11 +408,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         // Kept for later; the job then finds the erase unfinished and runs it.
         if (t.keysPresent()) return false
         val file = File(t.noBackup, PENDING)
-        val p = try {
-            t.openPending(file.readBytes())?.let { Pending.decode(it) }
-        } catch (_: Exception) {
-            null
-        }
+        val p = waiting()
         if (p != null && t.now() <= p.deadline) {
             val code = try {
                 t.sendReceipt(p, p.receipt(STEPS_ALL))
@@ -478,7 +485,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             Step.RECEIPT -> if (receiptPending(t)) sendReceipt()
             Step.WORK -> {
                 t.cancelWork()
-                if (receiptPending(t)) t.scheduleRetry()
+                if (receiptPending(t)) t.scheduleRetry(waiting()?.deadline ?: t.now())
             }
             Step.DONE -> {
                 flag.delete()
@@ -607,7 +614,10 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
             return Outbox.sendOnce(ctx, p.server, p.pins, p.tor, p.torSigner, p.token, "/v1/orders/${p.orderId}/receipt", body.toByteArray()).first
         }
 
-        override fun scheduleRetry() = Outbox.scheduleJob(ctx)
+        override fun scheduleRetry(until: Long) {
+            Outbox.scheduleJob(ctx)
+            Outbox.scheduleAt(ctx, until + 60_000)
+        }
 
         override fun shells(): List<ShellFile> = Shells(ctx).eraseHandles()
 

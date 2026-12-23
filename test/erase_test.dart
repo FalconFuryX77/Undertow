@@ -472,6 +472,41 @@ void main() {
       u.dispose();
     });
 
+    testWidgets('settings: confirming an erase can be kept to 1, 3 or 6 hours', (t) async {
+      tall(t);
+      late UnlockProvider u;
+      late VaultSession s;
+      await t.runAsync(() async {
+        s = await vault.create(pin: pb(realPin), initialChunks: 24);
+        await s.putExtra('sync.config', {'server': 'https://backup.invalid', 'identity': {'account': 'a'}, 'rpk': '00' * 32});
+        await vault.lock();
+        u = provider();
+        await settled(u);
+        await u.verifyPin(pb(realPin));
+        s = vault.session!;
+      });
+      await t.pumpWidget(app(u, const SettingsScreen()));
+      await t.pump();
+      for (final (h, label) in const [(1, '1 hour'), (3, '3 hours'), (6, '6 hours')]) {
+        await t.tap(find.byKey(const Key('erase-retry')));
+        await t.pumpAndSettle();
+        expect(find.descendant(of: find.byType(SimpleDialog), matching: find.text(label)), findsOneWidget);
+        await t.tapAt(const Offset(4, 4)); // closed without choosing
+        await t.pumpAndSettle();
+        // Chosen (as the dialog saves it): kept, and shown in its row.
+        await t.runAsync(() => VaultSync().setEraseSettings(s, EraseSettings(retryHours: h)));
+        expect(VaultSync.eraseSettings(s).retryHours, h);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpWidget(app(u, const SettingsScreen()));
+        await t.pump();
+        expect(find.descendant(of: find.byKey(const Key('erase-retry')), matching: find.text(label)), findsOneWidget);
+      }
+      await t.runAsync(() => vault.lock());
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+      u.dispose();
+    });
+
     testWidgets('settings: the duress PIN is offered without a decoy, and says what it does', (t) async {
       tall(t);
       late UnlockProvider u;

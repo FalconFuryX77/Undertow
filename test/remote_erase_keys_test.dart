@@ -169,9 +169,10 @@ void main() {
     expect(listen['checkinMinutes'], 180);
     expect(listen['retryHours'], 12);
     // Changed while it listens (its login still fresh): armed again.
-    await sync.setEraseSettings(a, const EraseSettings(checkinHours: 6, retryHours: 12, listenDays: 30));
+    await sync.setEraseSettings(a, const EraseSettings(checkinHours: 6, retryHours: 1, listenDays: 30));
     await sync.backupAll(a);
     expect((outbox.state!['listen'] as Map)['checkinMinutes'], 360);
+    expect((outbox.state!['listen'] as Map)['retryHours'], 1, reason: 'the shortest window reaches the phone as it is');
     await a.close();
   });
 

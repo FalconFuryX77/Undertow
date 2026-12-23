@@ -764,7 +764,10 @@ other phones show it as not erasable (written again when turned off).
   then work is cancelled. Sent, or refused for good (4xx), or past its
   window: `tr` is overwritten and deleted and `rc2` deleted. No network or
   a 5xx: kept, and the job tries again (WorkManager's backoff) until the
-  window ends. The pending file reveals, to someone who can read the app's
+  window ends (1 hour to 90 days, 30 days by default). A second job, which
+  needs no network, runs a minute after that and removes both, so a phone
+  kept offline does not keep them (Android may run it later while the
+  phone sleeps). The pending file reveals, to someone who can read the app's
   storage and use its keystore (root on that phone), the server's address
   and an order-only login that can only check in and send a receipt, the
   account and device ids, the order id, and the receipt seed (which can

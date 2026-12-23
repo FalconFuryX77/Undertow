@@ -52,6 +52,7 @@ class EraserTest {
         var answer = 204
         var clock = 1_000L
         var retries = 0
+        var retryUntil = 0L
         val receipts = mutableListOf<ByteArray>()
         val atSigning = mutableListOf<String>()
         val log = mutableListOf<String>()
@@ -133,8 +134,9 @@ class EraserTest {
             return answer
         }
 
-        override fun scheduleRetry() {
+        override fun scheduleRetry(until: Long) {
             retries++
+            retryUntil = until
             log += "retry"
         }
 
@@ -458,6 +460,27 @@ class EraserTest {
         assertTrue(Eraser.retryReceipt(p))
         assertTrue("not sent", p.receipts.isEmpty())
         p.checkErased()
+        p.root.deleteRecursively()
+    }
+
+    /** The shortest window: tried to its last moment, then gone, even if there was never a network. */
+    @Test
+    fun aOneHourWindowEndsByItselfWithNoNetwork() {
+        val hour = 3_600_000L
+        val p = Phone()
+        p.network = false
+        Eraser.startOrder(p, pending(deadline = p.clock + hour))
+        Eraser(p).run()
+        assertEquals("a job is left for the end of the window", p.clock + hour, p.retryUntil)
+        val tried = p.atSigning.size
+        p.clock += hour
+        assertFalse(Eraser.retryReceipt(p))
+        assertEquals("still tried in its last moment", tried + 1, p.atSigning.size)
+        assertTrue(p.pendingKey)
+        p.clock++
+        assertTrue("done with, still without a network", Eraser.retryReceipt(p))
+        assertEquals("not tried again", tried + 1, p.atSigning.size)
+        p.checkErased() // the file and its key are gone too
         p.root.deleteRecursively()
     }
 

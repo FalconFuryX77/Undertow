@@ -177,8 +177,9 @@ Security-relevant changes are marked **security**.
   said inside the vault. What the receipt needs survives the erase in one
   small file sealed under a hardware key of its own; it is sent after the
   keys, the vault file and every folder are gone, retried for the chosen
-  window (30 days by default) if there is no network, then removed with
-  its key, sent or not.
+  window (30 days by default; 1, 3 or 6 hours at the shortest) if there is
+  no network, then removed with its key, sent or not, also on a phone that
+  never gets a network again.
 - Opening a decoy vault or using the stop code stops the listening, until
   the real vault is opened again with its own PIN.
 - Other phones of the backup are told, inside their vault only, when an

@@ -25,6 +25,10 @@ Cases:
             flag: no receipt until the next start has done the erase
   expired   the same, with a retry window already over: nothing is sent,
             the waiting receipt and its key are removed
+  window    a retry window of 1 hour, and no network ever again: the receipt
+            waits, and a job that needs no network removes it after the hour
+            (emulator only: airplane mode, and the clock moved on; both are
+            put back)
   forged    an order signed with another key (put in the server's database
             directly, as a hostile server would): ignored, the phone goes on
   other     an order for another phone of the account: ignored (both:
@@ -49,6 +53,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import sqlite3
 import struct
@@ -419,6 +424,61 @@ def case_expired(client):
     return {"connections after the window": connections() - before, "left in no_backup": sorted(no_backup())}
 
 
+def app_jobs() -> list[dict]:
+    """The app's jobs waiting in Android's scheduler, from its dump: id,
+    namespace (newer WorkManager uses one), whether it needs a network, and
+    the least time it still waits, as the dump writes it."""
+    jobs = []
+    for part in re.split(r"\n(?=  JOB )", adb("shell", "dumpsys", "jobscheduler", PKG)):
+        # "JOB #u0a1/5: ..." or, in a namespace, "JOB name:u0a1/5: ..."
+        m = re.match(r"  JOB (?:(\S+):|#)u\d+a\d+/(\d+): ", part)
+        if not m or f"{PKG}/androidx.work" not in part.split("\n", 1)[0]:
+            continue
+        needs = re.search(r"Required constraints:(.*)", part)
+        waits = re.search(r"Minimum latency: (\S+)", part)
+        jobs.append({"id": m[2], "namespace": m[1], "network": "CONNECTIVITY" in (needs[1] if needs else ""),
+                     "waits": waits[1] if waits else ""})
+    return jobs
+
+
+def case_window(client):
+    """The shortest window (1 hour) on a phone that never gets a network
+    again: the receipt waits, no longer than that, and its file goes. The
+    hour isn't waited for: the emulator's clock is moved past it and Android
+    is told to run the job it holds, so what is checked is that such a job
+    exists (needing no network, due after the hour) and what it does."""
+    assert adb("shell", "getprop", "ro.kernel.qemu").strip() == "1", "only on an emulator: this moves the clock"
+    p = NewPhone(client)
+    h0 = fresh(p.arm_state(retry_hours=1, stop_after_keys=True))
+    p.send_order(p.order())
+    start("job")
+    wait("the process ended after the keys", lambda: not running(), 150)
+    control("/to/down")
+    adb("shell", "cmd", "connectivity", "airplane-mode", "enable")
+    try:
+        start()
+        wait("erase finished, receipt waiting", lambda: erased(h0) and "tr" in no_backup(), 90)
+        wait("the last job of the erase stored", lambda: any(not j["network"] for j in app_jobs()), 30)
+        jobs = app_jobs()
+        end = [j for j in jobs if not j["network"]]
+        assert len(end) == 1, f"one job that needs no network: {jobs}"
+        assert re.match(r"\+(59m|1h0?[01]m)", end[0]["waits"]), f"due after the hour: {jobs}"
+        assert "tr" in no_backup(), "gone before its window ended"
+        adb("shell", "settings", "put", "global", "auto_time", "0")
+        adb("shell", "su", "0", "date", f"@{int(time.time()) + 3600 + 120}", check=True)
+        space = ["-n", end[0]["namespace"]] if end[0]["namespace"] else []
+        ran = adb("shell", "cmd", "jobscheduler", "run", "-f", *space, PKG, end[0]["id"])
+        wait(f"the waiting receipt removed ({ran.strip()})", lambda: "tr" not in no_backup(), 60)
+        wait("no job left", lambda: not app_jobs(), 30)
+    finally:
+        adb("shell", "su", "0", "date", f"@{int(time.time())}")
+        adb("shell", "settings", "put", "global", "auto_time", "1")
+        adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+        control("/to/right")
+    assert not p.row()["order"]["receipt"], "a receipt was sent after its window"
+    return {"jobs while it waited": jobs, "left in no_backup": sorted(no_backup())}
+
+
 def notices() -> list[str]:
     """The texts of this app's notifications now (dumpsys, not redacted)."""
     out = adb("shell", "dumpsys", "notification", "--noredact")
@@ -566,6 +626,7 @@ CASES = {
     "cut": case_cut,
     "preflag": case_preflag,
     "expired": case_expired,
+    "window": case_window,
     "forged": lambda c: case_ignored(c, "forged"),
     "other": lambda c: case_ignored(c, "other"),
     "notify": case_notify,

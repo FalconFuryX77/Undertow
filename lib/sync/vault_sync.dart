@@ -2945,6 +2945,10 @@ class EraseSettings {
   /// How often the locked phone asks whether an erase order waits for it.
   static const List<int> checkinChoices = [1, 3, 6, 12, 24];
 
+  /// How long to keep trying to send the receipt after an erase: 1 hour to
+  /// 90 days.
+  static const List<int> retryChoices = [1, 3, 6, 12, 24, 72, 168, 720, 2160];
+
   final int checkinHours;
 
   /// How long, after an erase, the phone keeps trying to send its receipt.

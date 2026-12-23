@@ -317,7 +317,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           title: Tx.keepTryingToConfirmAnErase,
           value: hours(e.retryHours),
           detail: remoteEraseRetryDetail,
-          onTap: () => pick<int>(Tx.keepTryingToConfirmAnErase, [for (final h in const [12, 24, 72, 168, 720, 2160]) (h, hours(h))],
+          onTap: () => pick<int>(Tx.keepTryingToConfirmAnErase, [for (final h in EraseSettings.retryChoices) (h, hours(h))],
               e.retryHours, (h) => save(e.copyWith(retryHours: h))),
         ),
         UiRow(
