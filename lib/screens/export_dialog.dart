@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../services/export_store.dart';
@@ -27,7 +28,7 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
   // An export is of the full size: an item whose full size is only in the
   // backup is fetched first.
   if (context.read<VaultProvider>().isReleased(item)) {
-    final fetch = await showDialog<bool>(
+    final fetch = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         key: const Key('fetch-first'),
@@ -42,7 +43,7 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
     if (fetch != true || !context.mounted) return;
     if (!await fetchFullSize(context, item) || !context.mounted) return;
   }
-  final ok = await showDialog<bool>(
+  final ok = await showVaultDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
       title: Text('Export a decrypted copy?'),
@@ -64,14 +65,12 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
     ),
   );
   if (ok != true || !context.mounted) return;
-  final messenger = ScaffoldMessenger.of(context);
   final provider = context.read<VaultProvider>();
-  final vault = context.read<VaultService>();
-  // How it went is for the vault's eyes: after a lock, the cover is on the
-  // screen, and [messenger] would show it there.
-  void say(SnackBar message) {
-    if (vault.isUnlocked) messenger.showSnackBar(message);
-  }
+  // How it went is for this vault's eyes: after a lock, the cover is on the
+  // screen, or by then another vault.
+  final vaults = context.read<VaultService>();
+  final session = vaults.session;
+  final say = sayWhileOpen(context, () => vaults.isStillOpen(session));
 
   // The picker is another app's screen: the vault mustn't lock for that.
   final location = await context.read<UnlockProvider>().withoutAutoLock(

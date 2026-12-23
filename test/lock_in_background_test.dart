@@ -21,6 +21,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/screens/backup_history_screen.dart';
+import 'package:gesture_unlock/screens/backup_screen.dart';
 import 'package:gesture_unlock/screens/export_dialog.dart';
 import 'package:gesture_unlock/screens/file_viewer_screen.dart';
 import 'package:gesture_unlock/screens/note_editor_screen.dart';
@@ -30,6 +31,7 @@ import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/sync/auto_backup.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/text/texts.g.dart';
@@ -81,6 +83,17 @@ class _HeldImports extends VaultProvider {
     await hold.future;
     if (refusal != null) throw refusal!;
     return item;
+  }
+}
+
+/// Answers "exported" once [hold] is completed.
+class _HeldExports extends VaultProvider {
+  final Completer<void> hold;
+  _HeldExports(this.hold, {required super.vaultService});
+  @override
+  Future<bool> exportFile(VaultItem item, ExportSink sink, {String? location}) async {
+    await hold.future;
+    return true;
   }
 }
 
@@ -230,6 +243,10 @@ void _scenarios({required bool away}) {
         Provider<VaultService>.value(value: vault),
         ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
         ChangeNotifierProvider<VaultProvider>(create: (_) => provider ?? VaultProvider(vaultService: vault)),
+        Provider<AutoBackup>(
+          create: (_) => AutoBackup(vaults: vault, sync: VaultSync(outbox: MemoryOutbox())),
+          dispose: (_, a) => a.dispose(),
+        ),
       ],
       child: RootedApp(vault: vault, home: const CoverHome()),
     ));
@@ -354,6 +371,49 @@ void _scenarios({required bool away}) {
     await settle(t);
     expect(sink.discarded, isTrue, reason: 'stopped by the lock');
     await backToTheCover(t);
+  });
+
+  testWidgets('an export that ends with another vault open by then', (t) async {
+    // The last step of an export: its document is closed, the vault is done
+    // with it, and a lock no longer waits for it.
+    final hold = Completer<void>();
+    final provider = _HeldExports(hold, vaultService: vault);
+    pickExportDestination = (_, _) async => 'content://doc/2';
+    await show(
+      t,
+      Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => exportWithConfirmation(context, vault.session!.entries.single.item),
+            child: const Text('go'),
+          ),
+        ),
+      ),
+      provider: provider,
+      before: (s) => s.createDecoy(pin: pb('groceries')),
+    );
+    await t.tap(find.text('go'));
+    await settle(t);
+    await t.tap(find.byKey(const Key('export-confirm')));
+    await settle(t);
+    await lockNow(t);
+    if (away) returnToApp(t);
+    bool? opened;
+    unawaited(unlock.verifyPin(pb('groceries')).then((ok) => opened = ok));
+    for (var i = 0; i < 500 && opened == null; i++) {
+      await settle(t, 1);
+    }
+    expect(opened, isTrue);
+    hold.complete();
+    await settle(t);
+    expect(vault.isUnlocked, isTrue);
+    expect(find.byType(SnackBar), findsNothing, reason: 'one vault says nothing of the other');
+    await lockOnScreen(t, unlock);
+    await settle(t, 10);
+    expectOnlyTheCover();
+    await locked(t);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(minutes: 1));
   });
 
   /// Keeps the vault's queue busy until [hold] is completed. What is asked
@@ -513,13 +573,32 @@ void _scenarios({required bool away}) {
     });
   }
 
-  group('home: the recovery code typed once, against the real server', () {
+  group('against the real server:', () {
     RealServer? server;
     setUpAll(() async {
       HttpOverrides.global = null;
       server = await RealServer.start();
     });
     tearDownAll(() async => server?.stop());
+
+    testWidgets('starting over: the recovery code is not asked for on the cover', (t) async {
+      if (server == null) return markTestSkipped('python sync server not available');
+      final hold = Completer<void>();
+      late HeldServerFront front;
+      await show(t, const BackupScreen(), before: (s) async {
+        front = await HeldServerFront.start(server!.url);
+        await VaultSync(outbox: MemoryOutbox())
+            .connect(s, server: front.url.toString(), recoverySecret: VaultSync.newRecoverySecret());
+        front.hold = hold;
+      });
+      await t.tap(find.byKey(const Key('start-over')));
+      for (var i = 0; i < 200 && front.waiting == 0; i++) {
+        await settle(t, 1);
+      }
+      expect(front.waiting, greaterThan(0), reason: 'it asks the server for the phones first');
+      await lockThenFinish(t, hold);
+      await t.runAsync(front.stop);
+    });
 
     for (final ending in ['right', 'wrong', 'no answer']) {
       testWidgets(ending, (t) async {

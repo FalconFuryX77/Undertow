@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../recorder/vault_recorder.dart';
+import '../navigation/vault_routes.dart';
 import '../services/vault_service.dart';
 import 'hidden_recorder_screen.dart';
 import '../theme/ui.dart';
@@ -242,7 +243,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
                 icon: Icons.screen_lock_portrait_outlined,
                 title: 'Record with the screen off',
                 detail: Tx.aVolumeButtonOrTheAssistant,
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HiddenRecorderScreen())),
+                onTap: () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const HiddenRecorderScreen())),
               ),
             ]),
           ],

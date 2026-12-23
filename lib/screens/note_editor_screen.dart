@@ -101,7 +101,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   Future<void> _saveAndPop() async {
     _autoSaveTimer?.cancel();
     await _saveNote();
-    if (mounted && stillOnScreen) Navigator.pop(context);
+    if (mounted) popVaultRoute(context);
   }
 
   @override

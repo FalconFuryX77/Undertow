@@ -85,6 +85,11 @@ class VaultService {
 
   bool get isUnlocked => session != null;
 
+  /// Whether [s] is the vault that is open now: not one that is being
+  /// locked (it stays open until its last writes have landed), nor one that
+  /// was open before it.
+  bool isStillOpen(VaultSession? s) => s != null && identical(session, s);
+
   /// Fires whenever the vault is locked (manually, by timeout or panic).
   Stream<void> get onLocked => _lockEvents.stream;
 

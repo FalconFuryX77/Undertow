@@ -61,10 +61,7 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   void _say(String msg) {
-    if (!stillOnScreen) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(msg)));
+    if (mounted) sayInVault(context, SnackBar(content: Text(msg)), replace: true);
   }
 
   /// Android must first allow this app to install apps (once).

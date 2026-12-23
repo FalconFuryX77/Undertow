@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../cover/cover_settings.dart';
 import '../cover/door.dart';
 import '../cover/skins.dart';
+import '../navigation/vault_routes.dart';
 import '../theme/ui.dart';
 
 /// Inside the vault: the cover app's name and icon in the launcher, and
@@ -60,7 +61,7 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
   }
 
   void _toast(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(backgroundColor: Ui.raised, content: Text(msg)));
+    sayInVault(context, SnackBar(backgroundColor: Ui.raised, content: Text(msg)));
   }
 
   Future<void> _useTitle() async {
@@ -69,12 +70,12 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
   }
 
   Future<void> _useStrip() async {
-    final order = await Navigator.push<List<int>>(
+    final order = await pushVaultRoute<List<int>>(
       context,
       MaterialPageRoute(builder: (_) => const DoorSetupScreen()),
     );
     if (order == null || !mounted) return;
-    final ok = await showDialog<bool>(
+    final ok = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('No other way in'),
@@ -192,7 +193,7 @@ class _DoorSetupScreenState extends State<DoorSetupScreen> {
       return;
     }
     if (_sameOrder()) {
-      Navigator.pop(context, List<int>.of(_first));
+      popVaultRoute(context, List<int>.of(_first));
     } else {
       setState(() {
         _first.clear();

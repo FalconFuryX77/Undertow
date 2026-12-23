@@ -4,12 +4,13 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../screens/lock_screen.dart';
 import '../screens/setup_screen.dart';
-import '../screens/vault_home_screen.dart';
 import '../services/security_channel_service.dart';
+import '../services/vault_service.dart';
 import '../sync/outbox.dart';
 import '../theme/app_fonts.dart';
 import 'cover_camera_screen.dart';
@@ -69,12 +70,7 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
       if (!mounted) return;
       final nav = Navigator.of(context);
       nav.popUntil((route) => route.isFirst);
-      nav.push(
-        MaterialPageRoute(
-          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
-          builder: (_) => const VaultHomeScreen(),
-        ),
-      );
+      openVaultHome(nav, open: context.read<VaultService>().isUnlocked);
     });
     unawaited(_start());
   }

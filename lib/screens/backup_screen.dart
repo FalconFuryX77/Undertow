@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/unlock_provider.dart';
 import '../util/format.dart';
+import '../navigation/vault_routes.dart';
 import '../services/vault_service.dart';
 import '../sync/auto_backup.dart';
 import '../sync/keep_less.dart';
@@ -121,7 +122,7 @@ class _BackupScreenState extends State<BackupScreen> {
     // Copying 64 characters onto paper takes longer than the inactivity
     // timeout, and writing produces no touches: hold that lock meanwhile.
     final ok = await context.read<UnlockProvider>().holdingInactivityLock(
-          () => showDialog<bool>(
+          () => showVaultDialog<bool>(
             context: context,
             barrierDismissible: false,
             builder: (_) => _RecoveryCodeDialog(code: code, intro: intro),
@@ -188,7 +189,7 @@ class _BackupScreenState extends State<BackupScreen> {
       setState(() => _error = ReleasedItemsException(released, 'disconnecting').message);
       return;
     }
-    final ok = await showDialog<bool>(
+    final ok = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -263,7 +264,7 @@ class _BackupScreenState extends State<BackupScreen> {
   Future<void> _restoreMissing() async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final choice = await showDialog<String>(
+    final choice = await showVaultDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
         backgroundColor: Ui.surface,
@@ -292,7 +293,7 @@ class _BackupScreenState extends State<BackupScreen> {
     if (choice == null || !mounted) return;
     DateTime? asOf;
     if (choice == 'asof') {
-      final day = await showDatePicker(
+      final day = await showVaultDatePicker(
         context: context,
         firstDate: DateTime(2024),
         lastDate: DateTime.now(),
@@ -320,7 +321,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
     var days = VaultSync.retentionDays(session);
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
@@ -519,7 +520,7 @@ class _BackupScreenState extends State<BackupScreen> {
 
   /// The server's invite code, for the new account of "start over"; empty
   /// if the server needs none. Null if cancelled.
-  Future<String?> _askInvite() => showDialog<String>(context: context, builder: (_) => const _InviteDialog());
+  Future<String?> _askInvite() => showVaultDialog<String>(context: context, builder: (_) => const _InviteDialog());
 
   // Results, notes and errors are shown at the top of the list, but the
   // controls that produce them (restore, free up space, phones) are further
@@ -843,7 +844,7 @@ class _BackupScreenState extends State<BackupScreen> {
           title: 'Version history',
           onTap: _busy
               ? null
-              : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const BackupHistoryScreen())),
+              : () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const BackupHistoryScreen())),
         ),
         UiRow(
           key: const Key('free-space'),
@@ -987,7 +988,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final now = VaultSync.keepSettings(s);
     final sealed = SealedSettings.isOn(s);
     final cap = TextEditingController(text: now.capBytes == null ? '' : '${now.capBytes! >> 20}');
-    final mode = await showDialog<KeepMode>(
+    final mode = await showVaultDialog<KeepMode>(
       context: context,
       builder: (ctx) => SimpleDialog(
         key: const Key('keep-choose'),
@@ -1026,7 +1027,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final mb = int.tryParse(cap.text.trim());
     final capBytes = mode == KeepMode.recent && mb != null && mb > 0 ? mb << 20 : null;
     if (mode != KeepMode.everything) {
-      final ok = await showDialog<bool>(
+      final ok = await showVaultDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           key: const Key('keep-warning'),
@@ -1281,7 +1282,7 @@ class _BackupScreenState extends State<BackupScreen> {
 /// For "start over": the old backup holds [count] files that revoked phones
 /// saved and this vault doesn't have. Null: cancel. The safe choice has the
 /// focus.
-Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => showDialog<RevokedFiles>(
+Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => showVaultDialog<RevokedFiles>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
@@ -1313,7 +1314,7 @@ Future<RevokedFiles?> showLeftBehindDialog(BuildContext context, int count) => s
 
 /// The old backup's history fails its checks. True: go on without it.
 Future<bool> showWithoutOldHistoryDialog(BuildContext context) async =>
-    await showDialog<bool>(
+    await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
@@ -1346,7 +1347,7 @@ Future<Uint8List?> askBackupRecoveryCode(BuildContext context, String why) =>
 
 /// The prompt itself: the code typed, parsed, or null if cancelled.
 Future<Uint8List?> showRecoveryInputDialog(BuildContext context, String why) =>
-    showDialog<Uint8List>(context: context, builder: (_) => _RecoveryInputDialog(why: why));
+    showVaultDialog<Uint8List>(context: context, builder: (_) => _RecoveryInputDialog(why: why));
 
 /// The recovery-code prompt. Owns its text controller, so the controller
 /// lives as long as the dialog, closing animation included. (Disposed by
@@ -1411,7 +1412,7 @@ class _RecoveryInputDialogState extends State<_RecoveryInputDialog> {
                 setState(() => _problem = Tx.thatIsNotARecoveryCode);
                 return;
               }
-              Navigator.pop(context, secret);
+              popVaultRoute(context, secret);
             },
             child: const Text('Continue'),
           ),

@@ -72,8 +72,8 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
     final title = await _run('Restoring…', (_) => _sync.restoreVersion(session, f, v));
-    if (title != null && mounted && stillOnScreen) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restored as “$title”.')));
+    if (title != null && mounted) {
+      sayInVault(context, SnackBar(content: Text('Restored as “$title”.')));
       await _load();
     }
   }
@@ -83,7 +83,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   Future<void> _removeNow(BackupFileHistory f) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.removeFromTheBackupNow),
@@ -109,8 +109,8 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     if (secret == null || !mounted) return;
     final r = await _run('Removing…', (_) => _sync.removeNow(session, f, secret));
     CryptoPrimitives.wipe(secret);
-    if (r != null && mounted && stillOnScreen) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    if (r != null && mounted) {
+      sayInVault(context, SnackBar(
         content: Text(r.piecesDeleted == 0
             ? 'Nothing left to remove: it was already gone from the server.'
             : 'Removed ${f.title} from the server.'),

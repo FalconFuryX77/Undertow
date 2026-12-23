@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
+import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_service.dart';
@@ -14,8 +15,6 @@ import '../theme/app_fonts.dart';
 import '../vault/vault_container.dart';
 import 'move_in_screen.dart';
 import 'other_phones.dart';
-import '../cover/gallery_home_screen.dart';
-import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
 
@@ -216,6 +215,7 @@ class _SetupScreenState extends State<SetupScreen> {
           : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress));
       _code.clear();
       if (!mounted) return;
+      if (!vault.isStillOpen(session)) return _open(session);
       if (r.failed.isNotEmpty) {
         setState(() {
           _busy = false;
@@ -235,6 +235,8 @@ class _SetupScreenState extends State<SetupScreen> {
       await _otherPhones(session, sync, secret);
       _open(session);
     } catch (e) {
+      // Stopped by a lock: there is nothing to try again with.
+      if (!vault.isStillOpen(session)) return _open(session);
       if (mounted) {
         setState(() {
           _busy = false;
@@ -253,6 +255,7 @@ class _SetupScreenState extends State<SetupScreen> {
   /// "Decide later" changes nothing. Without a connection now, it is left
   /// for Backup › Phones.
   Future<void> _otherPhones(VaultSession session, VaultSync sync, Uint8List secret) async {
+    final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
     List<BackupDevice> others;
     try {
@@ -261,18 +264,18 @@ class _SetupScreenState extends State<SetupScreen> {
       return;
     }
     String? problem;
-    while (others.isNotEmpty && mounted && session.isOpen) {
+    while (others.isNotEmpty && mounted && vault.isStillOpen(session)) {
       if (problem != null) {
         final p = problem;
         if (!mounted) return;
-        await showDialog<void>(
+        await showVaultDialog<void>(
           context: context,
           builder: (ctx) => AlertDialog(
             content: Text(p, style: Ui.detail()),
             actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
           ),
         );
-        if (!mounted) return;
+        if (!mounted || !vault.isStillOpen(session)) return;
       }
       if (!mounted) return;
       final ctx = context;
@@ -289,20 +292,10 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
+  /// On to the vault, or, if it has locked meanwhile, to the cover alone.
   void _open(VaultSession session) {
     if (!mounted) return;
-    try {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const GalleryHomeScreen()),
-        (_) => false,
-      );
-      rootNavigatorKey.currentState?.push(
-        MaterialPageRoute(
-          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
-          builder: (_) => const VaultHomeScreen(),
-        ),
-      );
-    } catch (_) {}
+    openAfterSetup(Navigator.of(context), open: context.read<VaultService>().isStillOpen(session));
   }
 
   @override
@@ -443,7 +436,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 _link(
                   Icons.drive_file_move_outline,
                   Tx.moveAVaultHereFromAnother,
-                  () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const MoveInScreen())),
+                  () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const MoveInScreen())),
                   key: const Key('setup-move-in'),
                 ),
               const SizedBox(height: 18),

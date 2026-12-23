@@ -13,16 +13,21 @@ Security-relevant changes are marked **security**.
   opened, and an older copy put back in between was not noticed. Each lock
   now ends only its own, and an unlock waits for the record. **This is in
   released versions too: v3.0.0 to v3.2.1.**
-- **security** If the vault locked while something was still running, the
-  message about how it went (that a decoy vault was created, or the name of
-  an imported file) could be shown on the cover. It is no longer shown
-  there after a decoy setup, a move out, an export, an import, shredding a
-  file, saving a text file, restoring or removing a version in the backup,
-  adding storage pieces, or typing the recovery code on the vault's home.
+- **security** If the vault locked while something was still running, what
+  came at the end of it could be on the cover: a message about how it went
+  (that a decoy vault was created, or the name of an imported file), or a
+  question, such as "Start over" asking for the recovery code. A screen of
+  the vault that a lock has taken away now opens and says nothing any
+  more, whatever it was waiting for. An export that ends when another
+  vault has been opened since says nothing there either.
 - If the vault locked in the background during a move out, a decoy setup, a
   fetch from the backup, shredding an open file or saving a note, the end
   of that work closed the cover along with its own screen or dialog,
   leaving an empty screen. The cover stays.
+- If the vault locked before a restore or a move in at setup had ended, its
+  home screen was opened all the same (locked, and gone again at once), and
+  a restore could go on asking about other phones or offer a "Try again"
+  that could not work. The app now goes to its cover, as after any lock.
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

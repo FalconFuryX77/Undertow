@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import 'pdf_sandbox.dart';
 import '../theme/ui.dart';
@@ -441,7 +442,8 @@ class _PdfViewState extends State<PdfView> {
 
   void _zoom(int i) {
     final s = _pages![i];
-    Navigator.of(context).push(
+    pushVaultRoute(
+      context,
       MaterialPageRoute<void>(builder: (_) => _ZoomedPage(page: i, size: s, total: _pages!.length)),
     );
   }

@@ -116,14 +116,16 @@ class OldServerFront {
   }
 }
 
-/// Stands in front of [target] and, once [hold] is set, passes requests on
-/// only when it is completed (or, with [answers] false, drops them then).
+/// Stands in front of [target] and, once [hold] is set, passes requests (all,
+/// or those [holds] picks) on only when it is completed (or, with
+/// [answers] false, drops them then).
 class HeldServerFront {
   final HttpServer _server;
   final HttpClient _client = HttpClient();
   HeldServerFront._(this._server);
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
   Completer<void>? hold;
+  bool Function(HttpRequest request) holds = (_) => true;
   bool answers = true;
   int waiting = 0;
 
@@ -132,7 +134,7 @@ class HeldServerFront {
     s._server.listen((req) async {
       final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
       final hold = s.hold;
-      if (hold != null && !hold.isCompleted) {
+      if (hold != null && !hold.isCompleted && s.holds(req)) {
         s.waiting++;
         await hold.future;
       }

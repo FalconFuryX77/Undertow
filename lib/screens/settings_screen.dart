@@ -64,8 +64,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   VaultSession? get _session => context.read<VaultService>().session;
 
   void _toast(String msg, {bool error = false}) {
-    if (!stillOnScreen) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    if (!mounted) return;
+    sayInVault(
+      context,
       SnackBar(
         backgroundColor: error
             ? Ui.alert
@@ -166,9 +167,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final progress = ValueNotifier<double>(0);
     var shown = false;
     final timer = Timer(const Duration(milliseconds: 400), () {
-      if (!stillOnScreen) return;
+      if (!mounted) return;
       shown = true;
-      showDialog<void>(
+      showVaultDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (_) => PopScope(
@@ -206,7 +207,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       CryptoPrimitives.wipe(pin);
       timer.cancel();
-      if (shown && mounted && stillOnScreen) Navigator.of(context).pop();
+      if (shown && mounted) popVaultRoute(context);
       progress.dispose();
     }
   }
@@ -214,7 +215,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The duress PIN (Stage 4d): typed at the lock screen it erases
   /// everything on this phone, and nothing opens.
   Future<void> _setDuressPin() async {
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.duressPin),
@@ -266,7 +267,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
 
     Future<void> pick<T>(String title, List<(T, String)> options, T current, void Function(T) chosen) async {
-      final got = await showDialog<T>(
+      final got = await showVaultDialog<T>(
         context: context,
         builder: (ctx) => SimpleDialog(
           title: Text(title),
@@ -365,7 +366,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// vault's PIN typed again (any other PIN is refused, as at the lock
   /// screen), then the erase. The app goes back to its cover.
   Future<void> _eraseEverything() async {
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.eraseEverythingOnThisPhone),
@@ -408,7 +409,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // Stage 4e: a vault spread over storage pieces moves as several files,
     // none over 3 GB.
     final partCount = vaults.session?.movePartCount ?? 1;
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Move to another phone or app'),
@@ -445,7 +446,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final uri = uris.first;
     final progress = ValueNotifier<double?>(null);
     var copying = true;
-    showDialog<void>(
+    showVaultDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => PopScope(
@@ -491,7 +492,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } finally {
       copying = false;
-      if (mounted && stillOnScreen) Navigator.of(context, rootNavigator: true).pop();
+      if (mounted) popVaultRoute(context);
     }
     if (!mounted) return;
     if (failure != null || code == null) {
@@ -500,7 +501,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     final text = VaultMover.formatCode(code);
     code.fillRange(0, code.length, 0);
-    await unlock.holdingInactivityLock(() => showDialog<void>(
+    await unlock.holdingInactivityLock(() => showVaultDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (ctx) => AlertDialog(
@@ -547,7 +548,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final session = context.read<VaultService>().session;
     // Every vault shows the same decoy section, so it can't tell them apart.
     final hasDecoy = session?.showsDecoy ?? false;
-    void open(Widget screen) => Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+    void open(Widget screen) => pushVaultRoute(context, MaterialPageRoute(builder: (_) => screen));
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(

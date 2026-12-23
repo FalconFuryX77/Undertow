@@ -56,14 +56,80 @@ class VaultRouteObserver extends NavigatorObserver {
 
 final VaultRouteObserver vaultRoutes = VaultRouteObserver();
 
-extension StillOnScreen on State {
-  /// Whether this screen or dialog is still on the navigator. To be asked,
-  /// instead of only [mounted], before anything is closed or said after a
-  /// wait: a lock takes every vault screen off at once, but in the
-  /// background no frame is drawn, so they stay mounted until the app is
-  /// back. A pop would then close the cover, and a message would be shown
-  /// on it. (Not from initState: the route can't be asked yet.)
-  bool get stillOnScreen => mounted && (ModalRoute.of(context)?.isActive ?? false);
+// ─── Opening, closing and saying something in the vault ─────────────────
+//
+// The vault's screens do it only through these (test/vault_guard_test.dart
+// reads the code for it). They all ask first whether the screen it is done
+// for is still there. A lock takes every vault screen off the navigator at
+// once, but work it was waiting for (a server, a picker, a long copy) may
+// end later, and what it opened, closed or said then would be on the cover,
+// or on another vault opened since. In the background no frame is drawn, so
+// until the app is back such a screen even stays mounted.
+//
+// Refused, a question is answered as if it had been cancelled: null.
+
+/// Whether the screen or dialog of [context] is still on the navigator. (Not
+/// from initState: the route can't be asked yet.)
+bool _isThere(BuildContext context) => context.mounted && (ModalRoute.of(context)?.isActive ?? false);
+
+/// [showDialog], for the vault.
+Future<T?> showVaultDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+}) =>
+    _isThere(context)
+        ? showDialog<T>(context: context, barrierDismissible: barrierDismissible, builder: builder)
+        : Future.value();
+
+/// [showModalBottomSheet], for the vault.
+Future<T?> showVaultSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool isScrollControlled = false,
+}) =>
+    _isThere(context)
+        ? showModalBottomSheet<T>(context: context, isScrollControlled: isScrollControlled, builder: builder)
+        : Future.value();
+
+/// [showDatePicker], for the vault.
+Future<DateTime?> showVaultDatePicker({
+  required BuildContext context,
+  required DateTime firstDate,
+  required DateTime lastDate,
+  required DateTime initialDate,
+}) =>
+    _isThere(context)
+        ? showDatePicker(context: context, firstDate: firstDate, lastDate: lastDate, initialDate: initialDate)
+        : Future.value();
+
+/// [Navigator.push], for the vault.
+Future<T?> pushVaultRoute<T>(BuildContext context, Route<T> route) =>
+    _isThere(context) ? Navigator.push<T>(context, route) : Future.value();
+
+/// [Navigator.pop], for the vault. Where it is a button's whole answer
+/// (`onPressed: () => Navigator.pop(ctx)`) the plain one does: what was
+/// tapped is there.
+void popVaultRoute<T>(BuildContext context, [T? result]) {
+  if (_isThere(context)) Navigator.pop<T>(context, result);
+}
+
+/// Shows [message] at the bottom of the vault's screen; with [replace], in
+/// place of the one still showing.
+void sayInVault(BuildContext context, SnackBar message, {bool replace = false}) {
+  if (!_isThere(context)) return;
+  final messenger = ScaffoldMessenger.of(context);
+  if (replace) messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(message);
+}
+
+/// For work that goes on when its screen is closed (an export): what shows
+/// its messages for as long as [isOpen], asked of the session it began in.
+void Function(SnackBar message) sayWhileOpen(BuildContext context, bool Function() isOpen) {
+  final messenger = ScaffoldMessenger.of(context);
+  return (message) {
+    if (isOpen()) messenger.showSnackBar(message);
+  };
 }
 
 /// What a lock removes from the screen at once: every vault screen and

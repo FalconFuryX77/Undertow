@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import '../theme/pin_pad.dart';
 import '../theme/ui.dart';
@@ -11,7 +12,7 @@ import '../vault/pin_policy.dart';
 /// Asks for the open vault's PIN, on the app's keypad. Returns the PIN as
 /// bytes (the caller wipes them), or null if cancelled.
 Future<Uint8List?> askCurrentPin(BuildContext context) =>
-    showDialog<Uint8List>(context: context, builder: (_) => const _CurrentPinDialog());
+    showVaultDialog<Uint8List>(context: context, builder: (_) => const _CurrentPinDialog());
 
 /// Asks for a new PIN twice, on the app's keypad. Returns it as bytes (the
 /// caller wipes them), or null if cancelled. With [allowRemove], a "Remove"
@@ -23,7 +24,7 @@ Future<Uint8List?> askNewPin(
   int minLength = PinPolicy.minLength,
   bool allowRemove = false,
 }) =>
-    showDialog<Uint8List>(
+    showVaultDialog<Uint8List>(
       context: context,
       builder: (_) => _NewPinDialog(title: title, hint: hint, minLength: minLength, allowRemove: allowRemove),
     );
@@ -66,7 +67,7 @@ class _CurrentPinDialogState extends State<_CurrentPinDialog> {
           key: const Key('confirm-pin-ok'),
           onPressed: () {
             if (_pin.isEmpty) return;
-            Navigator.pop(context, _pin.take());
+            popVaultRoute(context, _pin.take());
           },
           child: const Text('Continue'),
         ),
@@ -115,7 +116,7 @@ class _NewPinDialogState extends State<_NewPinDialog> {
       setState(() => _error = 'PINs do not match.');
     } else {
       _b.clear();
-      Navigator.pop(context, _a.take());
+      popVaultRoute(context, _a.take());
     }
   }
 

@@ -2,6 +2,7 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 
 import '../sync/vault_sync.dart';
+import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
 
@@ -97,7 +98,7 @@ final String laterText = Tx.untilYouChooseTheOtherPhones;
 Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> others, {bool afterRestore = false}) async {
   final phones = [for (final d in others) if (!d.isReader) d];
   if (phones.isEmpty) return null;
-  return showDialog<PhoneDecision>(
+  return showVaultDialog<PhoneDecision>(
     context: context,
     barrierDismissible: false,
     builder: (_) => OtherPhonesDialog(others: phones, afterRestore: afterRestore),
@@ -108,7 +109,7 @@ Future<PhoneDecision?> askOtherPhones(BuildContext context, List<BackupDevice> o
 /// because only the reader can open them. Said before the vault opens.
 String sealedSkippedText(int n) => Tx.xXInThisBackupX(n, n == 1 ? 'file' : 'files', n == 1 ? 'is' : 'are', n == 1 ? 'it' : 'them', n == 1 ? 'it was' : 'they were', n == 1 ? 'It stays' : 'They stay', n == 1 ? 'it' : 'them', n == 1 ? 'it' : 'them', n == 1 ? 'it' : 'them');
 
-Future<void> tellSealedSkipped(BuildContext context, int n) => showDialog<void>(
+Future<void> tellSealedSkipped(BuildContext context, int n) => showVaultDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         key: Key(Tx.restoreSealed),

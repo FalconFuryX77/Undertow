@@ -97,7 +97,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     final session = context.read<VaultService>().session;
     if (session == null || !session.rolledBack) return;
     session.rolledBack = false;
-    showDialog<void>(
+    showVaultDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.thisVaultWasRolledBack),
@@ -134,11 +134,11 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
   void _showImportOptions() {
     void go(BuildContext ctx, VoidCallback then) {
-      Navigator.pop(ctx);
+      popVaultRoute(ctx);
       then();
     }
 
-    showModalBottomSheet(
+    showVaultSheet(
       context: context,
       // A plain sheet is capped at 9/16 of the screen, which cut off the
       // last option on smaller phones; let it size to its content and
@@ -161,7 +161,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                 detail: 'Photos and video, never in the gallery',
                 chevron: false,
                 onTap: () => go(ctx, () {
-                  Navigator.push(
+                  pushVaultRoute(
                     context,
                     MaterialPageRoute(
                       settings: RouteSettings(name: '${vaultRoutePrefix}camera'),
@@ -176,7 +176,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                 detail: Tx.encryptedAsItRecords,
                 chevron: false,
                 onTap: () => go(ctx, () {
-                  Navigator.push(context, MaterialPageRoute(builder: (_) => const RecorderScreen()));
+                  pushVaultRoute(context, MaterialPageRoute(builder: (_) => const RecorderScreen()));
                 }),
               ),
               UiRow(
@@ -185,7 +185,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
                 detail: 'Text, passwords, anything typed',
                 chevron: false,
                 onTap: () => go(ctx, () {
-                  Navigator.push(
+                  pushVaultRoute(
                     context,
                     MaterialPageRoute(builder: (_) => const NoteEditorScreen(category: ItemKind.note)),
                   );
@@ -275,8 +275,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             );
       } on NeedsMoreShellsException {
         // Stage 4e: no piece may grow past its size; nothing was added.
-        if (mounted && stillOnScreen) {
-          ScaffoldMessenger.of(context).showSnackBar(
+        if (mounted) {
+          sayInVault(
+            context,
             SnackBar(
               duration: Duration(seconds: 8),
               content: Text(Tx.thisVaultNeedsMoreRoomAdd),
@@ -289,9 +290,10 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         await dropPickedCopy(pickedFile);
       }
 
-      if (!mounted || !stillOnScreen) return;
+      if (!mounted) return;
       // The picker can't delete the original for us; be honest about it.
-      ScaffoldMessenger.of(context).showSnackBar(
+      sayInVault(
+        context,
         SnackBar(
           duration: const Duration(seconds: 6),
           content: Text(
@@ -338,7 +340,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             icon: const Icon(Icons.tune_rounded, size: 22),
             tooltip: 'Settings',
             onPressed: () {
-              Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              pushVaultRoute(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
             },
           ),
           IconButton(
@@ -377,9 +379,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               text: recoveryKeyNotice,
               action: Tx.typeTheRecoveryCode,
               onAction: () async {
-                final messenger = ScaffoldMessenger.of(context);
                 void say(String text) {
-                  if (stillOnScreen) messenger.showSnackBar(SnackBar(content: Text(text)));
+                  if (mounted) sayInVault(this.context, SnackBar(content: Text(text)));
                 }
 
                 final code = await askBackupRecoveryCode(context, recoveryKeyWhy);
@@ -681,12 +682,12 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
   void _openItem(VaultItem item) {
     if (item.category == ItemKind.note || item.category == ItemKind.keySecret) {
-      Navigator.push(
+      pushVaultRoute(
         context,
         MaterialPageRoute(builder: (_) => NoteEditorScreen(existingItem: item, category: item.category)),
       );
     } else {
-      Navigator.push(context, MaterialPageRoute(builder: (_) => FileViewerScreen(item: item)));
+      pushVaultRoute(context, MaterialPageRoute(builder: (_) => FileViewerScreen(item: item)));
     }
   }
 
@@ -697,7 +698,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       await exportWithConfirmation(context, item);
     } else if (action == 'rename') {
       final controller = TextEditingController(text: item.title);
-      final newName = await showDialog<String>(
+      final newName = await showVaultDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Rename'),
@@ -727,8 +728,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       final released = context.read<VaultProvider>().isReleased(item);
       if (!mounted || !await confirmShred(context, item.title, releasedOnly: released) || !mounted) return;
       await context.read<VaultProvider>().deleteItem(item);
-      if (!mounted || !stillOnScreen) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      if (!mounted) return;
+      sayInVault(
+        context,
         SnackBar(content: Text(Tx.shreddedItsKeyIsGoneAnd)),
       );
     }

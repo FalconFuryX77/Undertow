@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_mover.dart';
@@ -14,8 +15,6 @@ import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
 import '../vault/vault_container.dart';
-import '../cover/gallery_home_screen.dart';
-import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
 import '../vault/shells/android_shells.dart';
@@ -181,7 +180,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Future<File> _fetchPart(int k, int n) async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
@@ -237,16 +236,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
       _code.clear();
       await unlock.onSetupComplete();
       if (!mounted || session == null) return;
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const GalleryHomeScreen()),
-        (_) => false,
-      );
-      rootNavigatorKey.currentState?.push(
-        MaterialPageRoute(
-          settings: RouteSettings(name: '${vaultRoutePrefix}home'),
-          builder: (_) => const VaultHomeScreen(),
-        ),
-      );
+      openAfterSetup(Navigator.of(context), open: vaults.isStillOpen(session));
     } on CredentialInUseException {
       setState(() {
         _busy = false;

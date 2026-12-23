@@ -137,7 +137,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Future<bool> _askFetchFirst(String why) async =>
-      await showDialog<bool>(
+      await showVaultDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           key: const Key('fetch-first'),
@@ -152,7 +152,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   Future<void> _renameFile() async {
     final controller = TextEditingController(text: _currentItem.title);
-    final newName = await showDialog<String>(
+    final newName = await showVaultDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -215,7 +215,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _deleteAndExit() async {
     if (!await confirmShred(context, _currentItem.title, releasedOnly: _released) || !mounted) return;
     await context.read<VaultProvider>().deleteItem(_currentItem);
-    if (mounted && stillOnScreen) Navigator.pop(context);
+    if (mounted) popVaultRoute(context);
   }
 
   @override
