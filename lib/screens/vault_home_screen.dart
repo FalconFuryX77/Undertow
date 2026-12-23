@@ -275,7 +275,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
             );
       } on NeedsMoreShellsException {
         // Stage 4e: no piece may grow past its size; nothing was added.
-        if (mounted) {
+        if (mounted && stillOnScreen) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               duration: Duration(seconds: 8),
@@ -289,7 +289,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         await dropPickedCopy(pickedFile);
       }
 
-      if (!mounted) return;
+      if (!mounted || !stillOnScreen) return;
       // The picker can't delete the original for us; be honest about it.
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -378,16 +378,20 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               action: Tx.typeTheRecoveryCode,
               onAction: () async {
                 final messenger = ScaffoldMessenger.of(context);
+                void say(String text) {
+                  if (stillOnScreen) messenger.showSnackBar(SnackBar(content: Text(text)));
+                }
+
                 final code = await askBackupRecoveryCode(context, recoveryKeyWhy);
                 if (code == null || !mounted) return;
                 try {
                   await VaultSync().captureRecoveryKey(s, code);
-                  messenger.showSnackBar(SnackBar(content: Text(recoveryKeyDone)));
+                  say(recoveryKeyDone);
                   if (mounted) setState(() {});
                 } on SyncSetupException catch (e) {
-                  messenger.showSnackBar(SnackBar(content: Text(e.message)));
+                  say(e.message);
                 } catch (_) {
-                  messenger.showSnackBar(SnackBar(content: Text(recoveryKeyOffline)));
+                  say(recoveryKeyOffline);
                 } finally {
                   CryptoPrimitives.wipe(code);
                 }
@@ -723,7 +727,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       final released = context.read<VaultProvider>().isReleased(item);
       if (!mounted || !await confirmShred(context, item.title, releasedOnly: released) || !mounted) return;
       await context.read<VaultProvider>().deleteItem(item);
-      if (!mounted) return;
+      if (!mounted || !stillOnScreen) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(Tx.shreddedItsKeyIsGoneAnd)),
       );

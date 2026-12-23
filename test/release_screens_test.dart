@@ -259,32 +259,35 @@ void main() {
     ('is cancelled', const FetchCancelled()),
     ('is done', null),
   ]) {
-    testWidgets('a lock as the app is left, then the fetch $how: the dialog goes with the vault, the cover stays', (t) async {
-      phone(t);
-      await t.runAsync(released);
-      final hold = Completer<void>();
-      var ended = false;
-      fetchOriginal = (s, id, {onProgress, cancelled}) async {
-        await hold.future;
-        ended = true;
-        if (end != null) throw end;
-      };
-      await t.pumpWidget(app(const CoverHome(), locks: vault));
-      unawaited(pushVaultScreen(FileViewerScreen(item: photoItem())));
-      await settle(t, rounds: 20);
-      await t.tap(find.byKey(const Key('fetch-full')));
-      await t.pump(const Duration(milliseconds: 50));
-      expect(find.byKey(const Key('fetch-progress')), findsOneWidget);
-      await lockInBackground(t, unlock);
-      expect(find.byKey(const Key('fetch-dialog'), skipOffstage: false), findsOneWidget, reason: 'mounted: no frame since');
-      hold.complete();
-      await settle(t, rounds: 10);
-      expect(ended, isTrue);
-      returnToApp(t);
-      await settle(t, rounds: 10);
-      expectOnlyTheCover();
-      await done(t);
-    });
+    for (final away in [true, false]) {
+      testWidgets('a lock ${away ? 'as the app is left' : 'on screen'}, then the fetch $how: the dialog goes with the vault, the cover stays', (t) async {
+        phone(t);
+        await t.runAsync(released);
+        final hold = Completer<void>();
+        var ended = false;
+        fetchOriginal = (s, id, {onProgress, cancelled}) async {
+          await hold.future;
+          ended = true;
+          if (end != null) throw end;
+        };
+        await t.pumpWidget(app(const CoverHome(), locks: vault));
+        unawaited(pushVaultScreen(FileViewerScreen(item: photoItem())));
+        await settle(t, rounds: 20);
+        await t.tap(find.byKey(const Key('fetch-full')));
+        await t.pump(const Duration(milliseconds: 50));
+        expect(find.byKey(const Key('fetch-progress')), findsOneWidget);
+        await (away ? lockInBackground(t, unlock) : lockOnScreen(t, unlock));
+        expect(find.byKey(const Key('fetch-dialog'), skipOffstage: false), away ? findsOneWidget : findsNothing,
+            reason: 'mounted only where no frame was drawn since');
+        hold.complete();
+        await settle(t, rounds: 10);
+        expect(ended, isTrue);
+        if (away) returnToApp(t);
+        await settle(t, rounds: 10);
+        expectOnlyTheCover();
+        await done(t);
+      });
+    }
   }
 
   testWidgets('locked as the fetch is asked for: the dialog closes by itself', (t) async {

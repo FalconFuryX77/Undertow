@@ -2,6 +2,7 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
@@ -12,14 +13,16 @@ import 'backup_screen.dart' show askBackupRecoveryCode;
 /// Every file this vault's backup has seen, with its versions: a deleted
 /// file or an older version can be brought back as a copy.
 class BackupHistoryScreen extends StatefulWidget {
-  const BackupHistoryScreen({super.key});
+  /// The backup; a stand-in in tests.
+  final VaultSync? sync;
+  const BackupHistoryScreen({super.key, this.sync});
 
   @override
   State<BackupHistoryScreen> createState() => _BackupHistoryScreenState();
 }
 
 class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
-  final VaultSync _sync = VaultSync();
+  late final VaultSync _sync = widget.sync ?? VaultSync();
   List<BackupFileHistory>? _files;
   String? _error;
   String? _progress;
@@ -69,7 +72,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
     final title = await _run('Restoring…', (_) => _sync.restoreVersion(session, f, v));
-    if (title != null && mounted) {
+    if (title != null && mounted && stillOnScreen) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restored as “$title”.')));
       await _load();
     }
@@ -106,7 +109,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     if (secret == null || !mounted) return;
     final r = await _run('Removing…', (_) => _sync.removeNow(session, f, secret));
     CryptoPrimitives.wipe(secret);
-    if (r != null && mounted) {
+    if (r != null && mounted && stillOnScreen) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(r.piecesDeleted == 0
             ? 'Nothing left to remove: it was already gone from the server.'

@@ -64,7 +64,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   VaultSession? get _session => context.read<VaultService>().session;
 
   void _toast(String msg, {bool error = false}) {
-    if (!stillOnScreen(context)) return;
+    if (!stillOnScreen) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: error
@@ -166,7 +166,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final progress = ValueNotifier<double>(0);
     var shown = false;
     final timer = Timer(const Duration(milliseconds: 400), () {
-      if (!stillOnScreen(context)) return;
+      if (!stillOnScreen) return;
       shown = true;
       showDialog<void>(
         context: context,
@@ -206,7 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       CryptoPrimitives.wipe(pin);
       timer.cancel();
-      if (shown && mounted && stillOnScreen(context)) Navigator.of(context).pop();
+      if (shown && mounted && stillOnScreen) Navigator.of(context).pop();
       progress.dispose();
     }
   }
@@ -491,7 +491,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } finally {
       copying = false;
-      if (mounted && stillOnScreen(context)) Navigator.of(context, rootNavigator: true).pop();
+      if (mounted && stillOnScreen) Navigator.of(context, rootNavigator: true).pop();
     }
     if (!mounted) return;
     if (failure != null || code == null) {

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../services/vault_clipboard.dart';
@@ -89,13 +90,14 @@ class _TextFileViewState extends State<TextFileView> {
         _editing = _edit.text != text;
       });
       widget.onSaved(item);
+      if (!stillOnScreen) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Saved', style: AppFonts.ui(color: Colors.white)),
         ),
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !stillOnScreen) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Could not save: $e', style: AppFonts.ui(color: Colors.white)),

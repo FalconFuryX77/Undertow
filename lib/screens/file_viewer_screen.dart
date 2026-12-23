@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../util/format.dart';
 import '../theme/app_fonts.dart';
@@ -214,7 +215,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _deleteAndExit() async {
     if (!await confirmShred(context, _currentItem.title, releasedOnly: _released) || !mounted) return;
     await context.read<VaultProvider>().deleteItem(_currentItem);
-    if (mounted) Navigator.pop(context);
+    if (mounted && stillOnScreen) Navigator.pop(context);
   }
 
   @override

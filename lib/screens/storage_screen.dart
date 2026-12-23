@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/vault_routes.dart';
 import '../services/vault_service.dart';
 import '../theme/ui.dart';
 import '../util/format.dart';
@@ -60,7 +61,7 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   void _say(String msg) {
-    if (!mounted) return;
+    if (!stillOnScreen) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text(msg)));

@@ -75,6 +75,18 @@ Future<void> lockInBackground(WidgetTester t, UnlockProvider unlock) async {
   expect(vaultRoutes.stack, hasLength(1), reason: 'locked: only the cover is left');
 }
 
+/// A panic lock with the app on screen: the vault's screens go with the next
+/// frame.
+Future<void> lockOnScreen(WidgetTester t, UnlockProvider unlock) async {
+  unlock.triggerPanicLock();
+  for (var i = 0; i < 500 && vaultRoutes.stack.length > 1; i++) {
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.pump(const Duration(milliseconds: 1));
+  }
+  await t.pump(const Duration(milliseconds: 20));
+  expect(vaultRoutes.stack, hasLength(1), reason: 'locked: only the cover is left');
+}
+
 void returnToApp(WidgetTester t) {
   for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
     t.binding.handleAppLifecycleStateChanged(s);

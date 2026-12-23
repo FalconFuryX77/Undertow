@@ -13,13 +13,16 @@ Security-relevant changes are marked **security**.
   opened, and an older copy put back in between was not noticed. Each lock
   now ends only its own, and an unlock waits for the record. **This is in
   released versions too: v3.0.0 to v3.2.1.**
-- **security** If the vault locked while a decoy was being set up, the
-  vault was being moved out or a file was being exported, the message about
-  how it went (that a decoy vault was created, for one) could be shown on
-  the cover. It is no longer shown there.
-- If the vault locked in the background during a move out, a decoy setup
-  or a fetch from the backup, the end of that work closed the cover along
-  with its own progress dialog, leaving an empty screen. The cover stays.
+- **security** If the vault locked while something was still running, the
+  message about how it went (that a decoy vault was created, or the name of
+  an imported file) could be shown on the cover. It is no longer shown
+  there after a decoy setup, a move out, an export, an import, shredding a
+  file, saving a text file, restoring or removing a version in the backup,
+  adding storage pieces, or typing the recovery code on the vault's home.
+- If the vault locked in the background during a move out, a decoy setup, a
+  fetch from the backup, shredding an open file or saving a note, the end
+  of that work closed the cover along with its own screen or dialog,
+  leaving an empty screen. The cover stays.
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

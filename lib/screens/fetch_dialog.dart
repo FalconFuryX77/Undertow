@@ -67,7 +67,7 @@ class _FetchDialogState extends State<_FetchDialog> {
 
   /// Closes the dialog, unless a lock has already taken it off.
   void _leave(bool ok) {
-    if (stillOnScreen(context)) Navigator.pop(context, ok);
+    if (stillOnScreen) Navigator.pop(context, ok);
   }
 
   Future<void> _run() async {

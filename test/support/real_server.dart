@@ -1,6 +1,7 @@
 // The real sync server (python + uvicorn) for a test file: started on a
 // free port with its own data folder, stopped and removed afterwards.
 // Null when python or the server's requirements aren't there.
+import 'dart:async';
 import 'dart:io';
 
 class RealServer {
@@ -104,6 +105,50 @@ class OldServerFront {
       req.response.statusCode = res.statusCode;
       req.response.headers.contentType = ContentType.json;
       req.response.write(text);
+      await req.response.close();
+    });
+    return s;
+  }
+
+  Future<void> stop() async {
+    _client.close(force: true);
+    await _server.close(force: true);
+  }
+}
+
+/// Stands in front of [target] and, once [hold] is set, passes requests on
+/// only when it is completed (or, with [answers] false, drops them then).
+class HeldServerFront {
+  final HttpServer _server;
+  final HttpClient _client = HttpClient();
+  HeldServerFront._(this._server);
+  Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
+  Completer<void>? hold;
+  bool answers = true;
+  int waiting = 0;
+
+  static Future<HeldServerFront> start(Uri target) async {
+    final s = HeldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+    s._server.listen((req) async {
+      final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+      final hold = s.hold;
+      if (hold != null && !hold.isCompleted) {
+        s.waiting++;
+        await hold.future;
+      }
+      if (!s.answers) {
+        (await req.response.detachSocket(writeHeaders: false)).destroy();
+        return;
+      }
+      final out = await s._client.openUrl(req.method, target.resolve(req.uri.toString()));
+      req.headers.forEach((k, v) {
+        if (k != 'host') out.headers.set(k, v);
+      });
+      out.add(body);
+      final res = await out.close();
+      req.response.statusCode = res.statusCode;
+      req.response.headers.contentType = res.headers.contentType;
+      await req.response.addStream(res);
       await req.response.close();
     });
     return s;

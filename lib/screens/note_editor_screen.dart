@@ -5,6 +5,7 @@ import '../services/vault_clipboard.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../theme/ui.dart';
@@ -100,7 +101,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
   Future<void> _saveAndPop() async {
     _autoSaveTimer?.cancel();
     await _saveNote();
-    if (mounted) Navigator.pop(context);
+    if (mounted && stillOnScreen) Navigator.pop(context);
   }
 
   @override
