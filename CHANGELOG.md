@@ -87,6 +87,16 @@ Security-relevant changes are marked **security**.
   the next start. Not checked on a real phone, nor with a storage that is
   really full.
 
+## Unreleased: a lock on a slow phone
+
+- Locked with the app on screen, a slow phone could show its home screen
+  instead of the cover: Android had not yet stopped the app's screen when
+  the process ended, three seconds after the lock, and dropped it. The app
+  now comes back by itself then too. The three seconds are unchanged. Not
+  in any released version: none ends its process on a lock.
+- In the same case a newly chosen name and icon were not shown until a
+  later lock.
+
 ## Unreleased: the camera's shutter
 
 - Pressed while the camera was still opening (after changing between photo
