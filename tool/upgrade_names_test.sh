@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An update across the Stage 5 renames keeps the vault: the app built from
-# before them (git ref OLD, default stage-5-batch) makes a vault with a
-# known PIN; this checkout's app is installed over it (adb install -r, as
+# before them (git ref OLD, default the last commit before the renames)
+# makes a vault with a known PIN; this checkout's app is installed over it (adb install -r, as
 # an update) and opens it with that PIN and reads back a mark written
 # before. Both are debug builds of integration_test/upgrade_main.dart, so
 # both are signed with the same debug key.
@@ -20,7 +20,7 @@ set -uo pipefail
 export MSYS_NO_PATHCONV=1
 
 DEVICE="${1:-emulator-5554}"
-OLD="${2:-stage-5-batch}"
+OLD="${2:-0d1a5fd}" # not a branch: the renames are merged into those
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
 OLD_ACT="$PKG/com.example.gesture_unlock.MainActivity"
@@ -60,7 +60,6 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   ( cd "$ROOT" && git archive "$OLD" ) | tar -x -C "$OLD_DIR" || fail "export $OLD"
   cp "$ROOT/integration_test/upgrade_main.dart" "$OLD_DIR/integration_test/"
   cp "$ROOT/android/local.properties" "$OLD_DIR/android/" 2>/dev/null || true
-  [ -f "$ROOT/android/key.properties" ] && cp "$ROOT/android/key.properties" "$OLD_DIR/android/"
   ( cd "$OLD_DIR/packages/sync_core" && dart pub get >/dev/null 2>&1 )
   ( cd "$OLD_DIR" && flutter build apk --debug -t integration_test/upgrade_main.dart >"$LOGS/build-old.log" 2>&1 ) \
     || { tail -20 "$LOGS/build-old.log"; fail "old build"; }
