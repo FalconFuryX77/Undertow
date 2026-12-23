@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -21,6 +23,22 @@ VaultItem _note(String id) => VaultItem(
       updatedAt: DateTime(2026),
       content: 'x',
     );
+
+/// A keystore that can be slow to give the rollback state's key, so that a
+/// record is still being written when the next thing happens.
+class _SlowBinding extends FixedDeviceBinding {
+  bool slow = false;
+  int asked = 0;
+
+  @override
+  Future<Uint8List> bind(Uint8List input) async {
+    if (utf8.decode(input, allowMalformed: true) == 'sv/rollback-state-key') {
+      asked++;
+      if (slow) await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    return super.bind(input);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -69,6 +87,102 @@ void main() {
     s2 = (await vault.unlockWithPin(pb('482913')))!;
     expect(s2.rolledBack, isFalse);
     await vault.lock();
+  });
+
+  group('a lock that is still recording its last commit', () {
+    late _SlowBinding keystore;
+    late File container;
+    const real = '482913', decoy = '111222';
+
+    setUp(() async {
+      keystore = _SlowBinding();
+      vault = VaultService(
+        crypto: VaultCrypto(minPinLength: 1, binding: keystore, pinParams: KdfParams.testing, growChunks: 8),
+        storageDir: () async => tmp,
+      );
+      final s = await vault.create(pin: pb(real), initialChunks: 32);
+      await s.createDecoy(pin: pb(decoy));
+      await vault.lock();
+      container = await vault.containerFile();
+    });
+
+    Future<VaultSession> open(String pin) async => (await vault.unlockWithPin(pb(pin)))!;
+
+    Future<void> commit(String id) => vault.session!.upsertItem(_note(id));
+
+    test('the vault opened again at once: an older copy put back later is noticed', () async {
+      await open(real);
+      keystore.slow = true;
+      await commit('a');
+      final locking = vault.lock();
+      expect((await open(real)).rolledBack, isFalse);
+      await locking;
+      keystore.slow = false;
+      final older = await container.readAsBytes();
+      await commit('b');
+      await vault.lock();
+
+      await container.writeAsBytes(older, flush: true);
+      expect((await open(real)).rolledBack, isTrue);
+    });
+
+    for (final (first, then) in [(real, decoy), (decoy, real)]) {
+      test('the ${first == real ? 'real vault, then the decoy' : 'decoy, then the real vault'} at once: '
+          'an older copy is noticed in both', () async {
+        final older = await container.readAsBytes();
+        await open(first);
+        keystore.slow = true;
+        await commit('a');
+        await commit('b');
+        final locking = vault.lock();
+        expect((await open(then)).rolledBack, isFalse);
+        await locking;
+        keystore.slow = false;
+        await commit('c');
+        await vault.lock();
+
+        // No normal unlock in between: that would record the vault again.
+        await container.writeAsBytes(older, flush: true);
+        for (final pin in [first, then]) {
+          expect((await open(pin)).rolledBack, isTrue, reason: pin == first ? 'opened first' : 'opened second');
+          await vault.lock();
+        }
+      });
+    }
+
+    test('locked while an unlock is still recording: an older copy is noticed', () async {
+      final older = await container.readAsBytes();
+      await open(real);
+      await commit('a');
+      await vault.lock();
+      keystore
+        ..slow = true
+        ..asked = 0;
+      final opening = vault.unlockWithPin(pb(real));
+      while (keystore.asked < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5)); // it has compared, and records now
+      }
+      await vault.lock();
+      await opening;
+      keystore.slow = false;
+
+      await container.writeAsBytes(older, flush: true);
+      expect((await open(real)).rolledBack, isTrue);
+    });
+
+    test('a second lock too is over only when the last commit is recorded', () async {
+      final s = await open(real);
+      final guard = RollbackGuard(File('${tmp.path}/${VaultService.rollbackStateName}'), FixedDeviceBinding());
+      final key = Uint8List.fromList(await s.rollbackKey());
+      final record = s.recordIndex;
+      keystore.slow = true;
+      await commit('a');
+      final gen = s.generation;
+      final locking = vault.lock();
+      await vault.lock();
+      expect(await guard.recorded(record, key), gen);
+      await locking;
+    });
   });
 
   test('the state file is sealed, changes completely each time, and a damaged one is harmless', () async {

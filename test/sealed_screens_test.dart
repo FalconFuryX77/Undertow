@@ -172,9 +172,9 @@ void main() {
       expect(find.byKey(Key('device-$readerDevice')), findsOneWidget);
       expect(find.byKey(Key('revoke-$readerDevice')), findsNothing, reason: 'no revoke or erase choice for the reader');
 
-      // The vault's own lock first: only the first of two waits for the last
-      // write of the rollback state (thumbnails.idx), and while that file is
-      // open Windows does not let the folder be deleted.
+      // A lock is over once the rollback state (thumbnails.idx) is written
+      // too: while that file is open, Windows does not let the folder be
+      // deleted.
       var locked = false;
       vault.lock().then((_) => locked = true);
       unlock.lockVault();

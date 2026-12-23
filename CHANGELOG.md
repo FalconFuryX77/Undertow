@@ -5,6 +5,14 @@ Security-relevant changes are marked **security**.
 
 ## A lock while something is still running (unreleased)
 
+- **security** The check that notices an older copy of the vault file put
+  back in place could miss one. If a vault was opened (the same one, or
+  the decoy after the real one) before the last lock had finished
+  recording its last change, that lock wiped the key the newly opened
+  vault records with. Its changes then went unrecorded until it was next
+  opened, and an older copy put back in between was not noticed. Each lock
+  now ends only its own, and an unlock waits for the record. **This is in
+  released versions too: v3.0.0 to v3.2.1.**
 - **security** If the vault locked while a decoy was being set up, the
   vault was being moved out or a file was being exported, the message about
   how it went (that a decoy vault was created, for one) could be shown on

@@ -97,11 +97,10 @@ class VaultService {
   /// Fires after every commit of the open vault (its new commit number).
   Stream<int> get commits => _commitEvents.stream;
 
-  void Function(int)? _rollbackHook;
-
-  void _opened(VaultSession s) {
+  /// [record]: the session's own part of the rollback guard ([_watchRollback]).
+  void _opened(VaultSession s, void Function(int gen)? record) {
     s.onCommitted = (gen) {
-      _rollbackHook?.call(gen);
+      record?.call(gen);
       if (!_commitEvents.isClosed) _commitEvents.add(gen);
     };
     if (!_unlockEvents.isClosed) _unlockEvents.add(s);
@@ -153,8 +152,7 @@ class VaultService {
     );
     _session = s;
     await SecurityChannelService.setVaultOpen(true);
-    await _watchRollback(s);
-    _opened(s);
+    _opened(s, await _watchRollback(s));
     return s;
   }
 
@@ -182,41 +180,58 @@ class VaultService {
     _session = s;
     if (s != null) {
       await SecurityChannelService.setVaultOpen(true);
-      await _watchRollback(s);
-      _opened(s);
+      _opened(s, await _watchRollback(s));
     }
     return s;
   }
 
+  /// The open session's key for the rollback guard. A lock takes it out
+  /// together with the session, before it waits for anything, so that it
+  /// wipes its own and never the next session's.
   Uint8List? _rollbackKey;
+
+  /// The guard's work, one piece after the other for all sessions: they
+  /// share its file, which is read and written back whole.
   Future<void> _rollbackWrites = Future.value();
 
-  /// Compares the vault with the last commit recorded for it, then records
-  /// every commit from now on. Best effort: never stops an unlock.
-  Future<void> _watchRollback(VaultSession s) async {
+  /// Compares the vault with the last commit recorded for it. Returns what
+  /// records each commit from now on (null: nothing does). Best effort:
+  /// never stops an unlock.
+  Future<void Function(int gen)?> _watchRollback(VaultSession s) async {
     try {
       final guard = RollbackGuard(
         File(p.join((await _dirProvider()).path, rollbackStateName)),
         crypto.binding,
       );
       final key = await s.rollbackKey();
+      if (!identical(_session, s)) {
+        CryptoPrimitives.wipe(key); // locked meanwhile: no lock will come for it
+        return null;
+      }
       _rollbackKey = key;
       final record = s.recordIndex;
-      final stored = await guard.recorded(record, key);
-      // Warned once; the vault as it is now becomes the reference.
-      s.rolledBack = stored != null && s.generation < stored;
-      await guard.record(record, key, s.generation);
-      _rollbackHook = (gen) {
+      final compared = _rollbackWrites.then((_) async {
+        final stored = await guard.recorded(record, key);
+        // Warned once; the vault as it is now becomes the reference.
+        s.rolledBack = stored != null && s.generation < stored;
+        await guard.record(record, key, s.generation);
+      });
+      _rollbackWrites = compared.catchError((Object _) {});
+      await compared;
+      return (gen) {
         _rollbackWrites = _rollbackWrites.then((_) => guard.record(record, key, gen)).catchError((Object _) {});
       };
     } catch (_) {
       // A broken state file mustn't lock anyone out.
+      return null;
     }
   }
 
   Future<void> lock() async {
     final s = _session;
+    final rollbackKey = _rollbackKey;
     _session = null;
+    _rollbackKey = null;
     await SecurityChannelService.setVaultOpen(false);
     if (s != null) {
       final closing = s.close();
@@ -224,15 +239,14 @@ class VaultService {
       if (!_lockEvents.isClosed) _lockEvents.add(null);
       await closing;
       s.onCommitted = null;
-      _rollbackHook = null;
-      await _rollbackWrites;
-      final k = _rollbackKey;
-      _rollbackKey = null;
-      if (k != null) CryptoPrimitives.wipe(k);
+      await _rollbackWrites; // the last commit is recorded before the key goes
+      if (rollbackKey != null) CryptoPrimitives.wipe(rollbackKey);
     }
     // A second lock (or an unlock) must still wait for an earlier session to
-    // finish its last write before the file is opened again.
+    // finish its last write before the file is opened again, and to have
+    // that commit recorded.
     await _closing;
+    await _rollbackWrites;
   }
 
   Future<void> _closing = Future.value();
