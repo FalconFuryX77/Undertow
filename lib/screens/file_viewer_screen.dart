@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
 import '../providers/vault_provider.dart';
+import '../sync/sealed_mode.dart';
+import '../sync/vault_sync.dart';
 import '../util/format.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
@@ -19,6 +21,7 @@ import '../viewers/text_file_view.dart';
 import '../services/vault_service.dart';
 import 'export_dialog.dart';
 import 'fetch_dialog.dart';
+import 'save_sound_dialog.dart';
 import '../theme/ui.dart';
 
 /// Opens a vault file inside the app: no other app is ever involved, and
@@ -133,6 +136,23 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       if (!mounted || _released) return;
     }
     await exportWithConfirmation(context, _currentItem);
+  }
+
+  Future<void> _saveSound() async {
+    if (_released) {
+      final s = context.read<VaultService>().session;
+      if (s != null && SealedSettings.isSealedItem(s, _currentItem.id)) {
+        // Nothing here can read it, or fetch it.
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(duration: const Duration(seconds: 8), content: Text(VaultSync.sealedFetchMessage)),
+        );
+        return;
+      }
+      if (!await _askFetchFirst(Tx.soundNeedsTheFullSize) || !mounted) return;
+      await _fetch();
+      if (!mounted || _released) return;
+    }
+    await saveOnlyTheAudio(context, _currentItem);
   }
 
   Future<bool> _askFetchFirst(String why) async =>
@@ -257,6 +277,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             tooltip: Tx.shred,
             onPressed: _deleteAndExit,
           ),
+          if (_kind == ViewerKind.video)
+            PopupMenuButton<void>(
+              key: const Key('viewer-more'),
+              icon: const Icon(Icons.more_horiz_rounded, size: 21),
+              tooltip: 'More',
+              itemBuilder: (_) => [
+                PopupMenuItem(key: const Key('save-sound'), onTap: _saveSound, child: Text(Tx.saveOnlyTheAudio)),
+              ],
+            ),
           const SizedBox(width: 4),
         ],
       ),

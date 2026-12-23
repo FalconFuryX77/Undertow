@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Handler
 import android.os.Looper
+import android.system.ErrnoException
+import android.system.OsConstants
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
@@ -13,6 +15,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.effect.Presentation
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.Muxer
+import androidx.media3.muxer.MuxerException
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -43,8 +46,14 @@ import java.util.concurrent.Executors
  *    camera writes); the MP4 is then read out as a stream by [Mp4Exporter],
  *    as often as backup needs, and the staging file is shredded at close.
  *
+ * "Save only the audio" (lib/viewers/video_sound.dart) goes the same way: a
+ * vault video's sound, staged sealed and read out as an M4A. AAC, which
+ * phones record, is copied frame by frame as it is; anything else becomes
+ * AAC. It can be stopped at any moment ("stop"): the vault locking does.
+ *
  * A staging file left by a killed app can't be opened by anyone (its key
- * died with the process) and is shredded on the next start.
+ * died with the process) and is shredded on the next start ([MainActivity]
+ * makes this object at once, for that).
  */
 class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox) {
     companion object {
@@ -58,20 +67,37 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
         private const val AUDIO_TRACK = 2
     }
 
-    private class Job(val file: File, val publicKey: ByteArray, val privateKey: ByteArray) {
+    private class Job(
+        val file: File,
+        val publicKey: ByteArray,
+        val privateKey: ByteArray,
+        /** The caller's name for it, to stop it by before it has an id. */
+        val tag: String?,
+        private var result: MethodChannel.Result?,
+    ) {
         var transformer: Transformer? = null
         var exporter: Mp4Exporter? = null
         var length = 0L
+
+        /** Answers the call that started this job, once. Main thread only. */
+        fun answer(how: (MethodChannel.Result) -> Unit) {
+            val r = result ?: return
+            result = null
+            how(r)
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val jobs = HashMap<Int, Job>()
     private var nextId = 1
-    private val dir: File by lazy { File(context.noBackupFilesDir, "pv").apply { mkdirs() } }
+    private val folder = File(context.noBackupFilesDir, "pv")
+    private val dir: File by lazy { folder.apply { mkdirs() } }
 
     init {
-        io.execute { dir.listFiles()?.forEach { RecordingFormat.shred(it) } }
+        // (Looks without making the folder: this runs at every start, also on
+        // a phone that never made a preview, or was erased.)
+        io.execute { folder.listFiles()?.forEach { RecordingFormat.shred(it) } }
     }
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
@@ -97,6 +123,32 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
                     val scale = shortSide == null || shortSide > VIDEO_SHORT_SIDE
                     main.post { transcode(url, audioOnly, scale, result) }
                 }
+            }
+            "sound" -> {
+                val url = call.argument<String>("url")!!
+                val id = newJob(call.argument<String>("tag")!!, result)
+                io.execute {
+                    val silent = isSilent(url)
+                    main.post {
+                        val job = synchronized(jobs) { jobs[id] } ?: return@post // stopped meanwhile
+                        if (silent) {
+                            close(id)
+                            job.answer { it.error("silent", null, null) }
+                        } else {
+                            // The default encoder settings: AAC then goes
+                            // through untouched (any others would re-encode it).
+                            export(id, job, url, audioOnly = true, scale = false, DefaultEncoderFactory.Builder(context).build())
+                        }
+                    }
+                }
+            }
+            "stop" -> {
+                val tag = call.argument<String>("tag")!!
+                synchronized(jobs) { jobs.entries.firstOrNull { it.value.tag == tag }?.toPair() }?.let { (id, job) ->
+                    close(id)
+                    job.answer { it.error("stopped", null, null) }
+                }
+                result.success(null)
             }
             "open" -> {
                 val id = call.argument<Int>("id")!!
@@ -161,17 +213,40 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
         }
     }
 
-    private fun transcode(url: String, audioOnly: Boolean, scale: Boolean, result: MethodChannel.Result) {
+    /** Whether Android reads [url] as a video and finds no sound in it. */
+    private fun isSilent(url: String): Boolean {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(url, HashMap())
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes" &&
+                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != "yes"
+        } catch (e: Exception) {
+            false // can't tell: Transformer, with its own parsers, will
+        } finally {
+            r.release()
+        }
+    }
+
+    private fun newJob(tag: String?, result: MethodChannel.Result): Int {
         val (pub, priv) = RecordingFormat.newVaultKeyPair()
-        val name = ByteArray(12).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-        val job = Job(File(dir, "$name.bin"), pub, priv)
-        val id = synchronized(jobs) { nextId++.also { jobs[it] = job } }
+        val name = RecordingFormat.randomBytes(12).joinToString("") { "%02x".format(it) }
+        val job = Job(File(dir, "$name.bin"), pub, priv, tag, result)
+        return synchronized(jobs) { nextId++.also { jobs[it] = job } }
+    }
+
+    private fun transcode(url: String, audioOnly: Boolean, scale: Boolean, result: MethodChannel.Result) {
+        val id = newJob(null, result)
         val encoders = DefaultEncoderFactory.Builder(context)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(VIDEO_BITRATE).build())
             .setRequestedAudioEncoderSettings(
                 AudioEncoderSettings.Builder().setBitrate(if (audioOnly) AUDIO_BITRATE else VIDEO_AUDIO_BITRATE).build(),
             )
             .build()
+        export(id, synchronized(jobs) { jobs.getValue(id) }, url, audioOnly, scale, encoders)
+    }
+
+    /** Runs Transformer over [url] into [job]'s staging file, and answers the job's call. */
+    private fun export(id: Int, job: Job, url: String, audioOnly: Boolean, scale: Boolean, encoders: DefaultEncoderFactory) {
         val item = EditedMediaItem.Builder(MediaItem.fromUri(url))
             .setRemoveVideo(audioOnly)
             .setEffects(
@@ -183,7 +258,7 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(encoders)
-            .setMuxerFactory(StagingMuxer.Factory(job.file, pub))
+            .setMuxerFactory(StagingMuxer.Factory(job.file, job.publicKey))
             .setLooper(Looper.getMainLooper())
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -196,10 +271,11 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
                         }
                         main.post {
                             if (ok) {
-                                result.success(mapOf("id" to id, "length" to job.length))
+                                val copied = exportResult.audioConversionProcess == ExportResult.CONVERSION_PROCESS_TRANSMUXED
+                                job.answer { it.success(mapOf("id" to id, "length" to job.length, "copied" to copied)) }
                             } else {
                                 close(id)
-                                result.error("export", "the preview couldn't be read back", null)
+                                job.answer { it.error("export", "the preview couldn't be read back", null) }
                             }
                         }
                     }
@@ -208,20 +284,22 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
                 override fun onError(composition: Composition, exportResult: ExportResult, e: ExportException) {
                     job.transformer = null
                     close(id)
-                    result.error("transcode", "${e.errorCodeName}: ${e.message}", null)
+                    val full = generateSequence<Throwable>(e) { it.cause }
+                        .any { it is ErrnoException && it.errno == OsConstants.ENOSPC }
+                    job.answer { it.error(if (full) "full" else "transcode", "${e.errorCodeName}: ${e.message}", null) }
                 }
             })
             .build()
         job.transformer = transformer
         // The path only names the job: [StagingMuxer] writes [Job.file].
-        transformer.start(item, File(dir, "$name.mp4").path)
+        transformer.start(item, File(dir, "${job.file.nameWithoutExtension}.mp4").path)
     }
 
     /** (Re)opens the preview's MP4 stream at its start. */
     private fun reopen(id: Int): Boolean {
         val job = synchronized(jobs) { jobs[id] } ?: return false
         job.exporter?.close()
-        val exporter = Mp4Exporter.open(job.file, job.publicKey, job.privateKey) ?: return false
+        val exporter = Mp4Exporter.open(job.file, job.publicKey, job.privateKey, audioTimes = job.tag != null) ?: return false
         job.exporter = exporter
         job.length = exporter.length
         return true
@@ -247,11 +325,23 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
      */
     private class StagingMuxer(file: File, recKey: ByteArray) : Muxer {
         class Factory(private val file: File, private val recKey: ByteArray) : Muxer.Factory {
-            override fun create(path: String): Muxer = StagingMuxer(file, recKey)
+            override fun create(path: String): Muxer = failing { StagingMuxer(file, recKey) }
             override fun getSupportedSampleMimeTypes(trackType: Int): ImmutableList<String> = when (trackType) {
                 C.TRACK_TYPE_VIDEO -> ImmutableList.of(MimeTypes.VIDEO_H264)
                 C.TRACK_TYPE_AUDIO -> ImmutableList.of(MimeTypes.AUDIO_AAC)
                 else -> ImmutableList.of()
+            }
+        }
+
+        companion object {
+            /**
+             * Transformer reports only its own kind of exception from a
+             * muxer; any other (a full disk) would end the app.
+             */
+            private fun <T> failing(block: () -> T): T = try {
+                block()
+            } catch (e: Exception) {
+                throw MuxerException("the staging file couldn't be written", e)
             }
         }
 
@@ -304,7 +394,7 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
             writer.pending.write(out)
             raw.fill(0)
             if (out !== raw) out.fill(0)
-            if (writer.pending.size() >= 512 * 1024 || writer.due()) writer.flush()
+            if (writer.pending.size() >= 512 * 1024 || writer.due()) failing { writer.flush() }
         }
 
         override fun addMetadataEntry(metadataEntry: Metadata.Entry) {
@@ -314,7 +404,7 @@ class PreviewMaker(private val context: Context, private val sandbox: PdfSandbox
         override fun close() {
             if (closed) return
             closed = true
-            writer.finish()
+            failing { writer.finish() }
         }
     }
 }

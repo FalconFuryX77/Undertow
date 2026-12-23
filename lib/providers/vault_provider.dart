@@ -1,6 +1,7 @@
 import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
@@ -13,6 +14,7 @@ import '../vault/vault_container.dart';
 import '../vault/vault_index.dart' show IndexEntry;
 import '../viewers/file_kind.dart';
 import '../viewers/vault_media_server.dart';
+import '../viewers/video_sound.dart';
 
 /// Thrown when a file is too large to decrypt into memory for preview.
 class PreviewTooLargeException implements Exception {
@@ -466,6 +468,7 @@ class VaultProvider extends ChangeNotifier {
   Future<VaultMediaServer?> openMediaStream(
     VaultItem item, {
     void Function(Object error)? onReadError,
+    void Function(int bytes)? onServed,
   }) async {
     final session = _session;
     final entry = session.entryById(item.id);
@@ -492,9 +495,92 @@ class VaultProvider extends ChangeNotifier {
       length: entry.byteLength,
       contentType: mime,
       extension: dot < 0 ? 'bin' : item.title.substring(dot + 1).toLowerCase(),
-      read: (offset, length) => session.readRange(entry, offset, length),
+      read: (offset, length) {
+        onServed?.call(length);
+        return session.readRange(entry, offset, length);
+      },
       onReadError: onReadError,
     );
+  }
+
+  /// "Save only the audio": puts the sound of [video] in the vault as an
+  /// item of its own (see [VideoSound]); the video is not touched. Says
+  /// whether the sound was [copied] as it is, or had to be converted.
+  ///
+  /// The new item has the video's date and its name, with what the name
+  /// says of the video ([whileLocked]); it carries [whileLockedTag] on too:
+  /// the vault can vouch for the sound no more than for the video.
+  ///
+  /// A lock, or [stop] completing ([SoundStopped]), ends it at once with
+  /// nothing added.
+  Future<({VaultItem item, bool copied})> saveSound(
+    VaultItem video, {
+    void Function(double progress)? onProgress,
+    Future<void>? stop,
+  }) async {
+    final session = _session;
+    final entry = session.entryById(video.id);
+    if (entry == null || entry.fileKey == null) throw NoFileDataException(video.id);
+    final tag = _uuid.v4();
+    Object? ended; // why it was ended from here
+    void end(Object why) {
+      if (ended != null) return;
+      ended = why;
+      unawaited(VideoSound.stop(tag).catchError((Object _) {}));
+    }
+
+    unawaited(stop?.then((_) => end(const SoundStopped())));
+    final locked = _vault.onLocked.listen((_) => end(VaultSession.lockedDuring('import')));
+    VaultMediaServer? server;
+    VideoSound? sound;
+    try {
+      return await _vault.whileBusy(() async {
+        // Most of the work is reading the video through.
+        var served = 0;
+        server = await openMediaStream(entry.item, onReadError: end, onServed: (n) {
+          served += n;
+          onProgress?.call(min(1, served / entry.byteLength) * 0.9);
+        });
+        if (ended != null) throw ended!;
+        final s = sound = await VideoSound.take(server!.uri, tag);
+        await server!.close();
+        final now = DateTime.now();
+        final saved = await session.importStream(
+          s.length,
+          VaultItem(
+            id: _uuid.v4(),
+            title: _soundTitle(entry.item.title),
+            category: ItemKind.document, // as recordings are
+            mimeType: 'audio/mp4',
+            fileSizeBytes: s.length,
+            createdAt: entry.item.createdAt,
+            updatedAt: now,
+            tags: [if (entry.item.tags.contains(whileLockedTag)) whileLockedTag],
+          ),
+          (max) {
+            if (ended != null) throw ended!;
+            return s.read(max);
+          },
+          onProgress: (p) => onProgress?.call(0.9 + p * 0.1),
+        );
+        if (identical(_vault.session, session)) _refreshFromSession();
+        return (item: saved.item, copied: s.copied);
+      });
+    } catch (_) {
+      // What went wrong because it was ended is not the reason.
+      if (ended != null) throw ended!;
+      rethrow;
+    } finally {
+      await locked.cancel();
+      await server?.close();
+      await sound?.close();
+    }
+  }
+
+  /// The video's name with the ending of a sound file.
+  static String _soundTitle(String video) {
+    final base = mimeForName(video).startsWith('video/') ? video.substring(0, video.lastIndexOf('.')) : video;
+    return '${base.trim().isEmpty ? 'Audio' : base}.m4a';
   }
 
   /// Saves new content for a file item (an edited text file). The old copy
