@@ -561,7 +561,7 @@ instead of the server.
 | 3 | How the phone gets the public key | Signed record in the backup log, fingerprint confirmed on the phone (no typing, no QR) |
 | 4 | What stays on the phone after an item is on the server | Nothing: no copy, no title, no thumbnail; one count row |
 | 5 | Favourites | Stay readable on the phone |
-| 6 | Notes | Stay readable (not sealed in this build), said in the vault |
+| 6 | Notes | Stay readable on the phone, said in the vault; in the backup only the reader opens them (settled by the owner, 2026-12-23) |
 | 7 | Turning on for an existing vault | Through Start over (required for the reason in §5) |
 | 8 | Turning off | Only from the reader, with the recovery code; confirmed on the phone |
 | 9 | Append-only server mode | Strongly advised in the setup text, not enforced (the phone can't see the server's setting) |

@@ -40,7 +40,7 @@ Security-relevant changes are marked **security**.
   computer, `reader off` (with the recovery code) asks the phone to stop
   sealing; the phone has no switch of its own.
 - What stays readable on the phone: **notes and favourites** (notes live
-  inside the vault's index and can't be released yet), anything not yet
+  inside the vault's index and are not released), anything not yet
   shown to be on the server, and recordings waiting from a locked phone.
   **The decoy is not sealed** unless you set it up the same way.
 - Everything backed up while sealed is sealed in the backup, notes and

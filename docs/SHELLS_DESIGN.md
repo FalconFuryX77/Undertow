@@ -243,8 +243,8 @@ a few seconds of writing plus the time until the next opening.
 - The main app receives a file descriptor and reads and writes the shell's
   file directly (positioned reads and writes through `dart:ffi`); the
   shell's process does nothing more after handing it over.
-- Package names and labels (placeholders for the owner to choose, in one
-  list in `android/shell/build.gradle.kts` and one in
+- Package names and labels (final, by the owner's decision of 2026-12-23;
+  in one list in `android/shell/build.gradle.kts` and one in
   `lib/vault/shells/shell_apps.dart`): `<app id>.fx`, `.codecs`,
   `.filters`, `.fonts`, `.stickers`, `.transitions`, `.music`, `.titles`,
   `.overlays`, `.presets`, labelled as add-on packs of the cover ("Effects
@@ -300,9 +300,9 @@ note asked that the stop code wipe every shell. Today the stop code only
 stops the uploads made while the phone is locked (the queue, its login
 and its key go); it leaves the vault alone, in the main app and in every
 shell. Wiping the shells alone would leave a vault that is half there (its
-first 3 GB in the main app, the rest gone), which helps no one. If the stop
-code should erase, it should run the whole eraser above; that is a
-decision for the owner, not built.
+first 3 GB in the main app, the rest gone), which helps no one. The owner
+decided on 2026-12-23 that it stays so: the duress PIN and "Erase everything
+on this phone" are what erase.
 
 ## 8. What an examiner sees
 

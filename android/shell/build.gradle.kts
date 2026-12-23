@@ -17,9 +17,8 @@ val keyProps = Properties().apply {
 }
 
 /**
- * The shells, in shell-number order: package suffix and label. Placeholders
- * for the owner to choose; the same list is in
- * lib/vault/shells/shell_apps.dart (a test checks they match).
+ * The shells, in shell-number order: package suffix and label. The same list
+ * is in lib/vault/shells/shell_apps.dart (a test checks they match).
  */
 val shells = listOf(
     "fx" to "Effects Pack",

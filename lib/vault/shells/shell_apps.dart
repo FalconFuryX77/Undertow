@@ -1,7 +1,7 @@
 /// The bundled shell apps, in shell-number order (docs/SHELLS_DESIGN.md
-/// §6): package suffix (after the app's own id) and label. Placeholders for
-/// the owner to choose. The same lists are in android/shell/build.gradle.kts
-/// and Shells.kt; test/shells_apps_test.dart checks they match.
+/// §6): package suffix (after the app's own id) and label. The same lists
+/// are in android/shell/build.gradle.kts and Shells.kt;
+/// test/shells_apps_test.dart checks they match.
 class ShellApps {
   ShellApps._();
 
