@@ -8,7 +8,11 @@ package com.videotrimmer.local
  *
  *  - **Up** starts a video, with sound, at once. Up again stops it.
  *  - **Down** takes a photo, at once. Every press takes another, also
- *    while a video is recording.
+ *    while a video or sound is recording.
+ *  - **The assistant button** (if the vault allows it) records sound only,
+ *    and stops it. During a video it does nothing: the video has the sound.
+ *  - **Up while sound records** ends that file, and starts the video as
+ *    soon as it is complete: only one thing can hold the microphone.
  *
  * One press, one action: nothing depends on how quickly two presses follow
  * each other, because phones don't report that reliably. There is no guard
@@ -26,18 +30,34 @@ class CaptureKeys(private val actions: Actions) {
          */
         fun startVideo(): Boolean
 
-        /** Asks the video to finish; [onStopped] follows when its file is complete. */
+        /** Starts recording sound only. False if that can't be; [onStopped] follows if it ends by itself. */
+        fun startAudio(): Boolean
+
+        /** Asks the video or the sound to finish; [onStopped] follows when its file is complete. */
         fun stop()
 
         fun buzz(kind: Buzz)
     }
 
-    enum class Buzz { PHOTO, VIDEO, STOP }
+    enum class Buzz { PHOTO, VIDEO, AUDIO, STOP }
 
-    enum class State { IDLE, VIDEO, STOPPING }
+    enum class State {
+        IDLE,
+        VIDEO,
+        AUDIO,
+
+        /** The video is being finished. */
+        STOPPING,
+
+        /** The sound is being finished. */
+        STOPPING_AUDIO,
+    }
 
     var state = State.IDLE
         private set
+
+    /** Up was pressed while sound recorded: a video follows it. */
+    private var videoNext = false
 
     /** The button being held down, so its key repeats aren't taken for presses. */
     private var held = 0
@@ -62,6 +82,22 @@ class CaptureKeys(private val actions: Actions) {
         if (direction < 0) down() else up()
     }
 
+    /** One press of the assistant button. */
+    fun assist() {
+        when (state) {
+            State.IDLE -> if (actions.startAudio()) {
+                state = State.AUDIO
+                actions.buzz(Buzz.AUDIO)
+            }
+            State.AUDIO -> {
+                state = State.STOPPING_AUDIO
+                actions.stop()
+                actions.buzz(Buzz.STOP)
+            }
+            State.VIDEO, State.STOPPING, State.STOPPING_AUDIO -> Unit
+        }
+    }
+
     private fun down() {
         actions.photo()
         actions.buzz(Buzz.PHOTO)
@@ -79,12 +115,21 @@ class CaptureKeys(private val actions: Actions) {
                 actions.buzz(Buzz.STOP)
             }
             State.STOPPING -> Unit // the last video is still being written
+            State.AUDIO -> {
+                videoNext = true
+                state = State.STOPPING_AUDIO
+                actions.stop() // no buzz yet: it comes when the video starts
+            }
+            State.STOPPING_AUDIO -> videoNext = true
         }
     }
 
-    /** The video has ended: by [Actions.stop], on its own (storage full), or it never started. */
+    /** The video or sound has ended: by [Actions.stop], on its own (storage full), or it never started. */
     fun onStopped() {
         state = State.IDLE
+        val video = videoNext
+        videoNext = false
+        if (video) up()
     }
 
     companion object {

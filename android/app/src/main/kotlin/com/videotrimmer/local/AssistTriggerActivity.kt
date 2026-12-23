@@ -17,7 +17,8 @@ import android.view.WindowManager
  * key (or Samsung's Bixby key) directly, but whatever that key opens, it
  * opens the phone's *digital assistant app*. If the user picks this app as
  * the assistant, the key lands here, and this starts or stops a recording
- * exactly as the volume trigger does, then disappears without drawing.
+ * exactly as the volume trigger does (sound only, when the volume keys are
+ * capture keys), then disappears without drawing.
  *
  * Disabled until the user turns it on in the hidden recorder, so the app
  * isn't offered as an assistant at all otherwise. It does nothing unless the

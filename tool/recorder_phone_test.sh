@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs integration_test/recorder_device_test.dart and plays the user's part:
 # when the test prints "[rec] press …", the volume keys are pressed (down ×3
-# unless it says "up4" or "mixed"); for "screen-off" the screen is turned off
+# unless it says "up4", "mixed", or "up1"/"down1" for the capture keys); for "screen-off" the screen is turned off
 # first; "[rec] wake" wakes it; "[rec] assist …" sends the assist intent (or,
 # on an emulator, makes the app the assistant app and presses the assistant
 # key, putting the previous assistant back afterwards).
@@ -115,6 +115,8 @@ while kill -0 "$TEST" 2>/dev/null; do
       *"screen-off (stop)"*) screen_off_press ;;
       *"press mixed"*) press 115 115 114 115 115 ;;
       *"press up4"*) press 115 115 115 115 ;;
+      *"press up1"*) press 115 ;;
+      *"press down1"*) press 114 ;;
       *"assist-forged"*) assist_intent --es android.intent.extra.REFERRER_NAME android-app://com.android.systemui ;;
       *"assist-key"*) assist_key ;;
       *"assist-done"*) restore_assist ;;

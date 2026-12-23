@@ -1,7 +1,8 @@
 // The recorder on a real phone: recording from the vault screen, the
 // volume-down ×3 trigger (screen on, then with the screen really off), a
 // volume-up ×4 trigger that ignores mixed presses, the assistant button
-// (and a forged assist intent, which must be ignored), recording while the
+// (and a forged assist intent, which must be ignored; with the capture
+// keys, sound only, with a photo and a video meanwhile), recording while the
 // vault is locked, refusal by another vault's key, and the move into the
 // vault on unlock. Run through tool/recorder_phone_test.sh, which presses
 // the keys over adb when this test prints "[rec] press" / "[rec] assist".
@@ -272,6 +273,48 @@ void main() {
 
     expect(await vault.importRecordings(), expected2b);
     expect(recordings().length, before2b + expected2b);
+
+    // ── 2c. With the capture keys, the assistant button records sound only ──
+    await VaultRecorder.arm(pubNow, vibrate: false, alwaysListen: true, trigger: const TriggerSettings(capture: true, assist: true));
+    final armed2c = await until((s) => s.armed && s.capture, 'arming the capture keys with the assistant button');
+    final before2c = recordings().length;
+    final all2c = svc.session!.entries.length;
+    // ignore: avoid_print
+    print('[rec] assist (sound start)');
+    await until((s) => s.recording, 'the assistant button to start recording sound');
+    await hold(2);
+    expect((await VaultRecorder.status()).video, isFalse, reason: 'sound only');
+    // ignore: avoid_print
+    print('[rec] press down1 (photo while sound records)');
+    await until((s) => s.photos == armed2c.photos + 1, 'a photo while sound records');
+    final during = await VaultRecorder.status();
+    expect(during.recording && !during.video, isTrue, reason: 'the photo must not end the sound');
+    // ignore: avoid_print
+    print('[rec] press up1 (video while sound records)');
+    await until((s) => s.recording && s.video, 'the video to start after the sound');
+    expect(await VaultRecorder.pending(), hasLength(2), reason: 'the sound is a finished file, beside the photo');
+    await hold(2);
+    // ignore: avoid_print
+    print('[rec] assist (during the video)');
+    await hold(4);
+    final still = await VaultRecorder.status();
+    expect(still.recording && still.video, isTrue, reason: 'the assistant button must leave a video alone');
+    // ignore: avoid_print
+    print('[rec] press up1 (video stop)');
+    await until((s) => !s.recording && !s.video, 'the video to stop');
+    // ignore: avoid_print
+    print('[rec] assist (sound again)');
+    await until((s) => s.recording, 'sound to record again after a video');
+    await hold(2);
+    // ignore: avoid_print
+    print('[rec] assist (sound stop)');
+    await until((s) => !s.recording, 'the assistant button to stop the sound');
+    expect(await vault.importRecordings(), 4, reason: 'two recordings, a photo and a video');
+    expect(recordings(), hasLength(before2c + 2));
+    final added = svc.session!.entries.map((e) => e.item).toList();
+    expect(added, hasLength(all2c + 4));
+    expect(added.where((i) => i.category == ItemKind.image), hasLength(1));
+    expect(added.where((i) => i.category == ItemKind.video), hasLength(1));
     // ignore: avoid_print
     print('[rec] assist-done');
     await VaultRecorder.setAssistEnabled(false);

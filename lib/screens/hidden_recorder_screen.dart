@@ -235,7 +235,8 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
     if (!_trigger.assist) {
       return _assist.holder
           ? Tx.offForThisVaultTheApp
-          : 'Uses the phone\'s assistant button (on many phones, a long press on power).';
+          : '${_trigger.capture ? 'Records sound only. ' : ''}'
+              'Uses the phone\'s assistant button (on many phones, a long press on power).';
     }
     return _assist.holder
         ? 'Ready: ${Skin.appName} (this app) is your digital assistant app.'
@@ -265,7 +266,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 icon: _recordingHere ? Icons.fiber_manual_record_rounded : Icons.screen_lock_portrait_outlined,
                 title: _trigger.capture ? 'The volume keys capture' : '${_capitalised(what)} records',
                 detail: _recordingHere
-                    ? (_trigger.capture ? 'Recording now. Volume-up to stop.' : 'Recording now. ${_capitalised(what)} to stop.')
+                    ? (_trigger.capture
+                        ? (_trigger.assist ? 'Recording now. The button that started it stops it.' : 'Recording now. Volume-up to stop.')
+                        : 'Recording now. ${_capitalised(what)} to stop.')
                     : _armedHere
                         ? 'Armed. Works with the screen off.'
                         : 'Off',
@@ -276,7 +279,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 icon: Icons.vibration_rounded,
                 title: 'Buzz to confirm',
                 detail: _trigger.capture
-                    ? 'A tick for a photo, one buzz when a video starts, two when it stops.'
+                    ? (_trigger.assist
+                        ? 'A tick for a photo, one buzz when a video starts, three ticks when sound starts, two buzzes when either stops.'
+                        : 'A tick for a photo, one buzz when a video starts, two when it stops.')
                     : 'One buzz when it starts, two when it stops.',
                 value: _vibrate,
                 onChanged: _busy ? null : _setVibrate,
@@ -329,7 +334,10 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 _point('Volume', Tx.withTheScreenOffPressX(_trigger.volumeLabel.toLowerCase(), _trigger.presses)),
               if (_trigger.assist)
                 _point('Assistant button', 'Press whatever opens the assistant on this phone (an assistant key, '
-                    'or holding power or home on many phones) once to start and once to stop. Android shows '
+                    'or holding power or home on many phones) once to start and once to stop. '
+                    '${_trigger.capture ? 'It records sound only. During a video it does nothing: the video has the sound. '
+                        'Volume-up while sound records ends that recording and starts a video; volume-down still takes photos. ' : ''}'
+                    'Android shows '
                     '${Skin.appName} as the assistant app in Settings, and the button no longer opens your usual '
                     'assistant. Volume presses are harder to notice.'),
               _point('Where it goes', Tx.theAudioIsEncryptedToThis),

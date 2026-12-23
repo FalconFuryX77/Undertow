@@ -3,6 +3,19 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Hidden recorder (unreleased): sound on the assistant button
+
+- With the **capture keys** on, the assistant button (if the vault allows
+  it) now starts and stops a **sound-only** recording. Before, it stood in
+  for volume-up and started a video. It has a vibration of its own: three
+  ticks when the sound starts, two buzzes when it stops.
+- Volume-down still takes photos while sound records. Volume-up ends the
+  sound recording and starts a video as soon as that file is complete, so
+  a moment between the two is not recorded; the buzz comes when the video
+  has been started. During a video the assistant button does nothing: the
+  video already has the sound.
+- Without the capture keys the assistant button works as before.
+
 ## Stage 6 (unreleased): sealed mode
 
 - **security** **Sealed mode** (off unless you set it up): the backup is

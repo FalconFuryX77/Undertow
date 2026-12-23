@@ -46,7 +46,7 @@ import java.security.SecureRandom
  * In *capture keys* mode the two volume buttons do different things instead
  * of being counted ([CaptureKeys]): up starts a video with sound and stops
  * it, down takes a photo. Both come from [HiddenCamera], which shows
- * nothing on the screen.
+ * nothing on the screen. The assistant button then records sound only.
  *
  * It runs as a foreground service of type microphone (and camera, in capture
  * keys mode): Android only lets an app use either from the background if
@@ -62,7 +62,10 @@ class RecorderService : Service() {
         const val ACTION_RECORD = "record"
         const val ACTION_STOP = "stop"
 
-        /** From [AssistTriggerActivity]: start or stop, as the volume trigger does. */
+        /**
+         * From [AssistTriggerActivity]: start or stop, as the volume trigger
+         * does; with the capture keys, sound only ([CaptureKeys.assist]).
+         */
         const val ACTION_TOGGLE = "toggle"
         const val EXTRA_KEY = "key"
         const val EXTRA_VIBRATE = "vibrate"
@@ -212,10 +215,7 @@ class RecorderService : Service() {
             ACTION_TOGGLE -> {
                 val k = keys
                 if (armed && assistEnabled && captureMode && k != null) {
-                    // The assistant button stands in for one press of up.
-                    val now = SystemClock.elapsedRealtime()
-                    k.onAdjust(1, now)
-                    k.onAdjust(0, now)
+                    k.assist()
                 } else if (armed && assistEnabled) {
                     trigger()
                 } else {
@@ -463,15 +463,28 @@ class RecorderService : Service() {
             return true
         }
 
+        override fun startAudio(): Boolean {
+            triggers++
+            val key = armedKey ?: return false
+            // A recording started inside the vault is not this button's to
+            // take over: it is stopped there.
+            if (recording) {
+                lastError = "microphone busy"
+                return false
+            }
+            return startRecording(key)
+        }
+
         override fun stop() {
             triggers++
-            stopCapture()
+            if (video || starting) stopCapture() else stopRecording()
         }
 
         override fun buzz(kind: CaptureKeys.Buzz) = buzz(
             when (kind) {
                 CaptureKeys.Buzz.PHOTO -> longArrayOf(0, 25)
                 CaptureKeys.Buzz.VIDEO -> longArrayOf(0, 90)
+                CaptureKeys.Buzz.AUDIO -> longArrayOf(0, 25, 90, 25, 90, 25)
                 CaptureKeys.Buzz.STOP -> longArrayOf(0, 60, 120, 60)
             },
         )

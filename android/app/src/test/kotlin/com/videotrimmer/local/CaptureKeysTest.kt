@@ -4,10 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CaptureKeysTest {
-    private class Fake(var videoStarts: Boolean = true) : CaptureKeys.Actions {
+    private class Fake(var videoStarts: Boolean = true, var audioStarts: Boolean = true) : CaptureKeys.Actions {
         val log = mutableListOf<String>()
         override fun photo() { log += "photo" }
         override fun startVideo(): Boolean { log += "video"; return videoStarts }
+        override fun startAudio(): Boolean { log += "audio"; return audioStarts }
         override fun stop() { log += "stop" }
         override fun buzz(kind: CaptureKeys.Buzz) { log += "buzz:$kind" }
     }
@@ -106,6 +107,90 @@ class CaptureKeysTest {
         k.onAdjust(-1, 1000) // no release reported
         k.onAdjust(-1, 1000 + CaptureKeys.HOLD_EXPIRES_MS + 1)
         assertEquals(2, f.log.count { it == "photo" })
+    }
+
+    @Test
+    fun `the assistant button records sound only and stops it, with a buzz of its own`() {
+        val f = Fake()
+        val k = CaptureKeys(f)
+        k.assist()
+        assertEquals(listOf("audio", "buzz:AUDIO"), f.log)
+        assertEquals(CaptureKeys.State.AUDIO, k.state)
+        k.assist()
+        assertEquals(listOf("audio", "buzz:AUDIO", "stop", "buzz:STOP"), f.log)
+        k.assist() // still being written
+        assertEquals(4, f.log.size)
+        k.onStopped()
+        assertEquals("nothing follows by itself", 4, f.log.size)
+        assertEquals(CaptureKeys.State.IDLE, k.state)
+    }
+
+    @Test
+    fun `the assistant button leaves a video alone`() {
+        val f = Fake()
+        val k = CaptureKeys(f)
+        k.press(1, 1000)
+        k.assist()
+        assertEquals(listOf("video", "buzz:VIDEO"), f.log)
+        assertEquals(CaptureKeys.State.VIDEO, k.state)
+        k.press(1, 3000)
+        k.assist()
+        assertEquals("nor while it is being written", listOf("video", "buzz:VIDEO", "stop", "buzz:STOP"), f.log)
+    }
+
+    @Test
+    fun `up while sound records ends the sound first and then starts the video`() {
+        val f = Fake()
+        val k = CaptureKeys(f)
+        k.assist()
+        k.press(1, 1000)
+        assertEquals("the video waits for the microphone", listOf("audio", "buzz:AUDIO", "stop"), f.log)
+        k.press(1, 1100) // pressed again meanwhile: still one video, not stopped
+        assertEquals(3, f.log.size)
+        k.onStopped()
+        assertEquals(listOf("audio", "buzz:AUDIO", "stop", "video", "buzz:VIDEO"), f.log)
+        assertEquals(CaptureKeys.State.VIDEO, k.state)
+        k.press(1, 5000)
+        k.onStopped()
+        assertEquals("one video only", 1, f.log.count { it == "video" })
+        assertEquals(CaptureKeys.State.IDLE, k.state)
+    }
+
+    @Test
+    fun `up right after the assistant button stopped the sound still gives a video`() {
+        val f = Fake()
+        val k = CaptureKeys(f)
+        k.assist()
+        k.assist()
+        k.press(1, 1000)
+        k.onStopped()
+        assertEquals(listOf("audio", "buzz:AUDIO", "stop", "buzz:STOP", "video", "buzz:VIDEO"), f.log)
+    }
+
+    @Test
+    fun `down takes photos while sound records and does not end it`() {
+        val f = Fake()
+        val k = CaptureKeys(f)
+        k.assist()
+        k.press(-1, 1000)
+        k.press(-1, 2000)
+        assertEquals(2, f.log.count { it == "photo" })
+        assertEquals(0, f.log.count { it == "stop" })
+        assertEquals(CaptureKeys.State.AUDIO, k.state)
+    }
+
+    @Test
+    fun `sound that can't start, or ends on its own, leaves the keys ready`() {
+        val f = Fake(audioStarts = false)
+        val k = CaptureKeys(f)
+        k.assist()
+        assertEquals(listOf("audio"), f.log)
+        assertEquals(CaptureKeys.State.IDLE, k.state)
+        f.audioStarts = true
+        k.assist()
+        k.onStopped() // storage full
+        k.press(1, 1000)
+        assertEquals(CaptureKeys.State.VIDEO, k.state)
     }
 
     @Test

@@ -138,7 +138,8 @@ after forcing an unlock of the phone itself, with time and tools.
   the system privacy log records microphone use. With the capture keys,
   each photo and video also uses the camera: Android shows its camera (and,
   for video, microphone) indicator while it is in use and records each use
-  in the privacy log. No place is recorded for these hidden captures.
+  in the privacy log. The assistant button then records sound only, which
+  shows the microphone indicator alone. No place is recorded for these hidden captures.
   Their photos and videos wait sealed to the vault's public key, like
   recordings, until the vault is next opened.
 - The keystore holds the device-binding keys (`db0`, made by every
