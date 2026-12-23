@@ -25,3 +25,10 @@ void openAfterSetup(NavigatorState nav, {required bool open}) {
   );
   openVaultHome(nav, open: open);
 }
+
+/// The same after a lock that has already taken away the screen that waited
+/// for the end: setup was left under it, and makes place for the cover too.
+void coverAfterSetup() {
+  final nav = rootNavigatorKey.currentState;
+  if (nav != null) openAfterSetup(nav, open: false);
+}

@@ -201,7 +201,6 @@ class _MoveInScreenState extends State<MoveInScreen> {
   Future<void> _finish() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
-    final nav = Navigator.of(context);
     final code = VaultMover.parseCode(_code.text);
     final copy = _copy;
     if (code == null || copy == null) return;
@@ -237,10 +236,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
       if (mounted) _code.clear();
       await unlock.onSetupComplete();
       if (session == null) return;
-      // A lock takes this screen away, and setup is left under it: on to
-      // the cover all the same.
       final open = vaults.isStillOpen(session);
-      if (mounted || (!open && nav.mounted)) openAfterSetup(nav, open: open);
+      if (mounted) {
+        openAfterSetup(Navigator.of(context), open: open);
+      } else if (!open) {
+        coverAfterSetup();
+      }
     } on CredentialInUseException {
       setState(() {
         _busy = false;
