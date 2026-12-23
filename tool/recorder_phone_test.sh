@@ -110,8 +110,7 @@ while kill -0 "$TEST" 2>/dev/null; do
     ask="${asks[$handled]}"
     case "$ask" in
       *"screen-off (start)"*)
-        "$ADB" -s "$DEVICE" shell input keyevent KEYCODE_SLEEP
-        sleep 2
+        screen_off_listening "$ADB" "$DEVICE" "$PKG"
         screen_off_press ;;
       *"screen-off (stop)"*) screen_off_press ;;
       *"press mixed"*) press 115 115 114 115 115 ;;
