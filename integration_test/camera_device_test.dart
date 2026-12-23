@@ -198,6 +198,7 @@ void main() {
     // ── 2. A video ──
     await videoMode();
     await shot('back-video');
+    final recorded = Stopwatch()..start();
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'recording to start');
     expect(staging.listSync().map((e) => e.path).toSet().difference(stagedBefore), hasLength(1),
@@ -206,18 +207,21 @@ void main() {
     await hold(5);
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => status().contains('Video saved') || status().contains("wasn't"), 'the video to move in', seconds: 90);
+    recorded.stop();
     expect(status(), contains('Video saved'));
     final video = items(ItemKind.video).single;
     expect(video.title, endsWith('.mp4'));
     final mp4 = await svc.session!.readAll(svc.session!.entryById(video.id)!);
     final probe = await VaultRecorder.probeMedia(mp4);
     // ignore: avoid_print
-    print('[cam] video ${mp4.length} bytes: $probe');
+    print('[cam] video ${mp4.length} bytes, ${recorded.elapsedMilliseconds} ms from the first press to "saved": $probe');
     final tracks = (probe['tracks'] as List).cast<Map<Object?, Object?>>();
     expect(tracks.map((m) => m['mime']), contains('video/avc'));
     expect(tracks.map((m) => m['mime']), contains('audio/mp4a-latm'));
     final ms = int.parse(probe['durationMs'] as String);
-    expect(ms, inInclusiveRange(3000, 9000));
+    // Not a fixed limit: on a slow phone more time passes between the two
+    // presses than the five seconds held.
+    expect(ms, inInclusiveRange(3000, recorded.elapsedMilliseconds), reason: 'as long as it was recorded');
     expect(probe['syncs'] as int, greaterThanOrEqualTo(3), reason: 'a key frame every second');
     expect(probe['frame'], isNotNull, reason: 'a frame decodes');
     // Like a phone camera's own videos: when, the phone, and where if known.
