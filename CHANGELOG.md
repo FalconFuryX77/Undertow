@@ -25,7 +25,12 @@ Security-relevant changes are marked **security**.
   question, such as "Start over" asking for the recovery code. A screen of
   the vault that a lock has taken away now opens and says nothing any
   more, whatever it was waiting for. An export that ends when another
-  vault has been opened since says nothing there either.
+  vault has been opened since says nothing there either. **The messages
+  are in released versions too: v2.0.0 to v3.2.1.** In each of them a file
+  shredded just before the app was left is reported on the cover when the
+  app is opened again; the message that a decoy vault was created has no
+  better guard in their code. The question for the recovery code is not in
+  a released version.
 - If the vault locked in the background during a move out, a decoy setup, a
   fetch from the backup, shredding an open file or saving a note, the end
   of that work closed the cover along with its own screen or dialog,
