@@ -10,21 +10,62 @@ import android.content.pm.PackageManager
  * and icon; exactly one is enabled. Only the launcher entry changes: the
  * app's own name (Settings, permission prompts) is the application label.
  *
- * A choice is kept as "pending" and applied when it is safe to: before
- * Flutter starts ([applyPending] from MainActivity.onCreate), or when the
- * app leaves the screen after a lock (MainActivity.onStop with the process
- * about to end). Switching the alias the app was started from while it is
- * open can make Android close it.
+ * A choice is kept as "pending" and applied when it is safe to: when the
+ * app has left the screen, the vault is locked and the process is about to
+ * end (MainActivity: onStop after a lock, endProcess when the lock came
+ * after). Switching the alias the app was started from while it is open can
+ * make Android close it.
  */
 object Skins {
     const val PKG = "com.videotrimmer.local"
 
-    /** Skin id → alias class name. The first is the manifest's default. */
+    /**
+     * Skin id → alias class name. The first is the manifest's default.
+     * Written by tool/skins.py from lib/cover/skins.dart.
+     */
     val ALIASES = linkedMapOf(
         "pictures" to "$PKG.Pictures",
         "album" to "$PKG.PhotoAlbum",
         "snapshots" to "$PKG.Snapshots",
         "camera" to "$PKG.MyCamera",
+        "images" to "$PKG.Images",
+        "pic_viewer" to "$PKG.PicViewer",
+        "my_photos" to "$PKG.MyPhotos",
+        "albums" to "$PKG.Albums",
+        "big_album" to "$PKG.BigAlbum",
+        "photo_files" to "$PKG.PhotoFiles",
+        "photo_shelf" to "$PKG.PhotoShelf",
+        "my_frames" to "$PKG.MyFrames",
+        "picture_wall" to "$PKG.PictureWall",
+        "media_view" to "$PKG.MediaView",
+        "pics_and_clips" to "$PKG.PicsAndClips",
+        "pocket_pics" to "$PKG.PocketPics",
+        "film_slides" to "$PKG.FilmSlides",
+        "pic_cards" to "$PKG.PicCards",
+        "photo_view" to "$PKG.PhotoView",
+        "old_photos" to "$PKG.OldPhotos",
+        "photo_list" to "$PKG.PhotoList",
+        "phone_pics" to "$PKG.PhonePics",
+        "day_album" to "$PKG.DayAlbum",
+        "pic_gallery" to "$PKG.PicGallery",
+        "media_grid" to "$PKG.MediaGrid",
+        "fast_pics" to "$PKG.FastPics",
+        "paper_pics" to "$PKG.PaperPics",
+        "rapid_cam" to "$PKG.RapidCam",
+        "travel_cam" to "$PKG.TravelCam",
+        "close_ups" to "$PKG.CloseUps",
+        "photo_cam" to "$PKG.PhotoCam",
+        "sunny_cam" to "$PKG.SunnyCam",
+        "basic_cam" to "$PKG.BasicCam",
+        "fun_photos" to "$PKG.FunPhotos",
+        "old_camera" to "$PKG.OldCamera",
+        "clip_album" to "$PKG.ClipAlbum",
+        "video_shelf" to "$PKG.VideoShelf",
+        "clip_cutter" to "$PKG.ClipCutter",
+        "short_clips" to "$PKG.ShortClips",
+        "home_clips" to "$PKG.HomeClips",
+        "film_reel" to "$PKG.FilmReel",
+        "video_snips" to "$PKG.VideoSnips",
     )
     const val DEFAULT = "pictures"
     private const val PREFS = "gallery_view"
@@ -76,6 +117,8 @@ object Skins {
         try {
             val pm = ctx.packageManager
             for ((alias, on) in plan(id)) {
+                // With dozens of skins, only the two that change: the process may be about to end.
+                if (isEnabled(pm, ctx.packageName, alias) == on) continue
                 pm.setComponentEnabledSetting(
                     ComponentName(ctx.packageName, alias),
                     if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

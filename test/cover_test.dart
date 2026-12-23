@@ -436,10 +436,12 @@ void main() {
         .findAllElements('category')
         .any((c) => attr(c, 'name') == 'android.intent.category.LAUNCHER');
 
-    test('four launcher aliases of MainActivity, as in Skin.all, only the default on; MainActivity has no entry',
+    test('a launcher alias of MainActivity for each of Skin.all, only the default on; MainActivity has no entry',
         () {
       final aliases = manifest.findAllElements('activity-alias').toList();
-      expect(aliases.length, Skin.all.length);
+      expect([for (final a in aliases) 'com.videotrimmer.local${attr(a, 'name')}'], [for (final k in Skin.all) k.alias]);
+      expect(Skin.defaultSkin.id, 'pictures');
+      expect(Skin.all, contains(Skin.defaultSkin));
       for (final k in Skin.all) {
         final a = aliases.firstWhere((a) => 'com.videotrimmer.local${attr(a, 'name')}' == k.alias);
         expect(attr(a, 'targetActivity'), '.MainActivity');
@@ -447,6 +449,7 @@ void main() {
         expect(attr(a, 'enabled'), k == Skin.defaultSkin ? 'true' : 'false');
         expect(launcher(a), isTrue);
         final icon = attr(a, 'icon')!.replaceFirst('@mipmap/', '');
+        expect(icon, 'ic_skin_${k.id}');
         final adaptive = File('android/app/src/main/res/mipmap-anydpi-v26/$icon.xml').readAsStringSync();
         for (final layer in ['background', 'foreground', 'monochrome']) {
           final d = RegExp('<$layer android:drawable="@drawable/([a-z_]+)"').firstMatch(adaptive)!.group(1);
@@ -459,23 +462,73 @@ void main() {
       expect(attr(manifest.findAllElements('application').single, 'label'), Skin.appName);
     });
 
-    test('Skins.kt knows the same aliases', () {
+    test('Skins.kt knows the same aliases, in the same order', () {
       final kt = File('android/app/src/main/kotlin/com/videotrimmer/local/Skins.kt').readAsStringSync();
+      final map = kt.split('val ALIASES = linkedMapOf(').last.split('\n    )').first;
+      expect(
+        [for (final m in RegExp(r'"(\w+)" to "\$PKG\.(\w+)"').allMatches(map)) (m[1], 'com.videotrimmer.local.${m[2]}')],
+        [for (final k in Skin.all) (k.id, k.alias)],
+      );
+    });
+
+    test('the first four keep their ids and aliases: a phone keeps its choice by them', () {
+      expect([for (final k in Skin.all.take(4)) '${k.id} ${k.alias.split('.').last}'],
+          ['pictures Pictures', 'album PhotoAlbum', 'snapshots Snapshots', 'camera MyCamera']);
+    });
+
+    test('names and drawings: no two alike, none left over, short enough for a launcher, no telling word', () {
+      expect(Skin.all.length, greaterThanOrEqualTo(40));
+      for (final of in <String Function(Skin)>[(k) => k.id, (k) => k.alias, (k) => k.label.toLowerCase()]) {
+        expect({for (final k in Skin.all) of(k)}, hasLength(Skin.all.length));
+      }
+      // The words tool/apk_words_test.sh looks for in a finished APK.
+      final list = RegExp(r'^WORDS = \[(.*?)^\]', multiLine: true, dotAll: true)
+          .firstMatch(File('tool/apk_words.py').readAsStringSync())![1]!;
+      final words = [for (final m in RegExp("'([^']+)'").allMatches(list)) m[1]!];
+      expect(words, contains('vault'));
       for (final k in Skin.all) {
-        expect(kt, contains('"${k.id}" to "\$PKG.${k.alias.split('.').last}"'));
+        expect(k.label.length, lessThanOrEqualTo(12), reason: k.label);
+        final all = '${k.id} ${k.label} ${k.alias}'.toLowerCase();
+        expect(words.where((w) => all.contains(w) || all.replaceAll('_', ' ').contains(w)), isEmpty, reason: k.id);
+      }
+      const res = 'android/app/src/main/res';
+      List<String> there(String dir) => [
+            for (final f in Directory('$res/$dir').listSync())
+              if (f.uri.pathSegments.last.startsWith('ic_skin_')) f.uri.pathSegments.last.replaceAll('.xml', ''),
+          ]..sort();
+      final icons = [for (final k in Skin.all) 'ic_skin_${k.id}']..sort();
+      expect(there('mipmap-anydpi-v26'), icons);
+      expect(there('mipmap-anydpi'), icons);
+      expect(there('drawable'), [for (final i in icons) for (final l in ['bg', 'fg', 'mono']) '${i}_$l']..sort());
+      // Not one drawing in other colours: the shapes themselves differ.
+      for (final l in ['fg', 'mono']) {
+        final shapes = {
+          for (final k in Skin.all)
+            RegExp('pathData="([^"]*)"')
+                .allMatches(File('$res/drawable/ic_skin_${k.id}_$l.xml').readAsStringSync())
+                .map((m) => m[1])
+                .join('|'),
+        };
+        expect(shapes, hasLength(Skin.all.length), reason: l);
       }
     });
 
-    testWidgets('choosing a skin in the vault asks Android for it', (t) async {
+    /// The channel's calls, with [current] in the launcher.
+    List<MethodCall> channel({String current = 'pictures'}) {
       final got = <MethodCall>[];
       const ch = MethodChannel('app.trim/gallery');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ch, (c) async {
         got.add(c);
-        if (c.method == 'skin') return {'current': 'pictures', 'pending': null};
+        if (c.method == 'skin') return {'current': current, 'pending': null};
         return null;
       });
       addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(ch, null));
       CoverSettings.instance = CoverSettings(MemoryCoverStore());
+      return got;
+    }
+
+    testWidgets('choosing a skin in the vault asks Android for it', (t) async {
+      final got = channel();
       t.view.physicalSize = const Size(1080, 4000);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
@@ -488,6 +541,42 @@ void main() {
       expect(choose.single.arguments, {'id': 'snapshots'});
       expect(find.text('Shows after you leave the app'), findsOneWidget);
     });
+
+    testWidgets('the grid: only the icons in view are asked for, and the last skin can be reached and chosen', (t) async {
+      final got = channel(current: 'home_clips');
+      t.view.physicalSize = const Size(1080, 2280);
+      t.view.devicePixelRatio = 3;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+      await t.pump();
+      Finder now(String text) => find.descendant(of: find.byKey(const Key('skin-now')), matching: find.text(text));
+      expect(now('Home Clips'), findsOneWidget, reason: 'the skin in the launcher is named without scrolling to it');
+      expect(now('In the launcher now'), findsOneWidget);
+      List<Object?> asked() => [for (final c in got) if (c.method == 'skinIcon') (c.arguments as Map)['id']];
+      expect(asked().length, lessThan(Skin.all.length ~/ 1.5));
+      final last = Skin.all.last;
+      await t.scrollUntilVisible(find.byKey(Key('skin-${last.id}')), 300, scrollable: find.byType(Scrollable).first);
+      await t.tap(find.byKey(Key('skin-${last.id}')));
+      await t.pump();
+      expect(got.where((c) => c.method == 'chooseSkin').single.arguments, {'id': last.id});
+      expect(asked().toSet(), hasLength(Skin.all.length));
+      expect(asked(), hasLength(Skin.all.length), reason: 'each icon is drawn once');
+    });
+
+    for (final (size, scale) in [(const Size(320, 568), 1.0), (const Size(360, 760), 2.0), (const Size(900, 700), 1.3)]) {
+      testWidgets('the grid fits ${size.width.toInt()} dp at text size $scale', (t) async {
+        channel();
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        t.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(t.view.reset);
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+        await t.pump();
+        await t.scrollUntilVisible(find.byKey(Key('skin-${Skin.all.last.id}')), 300, scrollable: find.byType(Scrollable).first);
+        expect(t.takeException(), isNull);
+      });
+    }
   });
 
   group('starting size', () {

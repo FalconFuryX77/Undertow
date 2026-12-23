@@ -31,7 +31,7 @@ Added in the stages since v3.4, all unreleased:
 - **The gallery cover** (Stage 5): a gallery of the phone's own photos and
   videos, with a camera and a trimmer. The way in is three quick taps on
   the title, or (opt-in) ten taps on a strip of the latest pictures in the
-  user's own order. Four launcher names and icons.
+  user's own order. 42 launcher names and icons.
 - **Sealed mode** (Stage 6): the backup is sealed to a key held by a reader
   program on a computer, so the phone can put material in but cannot read
   it back once the server is shown to hold it. Off unless set up.
@@ -219,6 +219,7 @@ run them on a phone whose data matters.
 | `python tool/remote_erase_test.py [device]` | Erase orders and receipts, the check-in |
 | `bash tool/erase_kill_test.sh [device]` | An erase interrupted after the keys, finished later |
 | `bash tool/shells_test.sh [device]` | Shells: not in the launcher, spread, two lost and rebuilt, killed mid-write, installed through Android, erased |
+| `bash tool/skins_test.sh [device]` | Launcher names and icons: one entry, the chosen one, after leaving the app |
 | `bash tool/sealed_phone_test.sh [device]` | Sealed mode on the phone, the reader on the PC |
 | `bash tool/together_test.sh [device]` | One vault: the cover's doors, shells, a sealed backup, two shells lost, the duress PIN, the reader restoring everything |
 | `bash tool/recorder_phone_test.sh <device>`, `capture_keys_test.sh`, `camera_test.sh` | Recorder, capture keys, camera |

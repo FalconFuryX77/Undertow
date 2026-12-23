@@ -5,8 +5,9 @@
 //  - the strip door: a wrong order and the title do nothing, the right
 //    order opens setup (no vault here);
 //  - skins: choosing one is held until applied, then the launcher entry
-//    switches (and back).
-// Screenshots of the cover in each theme and the four skin icons are saved
+//    switches (and back); every skin's icon is drawn, and timed; the
+//    chooser shows them.
+// Screenshots of the cover in each theme, every skin's icon and the chooser are saved
 // to /sdcard/Download/cover-shots-<time> (pull them, then delete them).
 //
 // Run: tool/device_test.sh integration_test/cover_device_test.dart emulator-5554
@@ -24,7 +25,9 @@ import 'package:gesture_unlock/cover/gallery_source.dart';
 import 'package:gesture_unlock/cover/skins.dart';
 import 'package:gesture_unlock/cover/video_trimmer.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
+import 'package:gesture_unlock/screens/cover_choices_screen.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/theme/ui.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
@@ -167,7 +170,8 @@ void main() {
     CoverSettings.instance = CoverSettings(MemoryCoverStore());
   });
 
-  testWidgets('skins: the four icons, and the launcher entry switches', (t) async {
+  testWidgets('skins: every icon is drawn, and the launcher entry switches', (t) async {
+    final watch = Stopwatch()..start();
     for (final k in Skin.all) {
       final png = await Skins.icon(k, size: 192);
       expect(png, isNotNull, reason: k.id);
@@ -176,19 +180,49 @@ void main() {
         await File('$shots/icon-${k.id}.png').writeAsBytes(png!);
       } catch (_) {}
     }
-    expect((await Skins.state()).current, Skin.defaultSkin);
-    await Skins.choose(Skin.byId('album'));
-    var s = await Skins.state();
-    expect(s.current, Skin.defaultSkin, reason: 'held until the app is left');
-    expect(s.pending, Skin.byId('album'));
-    await Skins.applyNow();
-    s = await Skins.state();
     // ignore: avoid_print
-    print('[cover] skin now ${s.current.id}, pending ${s.pending?.id}');
-    expect(s.current, Skin.byId('album'));
-    expect(s.pending, isNull);
+    print('[cover] ${Skin.all.length} icons drawn and saved one by one in ${watch.elapsedMilliseconds} ms');
+    var before = Skin.defaultSkin;
+    expect((await Skins.state()).current, before);
+    // The second of the list, the middle and the last.
+    for (final k in [Skin.byId('album'), Skin.all[Skin.all.length ~/ 2], Skin.all.last]) {
+      await Skins.choose(k);
+      var s = await Skins.state();
+      expect(s.current, before, reason: 'held until the app is left');
+      expect(s.pending, k);
+      watch.reset();
+      await Skins.applyNow();
+      final applied = watch.elapsedMilliseconds;
+      watch.reset();
+      s = await Skins.state();
+      // ignore: avoid_print
+      print('[cover] skin now ${s.current.id}, pending ${s.pending?.id}: switched in $applied ms, asked in ${watch.elapsedMilliseconds} ms');
+      expect(s.current, k);
+      expect(s.pending, isNull);
+      before = k;
+    }
     await Skins.choose(Skin.defaultSkin);
     await Skins.applyNow();
     expect((await Skins.state()).current, Skin.defaultSkin);
+  });
+
+  testWidgets('skins: the chooser fills with icons', (t) async {
+    CoverSettings.instance = CoverSettings(MemoryCoverStore());
+    final watch = Stopwatch()..start();
+    await t.pumpWidget(RepaintBoundary(
+      key: boundary,
+      child: MaterialApp(theme: Ui.theme(), home: const CoverChoicesScreen()),
+    ));
+    await until(t, () => find.byType(Image).evaluate().length > 8, 'icons in view');
+    // ignore: avoid_print
+    print('[cover] chooser: ${find.byType(Image).evaluate().length} icons in view after ${watch.elapsedMilliseconds} ms');
+    await shot(t, 'chooser-top');
+    final list = find.byType(Scrollable).first;
+    for (final (name, by) in [('middle', -700.0), ('end', -2000.0)]) {
+      await t.drag(list, Offset(0, by));
+      await t.pump(const Duration(seconds: 1));
+      await shot(t, 'chooser-$name');
+    }
+    expect(find.byKey(Key('skin-${Skin.all.last.id}')), findsOneWidget);
   });
 }

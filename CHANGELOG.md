@@ -152,13 +152,22 @@ Security-relevant changes are marked **security**.
   There is no fallback: forget the order and the vault can't be opened on
   that phone (a backup can still be restored elsewhere with the recovery
   code). The default stays three taps on the title.
-- Four launcher skins (name and icon): Pictures (default), Photo Album,
-  Snapshots, My Camera, with adaptive icons (including the themed,
-  one-colour kind). A new choice shows once you leave the app. The app's
-  own name, in Android's Settings and permission prompts, is always
-  "Pictures"; a home-screen shortcut of the old skin goes away. A new
-  icon does not hide the app from a tool that scans phones: package,
-  signing certificate and internal names are the same on every phone.
+- 42 launcher skins (name and icon), Pictures by default: plain names for a
+  gallery, a camera or a clip tool, each with its own drawing, as adaptive
+  icons (including the themed, one-colour kind). They are chosen from a
+  grid in the vault's Settings, *Cover app*. A new choice shows once you
+  leave the app. This helps against a person looking at the phone, not
+  against a tool that scans it: the app's own name, in Android's Settings
+  and permission prompts, is always "Pictures" whatever the skin; the
+  whole list of skins can be read in the app's file; and package, signing
+  certificate and internal names are the same on every phone. A
+  home-screen shortcut of the old skin goes away.
+- The skins come from one list (`lib/cover/skins.dart`); `tool/skins.py`
+  writes the manifest, `Skins.kt` and the icons' wrappers from it, and a
+  test checks that they agree.
+- Fixed: a chosen skin was only put in place when the vault was locked with
+  the app on screen. Leaving with the Home button locked the vault but kept
+  the old name and icon; it now changes them too.
 - The vault's starting size is chosen at setup: 128 MB, 256 MB (as
   before), 512 MB, 1 GB or 2 GB, with a note that a small vault grows
   sooner and each growth shows that more was stored.
