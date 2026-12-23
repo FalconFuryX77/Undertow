@@ -9,7 +9,7 @@
 # Usage: tool/sync_phone_test.sh <device-id> [server-url-as-the-phone-sees-it] [server-url-as-this-pc-sees-it]
 #
 # With no URLs, the phone reaches the PC's port 8080 through the USB cable
-# (adb reverse), which needs no firewall changes.
+# (adb reverse), which needs no firewall changes. The server must be running.
 set -uo pipefail
 
 DEVICE="${1:?device id}"
@@ -23,6 +23,7 @@ LOG="$WORK/phone.log"
 source "$(dirname "$0")/phone_guard.sh"
 phone_guard "$ADB" "$DEVICE" "${PKG:-com.videotrimmer.local}" || exit 1
 
+curl -sf "$PC_URL/health" >/dev/null || { echo "RESULT: no sync server at $PC_URL (start one first)"; exit 1; }
 if [ "$PHONE_URL" = "http://127.0.0.1:8080" ]; then
   "$ADB" -s "$DEVICE" reverse tcp:8080 tcp:8080 >/dev/null
 fi
