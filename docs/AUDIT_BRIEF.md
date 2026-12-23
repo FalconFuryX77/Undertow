@@ -52,7 +52,8 @@ Added in the stages since v3.4, all unreleased:
    forensic layout tells in CONTAINER_FORMAT §11, the stand-in decoy, and
    recordings staged for another vault (THREAT_MODEL A2).
 4. **No plaintext on disk.** Viewing, recording, transcoding previews,
-   backing up and restoring never write decrypted content to storage.
+   saving only the audio of a video, backing up and restoring never write
+   decrypted content to storage.
    (Exporting does, on purpose, where the user picks.)
 5. **Integrity.** Any change to the container, a shell, a backup piece, a
    manifest or the backup log is detected and refused, never shown or
@@ -209,7 +210,7 @@ run them on a phone whose data matters.
 
 | Script | What it checks |
 |---|---|
-| `bash tool/device_test.sh integration_test/<file>.dart <device>` | Any one integration test, with permissions granted (e.g. `app_flow_test`, `vault_device_test`, `viewers_device_test`, `cover_device_test`, `restore_flow_test`, `move_device_test`, `preview_device_test`, `erase_device_test`) |
+| `bash tool/device_test.sh integration_test/<file>.dart <device>` | Any one integration test, with permissions granted (e.g. `app_flow_test`, `vault_device_test`, `viewers_device_test`, `cover_device_test`, `restore_flow_test`, `move_device_test`, `preview_device_test`, `save_sound_device_test`, `erase_device_test`) |
 | `bash tool/with_server_test.sh integration_test/<file>.dart <device>` | A device test against a sync server started on the PC |
 | `bash tool/sync_phone_test.sh <device>` | A phone's backup, restored on the PC from the recovery code |
 | `bash tool/lock_upload_test.sh <device>` | A lock mid-upload; the background job finishes |

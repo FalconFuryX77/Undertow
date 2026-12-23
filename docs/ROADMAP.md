@@ -2,7 +2,7 @@
 
 What we've agreed to build, what's still open, and ideas we parked (and why).
 The build plan below is the one of v3.0.0 (2026-11-16); what was built
-since is under "Since v3.0.0". Last updated 2026-12-07.
+since is under "Since v3.0.0". Last updated 2026-12-23.
 
 ## Build plan (started 2026-11-16)
 
@@ -67,7 +67,9 @@ the design document named.
   where the user picks ([CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)).
 - Stage 4b: certificate pinning; padded, uncompressed pieces; dates to the
   day on the server ([SYNC_DESIGN.md](SYNC_DESIGN.md)).
-- Capture keys: photos and video with the screen off.
+- Capture keys: photos and video with the screen off, and sound only on the
+  assistant button.
+- "Save only the audio" of a video, as an item of its own.
 - Stage 4c, "Keep on this phone": full-size originals leave the phone once
   the server is shown to hold them (SYNC_DESIGN §8.2).
 - Stage 4d: the duress PIN and "Erase everything" erase the phone; the
@@ -76,7 +78,7 @@ the design document named.
 - Stage 4e: storage shells for vaults larger than one piece
   ([SHELLS_DESIGN.md](SHELLS_DESIGN.md)).
 - Stage 5: the cover is a photo gallery with a camera and a trimmer; the
-  strip way in; launcher skins.
+  strip way in; 42 launcher names and icons.
 - Stage 6: sealed mode, with a reader program for a computer
   ([SEALED_DESIGN.md](SEALED_DESIGN.md)).
 - Stage 7 (in progress): the features tested together on one vault

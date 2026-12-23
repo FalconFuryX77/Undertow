@@ -18,8 +18,8 @@ import '../viewers/video_sound.dart';
 
 /// "Save only the audio": the sound of [video] becomes an item of its own
 /// ([VaultProvider.saveSound]), with progress, and Cancel. Its full size
-/// must be on the phone. Says how it went; a lock ends it with nothing
-/// saved, and nothing is said then.
+/// must be on the phone. Says how it went. A lock ends it with nothing
+/// saved, or, if it comes once the sound is in the vault, with nothing said.
 Future<void> saveOnlyTheAudio(BuildContext context, VaultItem video) async {
   final vault = context.read<VaultService>();
   final provider = context.read<VaultProvider>();

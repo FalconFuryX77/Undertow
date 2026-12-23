@@ -72,9 +72,11 @@ Security-relevant changes are marked **security**.
   vault, the rest only with the video. For evidence, keep the video.
 - Nothing readable is written to storage: the sound waits in a file sealed
   to a key held only in memory, as previews do. Cancel, or a lock, ends it
-  with nothing saved. A video without sound, a format the phone can't read
-  and a full phone are said as such. If the full size is only in the
-  backup, the app asks to fetch it first; a sealed item can't be used.
+  with nothing saved. (If a lock comes just after the sound was stored, it
+  is in the vault and the app does not say so.) A video without sound, a
+  format the phone can't read and a full phone are said as such. If the
+  full size is only in the backup, the app asks to fetch it first; a sealed
+  item can't be used.
 - Fixed on the way: the phone running out of storage while a backup
   preview was being made could end the app; and sealed files left by a
   preview that was cut off are now removed at the next start of the app,

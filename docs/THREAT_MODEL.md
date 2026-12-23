@@ -368,7 +368,7 @@ that opens it, hoping to reach the vault's keys.
 | Vault files are only ever opened inside the app, never handed to another app | Built |
 | PDFs are parsed and drawn in an **isolated process**: its own throwaway uid, no permissions, no network, no access to the app's files, the vault or its keys. It receives the document as an in-memory file, returns pixels through shared memory, and is killed when the viewer closes | Built (verified on a phone: the renderer runs as `u0_i…`, the app as `u0_a…`) |
 | Word documents and text are parsed by memory-safe Dart code, with size limits against zip bombs and no DTD processing | Built |
-| Audio and video are unpacked by ExoPlayer's Java extractors (memory-safe) and decoded by Android's media codecs, which run in their own sandboxed system process | Built (platform) |
+| Audio and video are unpacked by ExoPlayer's Java extractors (memory-safe) and decoded by Android's media codecs, which run in their own sandboxed system process. Making a backup preview and "Save only the audio" use the same extractors and codecs (Media3), and first ask Android's own media service, outside the app's process, whether the file has sound or how large its picture is | Built (platform) |
 | A file that fails its integrity check is refused, not opened | Built |
 | Images are decoded in the isolated renderer process on Android 11 and later; on older Android, inside the app process by Flutter's codecs | Built (Android 11+) |
 

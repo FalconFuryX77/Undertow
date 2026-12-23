@@ -512,7 +512,7 @@ class VaultProvider extends ChangeNotifier {
   /// the vault can vouch for the sound no more than for the video.
   ///
   /// A lock, or [stop] completing ([SoundStopped]), ends it at once with
-  /// nothing added.
+  /// nothing added, unless the new item is already in the vault.
   Future<({VaultItem item, bool copied})> saveSound(
     VaultItem video, {
     void Function(double progress)? onProgress,
