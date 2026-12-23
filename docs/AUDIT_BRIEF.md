@@ -210,7 +210,7 @@ run them on a phone whose data matters.
 
 | Script | What it checks |
 |---|---|
-| `bash tool/device_test.sh integration_test/<file>.dart <device>` | Any one integration test, with permissions granted (e.g. `app_flow_test`, `vault_device_test`, `viewers_device_test`, `cover_device_test`, `restore_flow_test`, `move_device_test`, `preview_device_test`, `save_sound_device_test`, `erase_device_test`) |
+| `bash tool/device_test.sh integration_test/<file>.dart <device>` | Any one integration test, with permissions granted (e.g. `app_flow_test`, `vault_device_test`, `viewers_device_test`, `cover_device_test`, `restore_flow_test`, `move_device_test`, `preview_device_test`, `save_sound_device_test`, `erase_device_test`). `erase_device_test` runs one scenario at a time: once more for each of `--dart-define=ERASE_SCENARIO=inside`, `resume` and `job` |
 | `bash tool/with_server_test.sh integration_test/<file>.dart <device>` | A device test against a sync server started on the PC |
 | `bash tool/sync_phone_test.sh <device>` | A phone's backup, restored on the PC from the recovery code |
 | `bash tool/lock_upload_test.sh <device>` | A lock mid-upload; the background job finishes |
