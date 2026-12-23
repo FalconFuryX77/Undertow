@@ -2,6 +2,7 @@ package com.videotrimmer.local
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SkinsTest {
@@ -10,8 +11,28 @@ class SkinsTest {
         val plan = Skins.plan("snapshots")
         assertEquals("$PKG.Snapshots" to true, plan.first())
         assertEquals(Skins.ALIASES.size, plan.size)
-        assertEquals(listOf("$PKG.Pictures", "$PKG.PhotoAlbum", "$PKG.MyCamera"), plan.drop(1).map { it.first })
+        assertEquals(Skins.ALIASES.values.filter { it != "$PKG.Snapshots" }, plan.drop(1).map { it.first })
         plan.drop(1).forEach { assertEquals(false, it.second) }
+    }
+
+    @Test
+    fun fromAnySkinToAnyOtherExactlyOneEntryIsLeftAndNeverNone() {
+        for (from in Skins.ALIASES.keys) for (to in Skins.ALIASES.keys) {
+            val on = mutableSetOf(Skins.ALIASES.getValue(from))
+            for ((alias, enable) in Skins.plan(to)) {
+                if (enable) on += alias else on -= alias
+                assertTrue("$from to $to: no entry", on.isNotEmpty())
+            }
+            assertEquals(setOf(Skins.ALIASES.getValue(to)), on)
+            assertEquals(to, Skins.current { it in on })
+        }
+    }
+
+    @Test
+    fun theDefaultIsFirstAndNoTwoSkinsShareAnAlias() {
+        assertEquals(Skins.DEFAULT, Skins.ALIASES.keys.first())
+        assertEquals("$PKG.Pictures", Skins.ALIASES[Skins.DEFAULT])
+        assertEquals(Skins.ALIASES.size, Skins.ALIASES.values.toSet().size)
     }
 
     @Test

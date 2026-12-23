@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../cover/cover_settings.dart';
 import '../cover/door.dart';
 import '../cover/skins.dart';
+import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
 
 /// Inside the vault: the cover app's name and icon in the launcher, and
@@ -21,7 +22,9 @@ class CoverChoicesScreen extends StatefulWidget {
 class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
   Skin _current = Skin.defaultSkin;
   Skin? _pending;
-  final Map<String, Uint8List?> _icons = {};
+
+  /// Each skin's icon, asked for when its place in the grid is first built.
+  final Map<String, Future<Uint8List?>> _icons = {};
 
   CoverSettings get _settings => CoverSettings.instance;
 
@@ -38,12 +41,9 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
       _current = s.current;
       _pending = s.pending;
     });
-    for (final k in Skin.all) {
-      final b = await Skins.icon(k);
-      if (!mounted) return;
-      setState(() => _icons[k.id] = b);
-    }
   }
+
+  Future<Uint8List?> _icon(Skin k) => _icons[k.id] ??= Skins.icon(k, size: 168);
 
   Future<void> _chooseSkin(Skin k) async {
     try {
@@ -99,39 +99,105 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final strip = _settings.stripDoor;
+    final chosen = _pending ?? _current;
     return Scaffold(
       appBar: AppBar(title: const Text('Cover app')),
-      body: ListView(
-        padding: const EdgeInsets.only(top: 8, bottom: 24),
-        children: [
-          UiGroup(label: 'Name and icon in the launcher', children: [
-            for (final k in Skin.all)
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(child: _wayIn()),
+          SliverToBoxAdapter(
+            child: UiGroup(label: 'Name and icon in the launcher', margin: _groupMargin, children: [
               ListTile(
-                key: Key('skin-${k.id}'),
-                leading: SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: _icons[k.id] == null ? null : Image.memory(_icons[k.id]!, gaplessPlayback: true),
-                ),
-                title: Text(k.label, style: Ui.body()),
-                subtitle: _pending == k
-                    ? Text('Shows after you leave the app', style: Ui.detail())
-                    : null,
-                trailing: (_pending ?? _current) == k ? const Icon(Icons.check_rounded, color: Ui.signal) : null,
-                onTap: () => _chooseSkin(k),
+                key: const Key('skin-now'),
+                leading: _SkinIcon(_icon(chosen), size: 40),
+                title: Text(chosen.label, style: Ui.body()),
+                subtitle: Text(_pending == null ? 'In the launcher now' : 'Shows after you leave the app', style: Ui.detail()),
               ),
-          ]),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 16),
-            child: Text(
-              'Only the launcher changes. Android\'s Settings and its permission prompts always call the app '
-              '"${Skin.appName}". A new icon does not hide the app from a tool that scans phones: the app\'s '
-              'package and signing certificate are the same on every phone.',
-              style: Ui.detail(color: Ui.ink3),
+            ]),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 16),
+              child: Text(
+                'Only the launcher changes. Android\'s Settings and its permission prompts always call the app '
+                '"${Skin.appName}". A new icon does not hide the app from a tool that scans phones: the app\'s '
+                'package and signing certificate are the same on every phone, and the names below can be read in '
+                'the app\'s file.',
+                style: Ui.detail(color: Ui.ink3),
+              ),
             ),
           ),
-          UiGroup(label: Tx.wayInToThisLockScreen, children: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(Ui.gutter - 8, 0, Ui.gutter - 8, 24),
+            sliver: SliverGrid.builder(
+              // Four across on a phone, more on a wider screen; the row
+              // grows with the phone's text size.
+              gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 100,
+                mainAxisExtent: 76 + MediaQuery.textScalerOf(context).scale(34),
+              ),
+              itemCount: Skin.all.length,
+              itemBuilder: (_, i) => _tile(Skin.all[i], chosen: Skin.all[i] == chosen),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const _groupMargin = EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 12);
+
+  /// One skin: its icon over its name, as in a launcher.
+  Widget _tile(Skin k, {required bool chosen}) => Semantics(
+        button: true,
+        selected: chosen,
+        child: InkWell(
+          key: Key('skin-${k.id}'),
+          borderRadius: BorderRadius.circular(Ui.control),
+          onTap: () => _chooseSkin(k),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+            child: Column(children: [
+              Stack(clipBehavior: Clip.none, children: [
+                _SkinIcon(_icon(k), size: 52),
+                if (chosen)
+                  const Positioned(
+                    right: -5,
+                    bottom: -5,
+                    child: CircleAvatar(
+                      radius: 11,
+                      backgroundColor: Ui.canvas,
+                      child: CircleAvatar(
+                        radius: 9,
+                        backgroundColor: Ui.signal,
+                        child: Icon(Icons.check_rounded, size: 14, color: Ui.onSignal),
+                      ),
+                    ),
+                  ),
+              ]),
+              const SizedBox(height: 8),
+              Flexible(
+                child: Text(
+                  k.label,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppFonts.ui(fontSize: 12, height: 1.2, color: chosen ? Ui.ink : Ui.ink2),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _wayIn() {
+    final strip = _settings.stripDoor;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          UiGroup(label: Tx.wayInToThisLockScreen, margin: _groupMargin, children: [
             UiRow(
               key: const Key('door-title'),
               title: 'Three quick taps on the title',
@@ -150,7 +216,7 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
             ),
           ]),
           Padding(
-            padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 16),
+            padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, Ui.gutter, 24),
             child: Text(
               'Neither shows anything when tapped, right or wrong. The strip counts places, not pictures, so a '
               'new photo does not change the order. Pause no longer than five seconds between taps.',
@@ -161,6 +227,25 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
       ),
     );
   }
+}
+
+/// A skin's icon, or a quiet round place while Android draws it.
+class _SkinIcon extends StatelessWidget {
+  final Future<Uint8List?> icon;
+  final double size;
+
+  const _SkinIcon(this.icon, {required this.size});
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
+        future: icon,
+        builder: (_, s) => SizedBox.square(
+          dimension: size,
+          child: s.data == null
+              ? const DecoratedBox(decoration: BoxDecoration(color: Ui.surface, shape: BoxShape.circle))
+              : Image.memory(s.data!, gaplessPlayback: true, filterQuality: FilterQuality.medium),
+        ),
+      );
 }
 
 /// Setting the strip order: the ten places as on the strip, tapped in the

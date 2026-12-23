@@ -76,6 +76,7 @@
         </activity>
         <!-- Skins (Skins.kt): the launcher's name and icon. Exactly one is
              enabled; the vault's settings choose which. -->
+        <!-- Skins: written by tool/skins.py from lib/cover/skins.dart. -->
         <activity-alias
             android:name=".Pictures"
             android:targetActivity=".MainActivity"
@@ -124,6 +125,463 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
+        <activity-alias
+            android:name=".Images"
+            android:targetActivity=".MainActivity"
+            android:label="Images"
+            android:icon="@mipmap/ic_skin_images"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PicViewer"
+            android:targetActivity=".MainActivity"
+            android:label="Pic Viewer"
+            android:icon="@mipmap/ic_skin_pic_viewer"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MyPhotos"
+            android:targetActivity=".MainActivity"
+            android:label="My Photos"
+            android:icon="@mipmap/ic_skin_my_photos"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Albums"
+            android:targetActivity=".MainActivity"
+            android:label="Albums"
+            android:icon="@mipmap/ic_skin_albums"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".BigAlbum"
+            android:targetActivity=".MainActivity"
+            android:label="Big Album"
+            android:icon="@mipmap/ic_skin_big_album"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoFiles"
+            android:targetActivity=".MainActivity"
+            android:label="Photo Files"
+            android:icon="@mipmap/ic_skin_photo_files"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoShelf"
+            android:targetActivity=".MainActivity"
+            android:label="Photo Shelf"
+            android:icon="@mipmap/ic_skin_photo_shelf"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MyFrames"
+            android:targetActivity=".MainActivity"
+            android:label="My Frames"
+            android:icon="@mipmap/ic_skin_my_frames"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PictureWall"
+            android:targetActivity=".MainActivity"
+            android:label="Picture Wall"
+            android:icon="@mipmap/ic_skin_picture_wall"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MediaView"
+            android:targetActivity=".MainActivity"
+            android:label="Media View"
+            android:icon="@mipmap/ic_skin_media_view"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PicsAndClips"
+            android:targetActivity=".MainActivity"
+            android:label="Pics &amp; Clips"
+            android:icon="@mipmap/ic_skin_pics_and_clips"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PocketPics"
+            android:targetActivity=".MainActivity"
+            android:label="Pocket Pics"
+            android:icon="@mipmap/ic_skin_pocket_pics"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".FilmSlides"
+            android:targetActivity=".MainActivity"
+            android:label="Film Slides"
+            android:icon="@mipmap/ic_skin_film_slides"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PicCards"
+            android:targetActivity=".MainActivity"
+            android:label="Pic Cards"
+            android:icon="@mipmap/ic_skin_pic_cards"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoView"
+            android:targetActivity=".MainActivity"
+            android:label="Photo View"
+            android:icon="@mipmap/ic_skin_photo_view"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".OldPhotos"
+            android:targetActivity=".MainActivity"
+            android:label="Old Photos"
+            android:icon="@mipmap/ic_skin_old_photos"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoList"
+            android:targetActivity=".MainActivity"
+            android:label="Photo List"
+            android:icon="@mipmap/ic_skin_photo_list"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhonePics"
+            android:targetActivity=".MainActivity"
+            android:label="Phone Pics"
+            android:icon="@mipmap/ic_skin_phone_pics"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".DayAlbum"
+            android:targetActivity=".MainActivity"
+            android:label="Day Album"
+            android:icon="@mipmap/ic_skin_day_album"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PicGallery"
+            android:targetActivity=".MainActivity"
+            android:label="Pic Gallery"
+            android:icon="@mipmap/ic_skin_pic_gallery"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".MediaGrid"
+            android:targetActivity=".MainActivity"
+            android:label="Media Grid"
+            android:icon="@mipmap/ic_skin_media_grid"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".FastPics"
+            android:targetActivity=".MainActivity"
+            android:label="Fast Pics"
+            android:icon="@mipmap/ic_skin_fast_pics"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PaperPics"
+            android:targetActivity=".MainActivity"
+            android:label="Paper Pics"
+            android:icon="@mipmap/ic_skin_paper_pics"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".RapidCam"
+            android:targetActivity=".MainActivity"
+            android:label="Rapid Cam"
+            android:icon="@mipmap/ic_skin_rapid_cam"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".TravelCam"
+            android:targetActivity=".MainActivity"
+            android:label="Travel Cam"
+            android:icon="@mipmap/ic_skin_travel_cam"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".CloseUps"
+            android:targetActivity=".MainActivity"
+            android:label="Close Ups"
+            android:icon="@mipmap/ic_skin_close_ups"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".PhotoCam"
+            android:targetActivity=".MainActivity"
+            android:label="Photo Cam"
+            android:icon="@mipmap/ic_skin_photo_cam"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".SunnyCam"
+            android:targetActivity=".MainActivity"
+            android:label="Sunny Cam"
+            android:icon="@mipmap/ic_skin_sunny_cam"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".BasicCam"
+            android:targetActivity=".MainActivity"
+            android:label="Basic Cam"
+            android:icon="@mipmap/ic_skin_basic_cam"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".FunPhotos"
+            android:targetActivity=".MainActivity"
+            android:label="Fun Photos"
+            android:icon="@mipmap/ic_skin_fun_photos"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".OldCamera"
+            android:targetActivity=".MainActivity"
+            android:label="Old Camera"
+            android:icon="@mipmap/ic_skin_old_camera"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ClipAlbum"
+            android:targetActivity=".MainActivity"
+            android:label="Clip Album"
+            android:icon="@mipmap/ic_skin_clip_album"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".VideoShelf"
+            android:targetActivity=".MainActivity"
+            android:label="Video Shelf"
+            android:icon="@mipmap/ic_skin_video_shelf"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ClipCutter"
+            android:targetActivity=".MainActivity"
+            android:label="Clip Cutter"
+            android:icon="@mipmap/ic_skin_clip_cutter"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".ShortClips"
+            android:targetActivity=".MainActivity"
+            android:label="Short Clips"
+            android:icon="@mipmap/ic_skin_short_clips"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".HomeClips"
+            android:targetActivity=".MainActivity"
+            android:label="Home Clips"
+            android:icon="@mipmap/ic_skin_home_clips"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".FilmReel"
+            android:targetActivity=".MainActivity"
+            android:label="Film Reel"
+            android:icon="@mipmap/ic_skin_film_reel"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".VideoSnips"
+            android:targetActivity=".MainActivity"
+            android:label="Video Snips"
+            android:icon="@mipmap/ic_skin_video_snips"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Skins end. -->
         <!-- Covers the app for a moment while its main process ends on a lock
              (ReopenActivity.kt). Looks like the launch screen; in the
              recorder's process, which never holds a vault key. -->

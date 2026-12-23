@@ -164,7 +164,13 @@ class MainActivity : FlutterActivity() {
         if (ending) return
         ending = true
         if (!visible) {
-            die()
+            // Left with Home, say: onStop came before the lock, so a chosen
+            // skin is applied here. The process ends whatever happens to it.
+            try {
+                Skins.applyPending(applicationContext)
+            } finally {
+                die()
+            }
             return
         }
         try {
