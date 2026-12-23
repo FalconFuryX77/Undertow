@@ -206,7 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       CryptoPrimitives.wipe(pin);
       timer.cancel();
-      if (shown && stillOnScreen(context)) Navigator.of(context).pop();
+      if (shown && mounted && stillOnScreen(context)) Navigator.of(context).pop();
       progress.dispose();
     }
   }
@@ -491,7 +491,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
     } finally {
       copying = false;
-      if (stillOnScreen(context)) Navigator.of(context, rootNavigator: true).pop();
+      if (mounted && stillOnScreen(context)) Navigator.of(context, rootNavigator: true).pop();
     }
     if (!mounted) return;
     if (failure != null || code == null) {
