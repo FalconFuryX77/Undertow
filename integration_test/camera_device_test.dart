@@ -110,8 +110,8 @@ void main() {
     }
 
     /// Video mode, once its camera is open. Until then the screen still shows
-    /// the preview for photos, and a tap on the shutter does nothing: what
-    /// tells them apart is the preview's shape, 4:3 for photos.
+    /// the preview for photos: what tells them apart is its shape, 4:3 for
+    /// photos.
     Future<void> videoMode() async {
       double shape() => t
           .widget<AspectRatio>(find.ancestor(of: find.byType(Texture), matching: find.byType(AspectRatio)).first)
@@ -258,10 +258,32 @@ void main() {
       await t.tap(find.byKey(const Key('camera-shutter')));
       await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the front photo');
       expect(items(ItemKind.image), hasLength(2));
+
+      // Pressed again and again while the other camera is still opening: one
+      // photo, once it is ready and its exposure has settled.
+      await t.tap(find.byKey(const Key('camera-switch')));
+      final pressed = Stopwatch()..start();
+      await t.tap(find.byKey(const Key('camera-shutter')));
+      await t.tap(find.byKey(const Key('camera-shutter')));
+      await waitFor(() => items(ItemKind.image).length > 2 || status().contains("wasn't"), 'the photo of an early press');
+      // ignore: avoid_print
+      print('[cam] early press: a photo after ${pressed.elapsedMilliseconds} ms');
+      await hold(3);
+      expect(items(ItemKind.image), hasLength(3), reason: 'one press counts');
+      // What this camera says about its exposure; an emulator may never say
+      // that it has settled, and the photo above was then taken at the limit.
+      for (var i = 0; i < 4; i++) {
+        final settling = Stopwatch()..start();
+        final settled = await VaultCamera.settle();
+        // ignore: avoid_print
+        print('[cam] exposure settled: $settled, ${settling.elapsedMilliseconds} ms');
+      }
     }
 
-    // ── 4. A video cut off by a lock moves in at the next unlock ──
-    await videoMode();
+    // ── 4. A video cut off by a lock moves in at the next unlock. The
+    // shutter is pressed while the camera is still changing to video: the
+    // press counts once it is ready. ──
+    await t.tap(find.byKey(const Key('camera-mode-video')));
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'the second recording');
     await hold(3);

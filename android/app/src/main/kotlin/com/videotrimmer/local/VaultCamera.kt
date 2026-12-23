@@ -11,6 +11,8 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.AudioFormat
@@ -110,6 +112,7 @@ class VaultCamera(
             }
             "startPlainVideo" -> op(result) { startPlainVideo(call.argument<Boolean>("audio") == true) }
             "stopPlainVideo" -> op(result) { stopPlainVideo() }
+            "settle" -> op(result) { settle() }
             "photo" -> op(result) { photo() }
             "startVideo" -> op(result) { startVideo(call.argument<ByteArray>("key")!!, call.argument<Boolean>("audio") == true) }
             "stopVideo" -> op(result) { stopVideo() }
@@ -299,7 +302,7 @@ class VaultCamera(
             ?.filter { it.upper == 30 }
             ?.maxByOrNull { it.lower }
 
-    private fun repeatPreview(record: Boolean, extra: Surface? = null) {
+    private fun repeatPreview(record: Boolean, extra: Surface? = null, onResult: ((CaptureResult) -> Unit)? = null) {
         val d = device ?: return
         val s = session ?: return
         val b = d.createCaptureRequest(if (record) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
@@ -309,7 +312,32 @@ class VaultCamera(
         afMode(videoMode)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
         if (videoMode) fpsRange()?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         if (torch) b.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
-        s.setRepeatingRequest(b.build(), null, cb)
+        val listener = onResult?.let { f ->
+            object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) = f(result)
+            }
+        }
+        s.setRepeatingRequest(b.build(), listener, cb)
+    }
+
+    /**
+     * Runs the preview until the exposure has settled, or
+     * [Exposure.SETTLE_MS] at most; whether it did. For a photo asked for
+     * while the camera was still opening.
+     */
+    private fun settle(): Boolean {
+        check(device != null && session != null) { "camera closed" }
+        val settled = CountDownLatch(1)
+        repeatPreview(record = false, onResult = { r ->
+            if (Exposure.settled(r.get(CaptureResult.CONTROL_AE_STATE))) settled.countDown()
+        })
+        val inTime = settled.await(Exposure.SETTLE_MS, TimeUnit.MILLISECONDS)
+        // Keep the preview running, without the listener.
+        try {
+            repeatPreview(record = false)
+        } catch (_: Exception) {
+        }
+        return inTime
     }
 
     private fun setTorch(on: Boolean): Boolean {

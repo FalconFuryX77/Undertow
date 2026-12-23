@@ -87,6 +87,18 @@ Security-relevant changes are marked **security**.
   the next start. Not checked on a real phone, nor with a storage that is
   really full.
 
+## Unreleased: the camera's shutter
+
+- Pressed while the camera was still opening (after changing between photo
+  and video or between the two cameras, say), the shutter did nothing,
+  though it looked ready. The press now counts as soon as the camera is
+  ready: one photo, or one video begun, however often it was pressed.
+  Such a photo first waits for the exposure to settle, 0.7 s at most: the
+  first picture of a camera that has just opened is dark. The press is
+  forgotten if the camera does not open, the screen is closed, the app is
+  left or the vault locks. The cover's camera does the same. **Released
+  versions lose such a press too, in the vault's camera: v3.0.0 to v3.2.1.**
+
 ## Stage 6 (unreleased): sealed mode
 
 - **security** **Sealed mode** (off unless you set it up): the backup is
