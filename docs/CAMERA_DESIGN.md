@@ -1,0 +1,129 @@
+# Vault camera and export of several items: design
+
+Design, 2026-12-24. What of it is built is said in the
+[changelog](../CHANGELOG.md), not here.
+
+## 1. Export of several items
+
+Select items in the vault, pick **one folder** in Android's folder picker,
+and each item is written there exactly as it is stored: no re-encoding.
+
+| Question | Choice |
+|---|---|
+| PIN | This vault's PIN is asked before the picker opens. (The export of one item asks for none today; it stays as it is.) |
+| Is the copy right? | The bytes are hashed (SHA-256) as they are handed to Android. The finished file is then read back: size and hash must match, or the copy is deleted and named in the report. This shows what Android gives back when asked, not that the flash memory is sound. |
+| Same name twice, or already in the folder | " (2)", " (3)"… before the ending. Nothing is overwritten. |
+| Log | Each copy is listed in "What I exported" before its first byte is written, one by one. |
+| Lock, Cancel | Stops at once. The file being written is deleted and taken off the list; files already finished and checked stay, and are listed. After a lock nothing is said. |
+| Full size only in the backup | Said before anything starts: fetch them first, or leave them out. One that can't be fetched is left out and named. |
+| Sealed items | Once released they are not listed in the vault, so they can't be chosen, and this phone could not read them. One not yet released is exported like any other. |
+| Notes | Not files; left out, and the dialog says how many. |
+| Permission | One lasting permission for the folder (one per file would run into Android's limit), given back when no listed copy is left in it. Android's own list then names the folder. |
+
+## 2. What the camera can offer
+
+Everything is read from the phone (Camera2; CameraX would add a large
+library and hides raw sensor data and the encoder). A control the phone
+doesn't have is not shown.
+
+**Video levels.** Size, frame rate and bit rate must be offered by both the
+camera and an encoder of the phone, else the next lower one is taken.
+
+| Level | At most | About, per minute | 2 GB last |
+|---|---|---|---|
+| Small | 720p 30, H.264, 2.5 Mbit/s | 19 MB | 1 h 45 |
+| Standard (as until now) | 1080p 30, H.264, 8.3 Mbit/s | 63 MB | 32 min |
+| High | 1080p 60, H.265, 25 Mbit/s | 190 MB | 10 min |
+| Best | 4K 60, H.265, 120 Mbit/s | 900 MB | 2 min 10 |
+
+- **Uncompressed video is not practical**: 1080p at 30 frames is about
+  5.6 GB a minute, more than a phone can encrypt and store. "Best" is the
+  least compressed the phone's encoder does in real time.
+- **10 bit** (HLG, H.265 Main 10) is a switch of its own, off at first: not
+  every player shows it right.
+- **Less processing**, a switch: the phone's noise reduction and sharpening
+  are turned off where it allows that. More noise, more of what the sensor saw.
+- **Sound**: Small and Standard as until now (mono, 44.1 kHz, 96 kbit/s);
+  High and Best 48 kHz stereo at 256 kbit/s, from the unprocessed source if
+  the phone has one, else the camera one, else mono.
+- Left out: slow motion, 8K, and the special full-resolution mode of 50 to
+  200 megapixel sensors (apps get it on few phones, and none is here to try).
+
+**Photos.** Small (3 MP), Standard (12.6 MP, quality 92, as until now), Full
+(the largest JPEG the camera lists, quality 98). **Raw** adds a DNG next to
+the JPEG. A DNG is large (about 25 MB at 12 MP) and is written straight into
+an encrypted waiting file, as videos are, never whole in memory.
+
+**Controls.** Flash off, automatic or on for photos; the light, for photos and
+video, with its strength where offered. *Flash and light are off whenever
+the camera opens*: a flash gives away who holds the phone. Zoom, with a stop
+for each lens; the phone changes lenses by itself where it can, else they are
+offered separately. Tap: focus and exposure there. Hold: they stay locked
+until the next tap. Brightness, in the camera's own steps.
+
+**Capture keys.** Same keys, same rules. They use the vault's chosen levels,
+handed over when the recorder is armed. If the camera refuses a level the next
+lower one is tried, down to 720p: a worse recording beats none. No raw
+photos (too slow and too much memory for a press that has to count), and
+never flash or light.
+
+**The cover's camera** may get flash, zoom, focus and brightness. It gets no
+levels, no raw, and no word that a gallery's camera would not have.
+
+## 3. Long recordings
+
+- **Parts.** A recording waits in one encrypted file until it moves into the
+  vault, and that file had no limit: at 120 Mbit/s it would pass 4 GB in under
+  5 minutes. It is now cut at 2,000,000,000 bytes, at a key frame, without
+  stopping the encoder, so no picture is lost between parts. Each part is an
+  item of its own, "(part 2)" in its name.
+- **Free space.** Moving a part in needs its size a second time. Recording
+  stops by itself, and is kept, when what is free falls below the largest
+  part plus 300 MB. Until now a whole recording was needed twice.
+- **Room in the vault.** Without storage pieces the vault holds 3 GB: about 3
+  minutes of Best. A part that doesn't fit is not lost; it waits, encrypted,
+  and the app says that the vault needs more room. While parts wait, Android
+  shows the app larger than the 4 GB it otherwise stays under.
+- **Write speed.** Best is 15 MB a second, encrypted and flushed to the flash
+  four times a second. Writing gets its own thread and a queue of at most
+  64 MB, so that one slow flush costs no pictures. If the queue is full,
+  pictures are lost, and the app says so at the end.
+- **Heat.** From Android's "severe" the screen says the phone is getting hot
+  and names a lower level. The app doesn't stop: every second is already
+  stored, and if Android takes the camera away the file is finished and kept.
+- **The screen shows** time recorded, time left at this level (from free
+  space), and a warning for the last two minutes.
+
+**Nothing readable reaches the storage.** Video, sound and DNG go from memory
+into the waiting file, sealed to the vault's public key; a JPEG stays in
+memory until the vault has it. There are no temporary files.
+
+## 4. What a file gives away
+
+| | JPEG | MP4 | DNG |
+|---|---|---|---|
+| Phone make and model | yes | yes | yes |
+| Time | yes | yes | yes |
+| Place, if the app may use it | yes | yes (where it began) | yes |
+| Lens, exposure, ISO | yes | no | yes |
+| Android version and build | depends on the phone | no | yes, as "Software" |
+| The sensor's calibration and noise profile | no | no | yes |
+| Serial number | the app writes none; a phone's own camera software may | no | the app writes none |
+
+This is kept as today: it is evidence, encrypted in the vault, and an export
+carries it. Photos and video of any kind can also be traced to one sensor by
+its noise; raw data makes that easier. The cover's camera and the capture keys
+record no place.
+
+## 5. Tests
+
+- **On the computer:** which level a phone gets, from lists of what cameras and
+  encoders offer; the way from a tap to a place on the sensor, for every
+  rotation, mirrored and zoomed; cutting into parts (none too large, none
+  missing, each playable); the H.265 header; the free space rule; the export's
+  rules, each with a lock, a cancel and a copy that doesn't match.
+- **On the emulator:** export through Android's real folder picker; recording
+  at the levels it has; parts, with a small limit; DNG if its camera makes one.
+- **Only on a real phone:** 4K, 60 frames, hardware H.265, 10 bit, several
+  lenses, a real flash, heat, write speed, unprocessed sound. Untested until
+  someone tries them.
