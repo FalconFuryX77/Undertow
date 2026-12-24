@@ -6,15 +6,17 @@
 # through adb reverse, so that Android's rules for apps in the background
 # count for them.
 #
-#   home       left with Home; after 4 minutes also the screen off; then
-#              opened again
-#   screenoff  the screen switched off; then on and opened again
-#   panic      left with Home; a hard shake (the panic lock) after 10 s; left
-#              alone until Android has frozen the process; opened again
-#   frozen     left with Home; a hard shake only once Android has frozen the
-#              process; opened again, and a hard shake on screen
+#   home       left with Home until Android has frozen the process; a hard
+#              shake (the panic lock) then; opened again (the cover), the PIN
+#              typed; left with Home once more, and shaken after 10 s
+#   screenoff  the screen switched off; shaken after 30 s
+#   idle       not left, not touched: the cover after 30 s; shaken there
+#   decoy      left and opened again; a decoy's PIN typed on the cover, and
+#              again when the app has come back
 #
-# Usage: tool/restore_left_test.sh <emulator-id> build|home|screenoff|panic|frozen ...
+# Pictures of the screen go to build/tmp/restore_left.
+#
+# Usage: tool/restore_left_test.sh <emulator-id> build|home|screenoff|idle|decoy ...
 # RATE: bytes a second for the whole restore (default 15000: over 6 minutes).
 set -uo pipefail
 
@@ -31,7 +33,7 @@ phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
 
 sh() { "$ADB" -s "$DEVICE" shell "$@" | tr -d '\r'; }
 app() { "$ADB" -s "$DEVICE" logcat -d -v time -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[restoreleft]"; }
-said() { app | tail -n 1 | sed -E 's/^[0-9-]+ ([0-9:]+)[^]]*\] /\1 /' | cut -c1-150; }
+said() { app | tail -n 1 | sed -E 's/^[0-9-]+ ([0-9:]+)[^]]*\] /\1 /' | cut -c1-190; }
 now() { sh date +%s.%3N; }
 ACCEL="$("$ADB" -s "$DEVICE" emu sensor get acceleration | tr -d '\r' | sed -n 's/^acceleration = //p')"
 
@@ -69,6 +71,12 @@ until_frozen() {
   for _ in $(seq 1 60); do is_frozen && { echo "      frozen by Android"; return; }; sleep 2; done
   echo "      not frozen after 2 minutes"
 }
+picture() { "$ADB" -s "$DEVICE" exec-out screencap -p > "$L.$1.png"; echo "      picture: $L.$1.png"; }
+typed() { "$ADB" -s "$DEVICE" shell setprop debug.restoreleft "'$1'"; }
+until_said() { # until_said <text> <seconds>
+  for _ in $(seq 1 "$2"); do app | grep -qE "$1" && break; sleep 1; done
+  echo "      $(app | grep -E "$1" | tail -n 1 | sed -E 's/^[0-9-]+ ([0-9:]+)[^]]*\] /\1 /' | cut -c1-190)"
+}
 open_again() {
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
   sh am start -n "$ACT" >/dev/null 2>&1
@@ -80,6 +88,7 @@ stop_servers() {
   # On Windows they outlive the shells that started them.
   command -v powershell >/dev/null 2>&1 && powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Where-Object { \$_.CommandLine -match '--port $PORT' -or \$_.CommandLine -match 'slow_proxy.py $SLOW' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1
   "$ADB" -s "$DEVICE" emu sensor set acceleration "$ACCEL" >/dev/null 2>&1
+  typed ''
   [ -n "${W:-}" ] && { sleep 1; rm -rf "$W"; }
 }
 trap stop_servers EXIT
@@ -94,6 +103,7 @@ begin() { # servers, a fresh install, and the restore up to its first file
   "$ADB" -s "$DEVICE" install -r build/app/outputs/flutter-apk/app-debug.apk >/dev/null || { echo "install failed"; exit 1; }
   grant_media "$ADB" "$DEVICE" "$PKG"
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
+  if [ "$CASE" = decoy ]; then typed decoy; else typed ''; fi
   "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b events -c
   sh am start -n "$ACT" >/dev/null
   for _ in $(seq 1 240); do app | grep -qE "coming back|FAIL" && break; sleep 1; done
@@ -123,26 +133,24 @@ for CASE in "$@"; do
   case "$CASE" in
     home)
       sh input keyevent KEYCODE_HOME; echo "      Home"
-      if looks 16 1 && looks 224 12; then
-        sh input keyevent KEYCODE_SLEEP; echo "      and the screen off"
-        if looks 70 12; then open_again; looks 60 4; fi
+      looks 9 1 && until_frozen; look
+      if ! shake 5; then
+        open_again; sleep 2; picture back; look
+        typed own; until_said "typed" 40; looks 16 5; picture pin; typed ''
+        sh input keyevent KEYCODE_HOME; echo "      Home"; LEFT=$(date +%s); sleep 10; look
+        shake 30 && { open_again; until_said "started again" 40; }
       fi ;;
     screenoff)
       sh input keyevent KEYCODE_SLEEP; echo "      the screen off"
-      if looks 16 1 && looks 240 12; then open_again; looks 60 4; fi ;;
-    panic)
-      sh input keyevent KEYCODE_HOME; echo "      Home"
-      sleep 10; look
-      if ! shake 15; then
-        until_frozen; look; open_again; looks 40 4
-      fi ;;
-    frozen)
-      sh input keyevent KEYCODE_HOME; echo "      Home"
-      until_frozen; look
-      if ! shake 10; then
-        look; open_again
-        if looks 24 4; then shake 60 || look; fi
-      fi ;;
+      looks 30 6 && shake 30; open_again; until_said "started again" 40 ;;
+    idle)
+      if looks 42 6; then picture idle; looks 16 5; shake 30; until_said "started again" 40; picture after; fi ;;
+    decoy)
+      sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 3; open_again
+      until_said "typed" 40
+      for _ in $(seq 1 60); do alive || break; sleep 0.5; done
+      alive && echo "      the process still runs" || echo "      the process has ended"
+      sleep 1; picture ended; until_said "started again" 40; picture again; until_said "reopened" 60 ;;
     *) echo "unknown case $CASE" ;;
   esac
   finish

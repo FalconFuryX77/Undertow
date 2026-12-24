@@ -66,6 +66,9 @@ void main() {
   late UnlockProvider unlock;
   late StreamController<AccelerometerEvent> motion;
   late int processEnds;
+
+  /// Wrong PINs counted by the time the process ended.
+  int? countedAtEnd;
   final closed = <String>[];
   final defaultErase = PhoneEraser.erase;
   RealServer? server;
@@ -90,7 +93,10 @@ void main() {
       vaultService: vault,
       authService: AuthService(),
       shakeDetector: ShakeDetector(accelStream: motion.stream),
-      afterLock: () async => processEnds++,
+      afterLock: () async {
+        processEnds++;
+        countedAtEnd = unlock.failedAttempts;
+      },
     );
   });
 
@@ -251,8 +257,8 @@ void main() {
       hold.complete();
       await restore;
       expect(await leftWhileChecked('00000000'), isFalse);
-      expect(await AuthService().getFailedAttempts(), 1);
       await processHasEnded(1);
+      expect(countedAtEnd, 1);
     });
 
     test('nobody touches it: the cover, and the restore goes on', () async {
@@ -664,7 +670,9 @@ void main() {
     await t.tap(find.byKey(const Key('restore-version-a-0')));
     await until(t, () => front.waiting > 0, 'the file is asked for');
     await t.binding.handlePopRoute();
-    await settle(t, 20);
+    await settle(t, 5);
+    await t.pump(const Duration(seconds: 1)); // the time a screen takes to close
+    await t.pump();
     expect(find.byType(BackupHistoryScreen), findsOneWidget);
     leaveApp(t);
     returnToApp(t);

@@ -45,11 +45,28 @@ Security-relevant changes are marked **security**.
   Coming back to the app, also from a system picker, no longer counts as
   leaving it.
 - A restore from the backup (at setup, "Restore files from the backup", or
-  one version of a file) is no longer cut off when the app is left. The
-  vault stays open for it and locks when it ends, or stays open if the user
-  is back by then. A panic lock still stops a restore at once. **Until it
-  ends, whoever opens the app finds the vault open, without the PIN.** Not
-  measured yet: how long Android itself lets the app go on once it is left.
+  one version of a file) is no longer cut off when the app is left. It goes
+  on **under the cover**: leaving the app, the screen going off and the
+  inactivity lock put the cover over the vault instead of locking it, and
+  only the PIN takes it away again. The restore's own progress no longer
+  counts as somebody touching the app. When the restore ends under the
+  cover, the vault locks at once.
+  - **Until then the vault's keys stay in memory**, behind the cover. That
+    is less than a lock gives.
+  - A hard shake stops the restore, wipes the keys and ends the process.
+    Nothing is erased: what is back stays, and "Restore files from the
+    backup" goes on from there.
+  - On the cover a wrong PIN counts toward the lockout and the duress PIN
+    erases everything, as at any lock screen. A decoy's PIN closes the vault,
+    ends the restore and the process, and is asked for **once more** by the
+    new one.
+  - **Android pauses it.** Measured on an emulator (Android 16): about 6
+    seconds after Home or the screen going off it cuts the app's network,
+    and about 70 seconds after Home it freezes the app, which then can't
+    react to a shake either. Opened again, the restore goes on by itself.
+    With only the screen off the app was not frozen (watched for 4 1/2
+    minutes). Real phones, whose makers add their own battery savers, have
+    not been measured.
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

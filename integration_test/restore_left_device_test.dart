@@ -1,17 +1,23 @@
 // What becomes of a restore onto a new phone when the app is left while the
-// files come back: does Android let it go on, and what ends it. Driven by
-// tool/restore_left_test.sh, which builds this file as the app itself,
-// leaves the app, and reads the "[restoreleft] …" lines (one a second, for
-// as long as the process runs). Needs the sync server at SYNC_SERVER, and
-// at SLOW_SERVER the same one behind a slow line, which the restore uses.
+// files come back: does Android let it go on, what is on screen on return,
+// and what ends it. Driven by tool/restore_left_test.sh, which builds this
+// file as the app itself, leaves the app, and reads the "[restoreleft] …"
+// lines (one a second, for as long as the process runs). Needs the sync
+// server at SYNC_SERVER, and at SLOW_SERVER the same one behind a slow line,
+// which the restore uses. The script says through the system property
+// debug.restoreleft which PIN is to be typed on the cover: "own" or "decoy"
+// (set from the start, the new vault also gets a decoy).
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
+import 'package:gesture_unlock/screens/setup_screen.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:integration_test/integration_test.dart';
@@ -23,7 +29,9 @@ import 'support/pins.dart';
 const syncServer = String.fromEnvironment('SYNC_SERVER');
 const slowServer = String.fromEnvironment('SLOW_SERVER');
 const files = int.fromEnvironment('FILES', defaultValue: 40);
-const newPin = 'new-phone1';
+const newPin = 'new-phone1', decoyPin = 'decoy-pin1';
+
+Future<String> asked() async => ('${(await Process.run('getprop', ['debug.restoreleft'])).stdout}').trim();
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -60,13 +68,9 @@ void main() {
       await t.pump();
     }
 
-    // Started again after the lock: the cover, and the PIN opens a vault
-    // with every file.
-    if (await VaultService().isSetUp()) {
-      app.main();
-      await waitFor(find.byKey(const Key('cover-title')));
-      say('cover pid=$pid');
-      // The hidden entrance does nothing until the app has read its state.
+    // In by the cover's hidden entrance, and [pin] at the lock screen.
+    Future<void> type(String pin) async {
+      // The entrance does nothing until the app has read its state.
       for (var tries = 0; tries < 5 && find.text('Unlock').evaluate().isEmpty; tries++) {
         for (var i = 0; i < 3; i++) {
           await t.tap(find.byKey(const Key('cover-title')));
@@ -79,8 +83,23 @@ void main() {
         }
       }
       await waitFor(find.text('Unlock'), seconds: 5);
-      await typePin(t, newPin);
+      await typePin(t, pin);
       await t.tap(find.text('Unlock'));
+      say('typed $pin');
+    }
+
+    // Started again after the lock: the cover (or, after a decoy's PIN on
+    // the cover over a restore, the lock screen), and a PIN opens a vault.
+    if (await VaultService().isSetUp()) {
+      app.main();
+      await waitFor(find.byType(MaterialApp));
+      await waitFor(find.byWidgetPredicate((w) => w is GalleryHomeScreen));
+      for (var i = 0; i < 10; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await t.pump();
+      }
+      say('started again pid=$pid at ${find.text('Unlock').evaluate().isEmpty ? 'the cover' : 'the lock screen'}');
+      await type(await asked() == 'decoy' ? decoyPin : newPin);
       await waitFor(find.byTooltip('Lock'));
       final vault = Provider.of<VaultService>(t.element(find.byType(Scaffold).first), listen: false);
       say('reopened files=${vault.session!.entries.length} of $files');
@@ -125,17 +144,27 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await t.pump();
     }
+    if (await asked() == 'decoy') await vault.session!.createDecoy(pin: pb(decoyPin));
+    final unlock = Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false);
     say('coming back pid=$pid files=${vault.session?.entries.length}');
     // The test asks for no more frames (none come while the app is away):
     // the app draws its own, as it would without a test.
     binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
     final watch = Stopwatch()..start();
+    var typed = false;
     while (vault.isUnlocked && watch.elapsed < const Duration(minutes: 14)) {
       await Future<void>.delayed(const Duration(seconds: 1));
+      final here = binding.lifecycleState == AppLifecycleState.resumed;
+      if (here && unlock.isCovered && !typed && (await asked()).isNotEmpty) {
+        typed = true;
+        await type(await asked() == 'decoy' ? decoyPin : newPin);
+      }
       final texts = find.byKey(const Key('setup-progress')).evaluate();
       say('t=${watch.elapsed.inSeconds} files=${vault.session?.entries.length} busy=${vault.isBusy} '
-          'open=${vault.isUnlocked} app=${binding.lifecycleState?.name} '
-          'phones=${find.byKey(const Key('phones-later')).evaluate().isNotEmpty} '
+          'open=${vault.isUnlocked} covered=${unlock.isCovered} app=${binding.lifecycleState?.name} '
+          // Without a frame, what was drawn last.
+          'sees=${find.byType(GalleryHomeScreen).evaluate().isNotEmpty ? 'cover' : ''}'
+          '${find.byType(SetupScreen).evaluate().isNotEmpty ? 'restore' : ''} '
           'says="${texts.isEmpty ? '' : (texts.first.widget as Text).data}"');
     }
     say('locked t=${watch.elapsed.inSeconds}');

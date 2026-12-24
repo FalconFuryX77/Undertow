@@ -48,7 +48,7 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
-| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. Leaving the app during a restore from the backup does not cut it off: the vault stays open, its keys in memory, until the restore ends, and then locks if the app is still away. **Until then whoever opens the app finds the vault open, without the PIN.** A hard shake still locks at once with the app on screen; whether Android passes on a shake while the app is in the background has not been checked |
+| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. **A restore from the backup is the exception:** leaving the app and inactivity then only put the cover over the vault, which needs the PIN as ever, and it locks when the restore ends. Until then its keys stay in memory (§3, A3). A hard shake still locks |
 
 **Residual risk:** someone who watches you open the vault, or who knows this
 app, isn't fooled by the cover. That's what the decoy (A2) is for.
@@ -178,6 +178,23 @@ after forcing an unlock of the phone itself, with time and tools.
   whether memory freed by the ended process can still be read before
   Android reuses it, by an attacker able to read the phone's physical
   memory; nobody has tried a memory dump of this app.
+- **During a restore from the backup, leaving the app is not a lock.** A
+  lock would cut the restore off, so the cover comes over the open vault
+  instead. The person holding the phone sees a locked vault, but its keys
+  stay in the app's memory until the restore ends, and an attacker who can
+  read that memory gets them. How long that is depends on Android: on an
+  emulator with Android 16 the app lost its network about 6 seconds after
+  it was left and was frozen after about 70, so a restore left alone does
+  not end but waits, **with the keys in memory, for as long as Android keeps
+  the frozen app**. Nothing inside the app can end that: a frozen app runs
+  no timer and sees no shake. A hard shake before that, or once the app is
+  open again (also on the cover), stops the restore, wipes the keys and ends
+  the process. If the restore ends under the cover with the app on screen,
+  the keys are wiped at once, and the process ends when the app is left. A
+  decoy's PIN on that cover ends the process before the decoy can be
+  opened, so the two vaults are never in one process; it has to be typed a
+  second time. **Somebody who watches that, and knows this app, can tell**
+  that the first PIN was not the one of the vault being restored.
 - A lock does not wait for a long copy: moving the vault out stops at once
   and deletes its partial copy, an export stops within about a megabyte and
   deletes its partial decrypted copy before the lock completes, and an
