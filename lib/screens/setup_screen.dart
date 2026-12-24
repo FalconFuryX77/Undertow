@@ -187,7 +187,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// Completes setup, and brings the backed-up files into [session]. Goes on
-  /// if the app is left meanwhile. Can be repeated after a failure; files
+  /// under the cover if the app is left meanwhile. Can be repeated after a failure; files
   /// already restored aren't fetched again.
   Future<void> _runRestore(VaultSession session) async {
     final vault = context.read<VaultService>();
@@ -201,7 +201,6 @@ class _SetupScreenState extends State<SetupScreen> {
       _progressText = Tx.findingYourBackup;
     });
     void progress(int done, int total, String title) {
-      unlock.onUserActivity();
       if (!mounted) return;
       setState(() {
         _progress = total == 0 ? 1 : done / total;

@@ -226,7 +226,8 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// Runs a long backup operation with the progress bar, keeping the vault
-  /// from auto-locking meanwhile. [restore]: also if the app is left.
+  /// from auto-locking meanwhile. [restore]: it goes on under the cover if
+  /// the app is left or not touched.
   Future<T?> _withProgress<T>(String start, Future<T> Function(void Function(int, int, String)) op,
       {bool restore = false}) async {
     final vault = context.read<VaultService>();
@@ -239,7 +240,7 @@ class _BackupScreenState extends State<BackupScreen> {
     });
     try {
       return await (restore ? unlock.whileRestoring<T> : vault.whileBusy<T>)(() => op((done, total, title) {
-            unlock.onUserActivity();
+            if (!restore) unlock.onUserActivity();
             if (!mounted) return;
             setState(() {
               _progressValue = total == 0 ? 1 : done / total;

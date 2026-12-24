@@ -186,6 +186,20 @@ class MainActivity : FlutterActivity() {
         mainHandler.postDelayed(::die, 3000)
     }
 
+    /** Dart asked for the PIN screen, not the cover, once the app is back. */
+    private var comeBackAt = false
+
+    /** This process is the one that was asked for. */
+    private var cameBackAt = false
+
+    override fun onSaveInstanceState(outState: android.os.Bundle) {
+        super.onSaveInstanceState(outState)
+        // Kept by the system in memory, not on disk. The time: only for the
+        // start that follows at once, not one hours later (left with Home
+        // while ReopenActivity was showing).
+        if (ending && comeBackAt) outState.putLong("at", android.os.SystemClock.elapsedRealtime())
+    }
+
     private fun die() {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
@@ -239,6 +253,8 @@ class MainActivity : FlutterActivity() {
         // A locked-upload job stored before the classes moved package.
         Thread { Outbox.refreshJob(applicationContext) }.start()
         super.onCreate(savedInstanceState)
+        val at = savedInstanceState?.getLong("at", 0L) ?: 0L
+        cameBackAt = at > 0 && android.os.SystemClock.elapsedRealtime() - at in 0..10_000
         alive = true
         if (jobAfterFinish) finish()
     }
@@ -399,6 +415,15 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "comeBackAt" -> {
+                    comeBackAt = true
+                    result.success(null)
+                }
+                "cameBackAt" -> {
+                    result.success(cameBackAt)
+                    cameBackAt = false
+                }
+                "leave" -> result.success(moveTaskToBack(true))
                 "endProcess" -> {
                     result.success(true)
                     // After the reply has gone out, so Dart isn't left waiting.

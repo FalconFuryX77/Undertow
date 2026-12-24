@@ -27,6 +27,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   String? _error;
   String? _progress;
   bool _busy = false;
+  bool _restoring = false;
 
   @override
   void initState() {
@@ -35,18 +36,21 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   }
 
   /// Runs [op] with the vault kept from auto-locking, showing progress.
-  /// [restore]: also if the app is left.
+  /// [restore]: it goes on under the cover if the app is left or not
+  /// touched. Until it ends there is no going back from here, so that nothing
+  /// else of the vault is open under the cover.
   Future<T?> _run<T>(String start, Future<T> Function(void Function(int, int, String)) op, {bool restore = false}) async {
     final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
     setState(() {
       _busy = true;
+      _restoring = restore;
       _error = null;
       _progress = start;
     });
     try {
       return await (restore ? unlock.whileRestoring<T> : vault.whileBusy<T>)(() => op((done, total, _) {
-            unlock.onUserActivity();
+            if (!restore) unlock.onUserActivity();
             if (mounted && total > 0) setState(() => _progress = '$start ${(done * 100 / total).round()}%');
           }));
     } catch (e) {
@@ -55,7 +59,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     } finally {
       if (mounted) {
         setState(() {
-          _busy = false;
+          _busy = _restoring = false;
           _progress = null;
         });
       }
@@ -158,84 +162,87 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final files = _files;
-    return Scaffold(
-      appBar: AppBar(
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_rounded, size: 22),
-          tooltip: 'Back',
-          onPressed: _busy ? null : () => Navigator.pop(context),
+    return PopScope(
+      canPop: !_restoring,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back_rounded, size: 22),
+            tooltip: 'Back',
+            onPressed: _busy ? null : () => Navigator.pop(context),
+          ),
+          title: const Text('Version history'),
         ),
-        title: const Text('Version history'),
-      ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (_progress != null) ...[
-            const LinearProgressIndicator(minHeight: 2),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(Ui.gutter, 10, Ui.gutter, 4),
-              child: Text(_progress!, style: Ui.data()),
-            ),
-          ],
-          if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(Ui.gutter),
-              child: Text(_error!, style: Ui.detail(color: Ui.alert)),
-            ),
-          Expanded(
-            child: files == null
-                ? const SizedBox.shrink()
-                : files.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.fromLTRB(Ui.gutter, 32, Ui.gutter, 0),
-                        child: Text(Tx.nothingHasBeenBackedUpYet, style: Ui.heading()),
-                      )
-                    : ListView.separated(
-                        key: const Key('history-list'),
-                        padding: const EdgeInsets.only(bottom: 24),
-                        itemCount: files.length,
-                        separatorBuilder: (_, _) => const Divider(indent: Ui.gutter),
-                        itemBuilder: (_, k) {
-                          final f = files[k];
-                          return UiEnter(
-                            index: k,
-                            child: Theme(
-                              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-                              child: ExpansionTile(
-                                key: Key('history-${f.fileId}'),
-                                tilePadding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
-                                iconColor: Ui.ink2,
-                                collapsedIconColor: Ui.ink3,
-                                title: Text(f.title, style: Ui.body()),
-                                subtitle: Text(
-                                  '${f.versions.length} ${f.versions.length == 1 ? 'version' : 'versions'}'
-                                  '${f.deleted ? ' · deleted' : ''}',
-                                  style: Ui.data(color: f.deleted ? Ui.signal : Ui.ink3),
-                                ),
-                                children: [
-                                  for (var i = 0; i < f.versions.length; i++) _version(f, f.versions[i], i),
-                                  if (f.deleted && !f.inVault && f.versions.any((v) => v.available))
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(left: Ui.gutter + 8),
-                                        child: TextButton(
-                                          key: Key('remove-now-${f.fileId}'),
-                                          onPressed: _busy ? null : () => _removeNow(f),
-                                          child: Text(Tx.removeFromTheBackupNow,
-                                              style: TextStyle(color: Ui.alert)),
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_progress != null) ...[
+              const LinearProgressIndicator(minHeight: 2),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(Ui.gutter, 10, Ui.gutter, 4),
+                child: Text(_progress!, style: Ui.data()),
+              ),
+            ],
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(Ui.gutter),
+                child: Text(_error!, style: Ui.detail(color: Ui.alert)),
+              ),
+            Expanded(
+              child: files == null
+                  ? const SizedBox.shrink()
+                  : files.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.fromLTRB(Ui.gutter, 32, Ui.gutter, 0),
+                          child: Text(Tx.nothingHasBeenBackedUpYet, style: Ui.heading()),
+                        )
+                      : ListView.separated(
+                          key: const Key('history-list'),
+                          padding: const EdgeInsets.only(bottom: 24),
+                          itemCount: files.length,
+                          separatorBuilder: (_, _) => const Divider(indent: Ui.gutter),
+                          itemBuilder: (_, k) {
+                            final f = files[k];
+                            return UiEnter(
+                              index: k,
+                              child: Theme(
+                                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                                child: ExpansionTile(
+                                  key: Key('history-${f.fileId}'),
+                                  tilePadding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
+                                  iconColor: Ui.ink2,
+                                  collapsedIconColor: Ui.ink3,
+                                  title: Text(f.title, style: Ui.body()),
+                                  subtitle: Text(
+                                    '${f.versions.length} ${f.versions.length == 1 ? 'version' : 'versions'}'
+                                    '${f.deleted ? ' · deleted' : ''}',
+                                    style: Ui.data(color: f.deleted ? Ui.signal : Ui.ink3),
+                                  ),
+                                  children: [
+                                    for (var i = 0; i < f.versions.length; i++) _version(f, f.versions[i], i),
+                                    if (f.deleted && !f.inVault && f.versions.any((v) => v.available))
+                                      Align(
+                                        alignment: Alignment.centerLeft,
+                                        child: Padding(
+                                          padding: const EdgeInsets.only(left: Ui.gutter + 8),
+                                          child: TextButton(
+                                            key: Key('remove-now-${f.fileId}'),
+                                            onPressed: _busy ? null : () => _removeNow(f),
+                                            child: Text(Tx.removeFromTheBackupNow,
+                                                style: TextStyle(color: Ui.alert)),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  const SizedBox(height: 8),
-                                ],
+                                    const SizedBox(height: 8),
+                                  ],
+                                ),
                               ),
-                            ),
-                          );
-                        },
-                      ),
-          ),
-        ],
+                            );
+                          },
+                        ),
+            ),
+          ],
+        ),
       ),
     );
   }
