@@ -723,30 +723,9 @@ class VaultContainer {
     try {
       final keys = await session._derive(pin);
       try {
-        final hit = await session._findPinRecord(keys);
-        // Always looked for, so that every guess costs the same.
-        final duress = await session._findDuressSlot(keys);
-        if (duress != null) CryptoPrimitives.wipe(duress.$2);
+        final hit = await session._lookUp(keys, onNoMatch);
         if (hit == null) {
-          if (duress != null) {
-            keys.wipe();
-            await session.close();
-            throw const DuressPinEntered();
-          }
-          if (onNoMatch != null) {
-            // A stop code set before or after the upgrade: either tag.
-            for (final kek in keys.all) {
-              try {
-                await onNoMatch(await VaultSession.stopTagFor(kek));
-              } catch (_) {}
-            }
-          }
-          keys.wipe();
           await session.close();
-          // Only the pre-3.4 key could be tried: whether this PIN opens a
-          // slot under the current key can't be known. An error, not "no".
-          final unknown = session._hwUnknown;
-          if (unknown != null) throw unknown;
           return null;
         }
         if (hit.rewrite && !crypto.legacyWrites && session._hwUnknown == null) {
@@ -769,6 +748,29 @@ class VaultContainer {
     } catch (_) {
       await session.close();
       rethrow;
+    }
+  }
+
+  /// The record of the vault that [pin] opens; null if it opens none. For
+  /// the cover over a vault that a restore keeps open: nothing is opened or
+  /// written, no vault key is kept, and the open session is not asked (it
+  /// may be in the middle of a write that waits for the server). Otherwise
+  /// like [unlockWithPin]: a guess costs the same, a duress PIN throws
+  /// [DuressPinEntered], and [onNoMatch] gets the stop tag.
+  Future<int?> recordOf(Uint8List pin, {Future<void> Function(Uint8List stopTag)? onNoMatch}) async {
+    final reader = await _openSession(pieces: false);
+    try {
+      final keys = await reader._derive(pin);
+      try {
+        final hit = await reader._lookUp(keys, onNoMatch);
+        if (hit == null) return null;
+        CryptoPrimitives.wipe(hit.vk);
+        return hit.record;
+      } finally {
+        keys.wipe();
+      }
+    } finally {
+      await reader.close();
     }
   }
 
@@ -2570,6 +2572,30 @@ class VaultSession {
       }
     }
     return hit;
+  }
+
+  /// One guess at the lock screen: [_findPinRecord], and what a PIN that
+  /// opens nothing means instead (see [VaultContainer.unlockWithPin]).
+  Future<_PinHit?> _lookUp(PinKeys keys, Future<void> Function(Uint8List stopTag)? onNoMatch) async {
+    final hit = await _findPinRecord(keys);
+    // Always looked for, so that every guess costs the same.
+    final duress = await _findDuressSlot(keys);
+    if (duress != null) CryptoPrimitives.wipe(duress.$2);
+    if (hit != null) return hit;
+    if (duress != null) throw const DuressPinEntered();
+    if (onNoMatch != null) {
+      // A stop code set before or after the upgrade: either tag.
+      for (final kek in keys.all) {
+        try {
+          await onNoMatch(await VaultSession.stopTagFor(kek));
+        } catch (_) {}
+      }
+    }
+    // Only the pre-3.4 key could be tried: whether this PIN opens a slot
+    // under the current key can't be known. An error, not "no".
+    final unknown = _hwUnknown;
+    if (unknown != null) throw unknown;
+    return null;
   }
 
   /// Writes [record]'s PIN slot without a moment where neither the old nor
