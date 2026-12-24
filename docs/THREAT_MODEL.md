@@ -174,15 +174,24 @@ after forcing an unlock of the phone itself, with time and tools.
   next opened. The hidden recorder runs in a process of its own that is
   only ever given the vault's public key, and carries on. Checked on an
   emulator (`tool/lock_process_test.sh`): the main process is gone within
-  seconds of each kind of lock, the recorder's process stays. Not checked:
-  whether memory freed by the ended process can still be read before
-  Android reuses it, by an attacker able to read the phone's physical
-  memory; nobody has tried a memory dump of this app.
+  seconds of each kind of lock, the recorder's process stays. (That test
+  locks a vault with nothing running; for the rest, see the next point.)
+  Not checked: whether memory freed by the ended process can still be read
+  before Android reuses it, by an attacker able to read the phone's
+  physical memory; nobody has tried a memory dump of this app.
 - A lock does not wait for a long copy: moving the vault out stops at once
   and deletes its partial copy, an export stops within about a megabyte and
   deletes its partial decrypted copy before the lock completes, and an
-  import stops at its next batch with nothing committed. Setting up a decoy
-  is the exception: a lock waits for it.
+  import stops at its next batch with nothing committed. Nor does it wait
+  for the backup server: fetching an item back and restoring a backup drop
+  their connection at once, whatever the server or the line does, and keep
+  nothing of the item under way (tests on a computer, with a server that
+  stops answering, drips or refuses in the middle of a piece). An upload
+  does not hold a lock up either (tested with a server that stops
+  answering). What a lock does wait for is work already begun on the
+  phone's own storage: a save, overwriting the place of a deleted file
+  (longer the larger the file), rebuilding a storage shell, setting up a
+  decoy. Until that ends, the keys stay in memory.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
 - **Storage shells** (Stage 4e), when a vault has grown past its main
@@ -412,6 +421,7 @@ the 256-bit path in the URL they can't read from it.
 | Hidden recorder visible to other apps | While armed with the screen off, the recorder holds an active media session. Apps with notification access (smartwatch companions, automation apps) can see it, and could start a recording with volume commands. |
 | Rollback guard | A rolled-back container is detected from a small state file kept beside it (sealed under the hardware binding). Rolling back the container *and* that file together isn't detected. |
 | Clipboard | Copy inside the vault stays in the vault's own clipboard, in the app's memory, and is dropped on lock. Text sent out with "Copy to phone" is marked sensitive and cleared after a minute or on lock, but a keyboard's own clipboard history may keep it. Text pasted in from outside stays on the phone's clipboard, and in any keyboard history, as it was. The recovery code can't be copied. |
+| Typed codes | Accessibility services can't read a recovery or transfer code where the app shows it, but they can where one is typed in (restoring a backup, moving a vault in, giving or checking the recovery code later): those are ordinary text fields, and the phone's keyboard app sees what is typed too. |
 | Backup accounts per vault (by design) | Each vault that backs up has its own account, so whoever runs the server can count them (from the same address, unless over Tor). Acceptable because the server is yours; nothing on the phone shows it, and a decoy's recovery code can only reach the decoy's account. See [SYNC_DESIGN.md §11](SYNC_DESIGN.md#11-decoys-and-sync). |
 | Pruning with several phones | Freeing up server space deletes pieces that only old versions used. If another phone backs up the same content at that very moment and finds those pieces still there, its new version can lose them; a restore then refuses that file (every file is checked end to end) rather than return it wrong. |
 | Conflicting edits | When two phones edit the same version of a note without seeing each other's edit, the later one by the phones' own (sealed) clocks is current; a phone whose clock runs ahead wins such conflicts. The other edit is kept in Version history as a conflict copy and is never pruned. |

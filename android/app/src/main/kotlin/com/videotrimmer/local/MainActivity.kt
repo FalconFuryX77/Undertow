@@ -213,8 +213,8 @@ class MainActivity : FlutterActivity() {
         // An erase that was interrupted (Stage 4d) is finished before
         // Flutter starts: the keys go now, before Dart could open the
         // container; the rest (overwriting it) carries on in the background.
-        // tool/erase_test hooks, debug builds only (run-as needs a debug build
-        // anyway): set up a phone to erase, or stop an erase right after the
+        // tool/erase_kill_test.sh hooks, debug builds only (run-as needs a debug
+        // build anyway): set up a phone to erase, or stop an erase right after the
         // keys and end the process, as a phone switched off at that moment.
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             when (intent?.getStringExtra(Tx.erasetest)) {

@@ -8,7 +8,9 @@
 //    switches (and back); every skin's icon is drawn, and timed; the
 //    chooser shows them.
 // Screenshots of the cover in each theme, every skin's icon and the chooser are saved
-// to /sdcard/Download/cover-shots-<time> (pull them, then delete them).
+// to /sdcard/Download/cover-shots-<time>. The run deletes that folder, its
+// own and no other, when it ends; to look at the pictures, run it with
+// --dart-define=KEEP_SHOTS=true, pull them and delete the folder yourself.
 //
 // Run: tool/device_test.sh integration_test/cover_device_test.dart emulator-5554
 import 'dart:convert';
@@ -84,6 +86,19 @@ void main() {
     final own = Directory('${dir.path}/cover_${DateTime.now().microsecondsSinceEpoch}')..createSync();
     svc = VaultService(storageDir: () async => own);
     unlock = UnlockProvider(vaultService: svc);
+  });
+
+  tearDownAll(() async {
+    final dir = Directory(shots);
+    if (const bool.fromEnvironment('KEEP_SHOTS') || !await dir.exists()) return;
+    try {
+      await dir.delete(recursive: true);
+      // ignore: avoid_print
+      print('[cover] $shots deleted');
+    } catch (e) {
+      // ignore: avoid_print
+      print('[cover] $shots not deleted: $e');
+    }
   });
 
   testWidgets('the trimmer still trims', (t) async {
