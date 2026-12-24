@@ -2,7 +2,7 @@
 // backup", and a single version from the history) go on when the app is
 // left: a lock would cut them off. The vault locks when they end, if the app
 // is still away. A panic lock stops them at once. (The restore at setup:
-// lock_at_setup_test.dart.)
+// lock_at_setup_test.dart. The cover meanwhile: cover_over_restore_test.dart.)
 @Timeout(Duration(minutes: 3))
 library;
 
@@ -207,7 +207,7 @@ void main() {
         await t.runAsync(front.stop);
       });
 
-      testWidgets('the app left and back before it has ended: the vault stays open', (t) async {
+      testWidgets('the app left and back before it has ended, and the PIN given: the vault stays open', (t) async {
         if (server == null) return markTestSkipped('python sync server not available');
         final hold = Completer<void>();
         final front = await start(t, hold);
@@ -215,6 +215,9 @@ void main() {
         await settle(t, 5);
         returnToApp(t);
         await settle(t, 5);
+        expect(unlock.isCovered, isTrue);
+        unawaited(unlock.verifyPin(pb(realPin)));
+        await until(t, () => unlock.state == AccessState.open, 'the PIN takes the cover away');
         hold.complete();
         await until(t, () => !vault.isBusy, 'it ends');
         await settle(t, 10);

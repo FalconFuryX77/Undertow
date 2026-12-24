@@ -21,7 +21,13 @@ class VaultRouteObserver extends NavigatorObserver {
   final List<Route<dynamic>> stack = [];
 
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.add(route);
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    // The first of a new navigator (the cover's comes and goes): nothing is
+    // told of the last one's end.
+    if (previousRoute == null) stack.clear();
+    stack.add(route);
+  }
+
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.remove(route);
   @override

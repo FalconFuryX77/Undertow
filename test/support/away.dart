@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/navigation/cover_layer.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -22,7 +23,10 @@ class CoverHome extends StatelessWidget {
 class RootedApp extends StatefulWidget {
   final VaultService vault;
   final Widget home;
-  const RootedApp({super.key, required this.vault, required this.home});
+
+  /// With the cover over a restore (CoverLayer).
+  final bool cover;
+  const RootedApp({super.key, required this.vault, required this.home, this.cover = false});
   @override
   State<RootedApp> createState() => _RootedAppState();
 }
@@ -48,6 +52,7 @@ class _RootedAppState extends State<RootedApp> {
         navigatorKey: rootNavigatorKey,
         scaffoldMessengerKey: rootMessengerKey,
         navigatorObservers: [vaultRoutes],
+        builder: widget.cover ? (_, child) => CoverLayer(child: child!) : null,
         home: widget.home,
       );
 }

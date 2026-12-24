@@ -185,7 +185,7 @@ void main() {
         ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
         ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
       ],
-      child: AppLifecycleScope(child: RootedApp(vault: vault, home: const SetupScreen())),
+      child: AppLifecycleScope(child: RootedApp(vault: vault, home: const SetupScreen(), cover: true)),
     ));
     await settle(t, 3);
   }
@@ -408,13 +408,20 @@ void main() {
         });
       }
 
-      testWidgets('the app left while $when, and back before it has ended: the vault opens', (t) async {
+      testWidgets('the app left while $when, and back before it has ended: the cover, and the PIN opens the vault', (t) async {
         if (server == null) return markTestSkipped('python sync server not available');
         final hold = Completer<void>();
         final front = await leftWhile(t, when, hold);
         returnToApp(t);
         await settle(t, 5);
         expect(vault.isUnlocked, isTrue, reason: 'coming back is not leaving: the restore is not cut off');
+        expect(unlock.isCovered, isTrue);
+        expect(unlock.state, AccessState.locked);
+        expect(find.byType(GalleryHomeScreen), findsOneWidget);
+        expect(find.byType(SetupScreen), findsNothing);
+        unawaited(unlock.verifyPin(pb(newPin)));
+        await until(t, () => find.byType(SetupScreen).evaluate().isNotEmpty, 'the PIN takes the cover away');
+        expect(find.byType(GalleryHomeScreen), findsNothing);
         hold.complete();
         await until(t, () => find.byKey(const Key('phones-later')).evaluate().isNotEmpty, 'asked about the old phone');
         await t.pumpAndSettle();

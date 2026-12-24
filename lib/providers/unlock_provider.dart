@@ -420,6 +420,7 @@ class UnlockProvider extends ChangeNotifier {
 
   Future<void> _onSuccessfulUnlock({bool announce = true}) async {
     await _authService.recordSuccess();
+    if (_covered) return; // left meanwhile, with a restore running into it
     state = AccessState.open;
     _coverUp = _endWhenLeft = false;
     _vibrateSuccess();

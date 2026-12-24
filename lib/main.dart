@@ -52,10 +52,14 @@ class SecretVaultApp extends StatelessWidget {
   final bool isSetupComplete;
   final VaultService vaultService;
 
+  /// Tests: its own, instead of a new one.
+  final UnlockProvider? unlock;
+
   const SecretVaultApp({
     super.key,
     required this.isSetupComplete,
     required this.vaultService,
+    this.unlock,
   });
 
   @override
@@ -65,7 +69,7 @@ class SecretVaultApp extends StatelessWidget {
         Provider<VaultService>.value(value: vaultService),
         Provider<AutoBackup>(create: (_) => AutoBackup(vaults: vaultService), dispose: (_, a) => a.dispose(), lazy: false),
         ChangeNotifierProvider(
-          create: (_) => UnlockProvider(vaultService: vaultService),
+          create: (_) => unlock ?? UnlockProvider(vaultService: vaultService),
         ),
         ChangeNotifierProvider(
           create: (_) => VaultProvider(vaultService: vaultService),
