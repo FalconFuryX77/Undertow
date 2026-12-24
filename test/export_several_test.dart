@@ -119,14 +119,15 @@ void main() {
   });
 
   test('a copy is on the list before its first byte is written', () async {
-    var asked = 0;
+    // Looked at after the export: a failure in here would only count as a
+    // copy that failed.
+    final wasListed = <bool>[];
     folder.onWrite = (copy, written) {
-      if (written > 0) return;
-      asked++;
-      expect(listed().map((r) => r.location), contains(copy.made!.location));
+      if (written == 0) wasListed.add(listed().any((r) => r.location == copy.made!.location));
     };
-    await provider.exportFiles([await put('a', 'a', noise(5, 1)), await put('b', 'b', noise(5, 2))], folder);
-    expect(asked, 2);
+    final r = await provider.exportFiles([await put('a', 'a', noise(5, 1)), await put('b', 'b', noise(5, 2))], folder);
+    expect(wasListed, [true, true]);
+    expect(r.every((x) => x.ok), isTrue);
   });
 
   test('Cancel ends it at once: the unfinished copy is deleted, the finished one stays and is listed', () async {
