@@ -594,7 +594,7 @@ class SyncEngine {
       } catch (e) {
         if (!isTransient(e) || attempt >= retry.maxAttempts) rethrow;
         _onDrop();
-        await Future<void>.delayed(backoff);
+        await api.pause(backoff);
         backoff = backoff * 2 > retry.maxBackoff ? retry.maxBackoff : backoff * 2;
       }
     }

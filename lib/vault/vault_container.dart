@@ -912,9 +912,24 @@ class VaultSession {
   /// (an export): [close] waits for them to stop and clean up.
   final Set<Future<void>> _running = {};
 
-  /// Called by [close] at once, to stop a long native copy that runs inside
-  /// one queue step (moving the vault out).
+  /// Called by [close] at once, to stop what a queue step waits for: a long
+  /// native copy (moving the vault out), or a server ([onClosing]).
   final Set<void Function()> _onAbort = {};
+
+  /// Has [abort] called as soon as the vault starts closing (at once if it
+  /// already has). For a write whose content comes from somewhere that may
+  /// keep it waiting, such as a server: [close] waits for that write, and
+  /// the keys stay in memory until it returns. [abort] must make the
+  /// waiting read fail. Returns what takes it back.
+  void Function() onClosing(void Function() abort) {
+    if (_closing || _closed) {
+      abort();
+      return () {};
+    }
+    void call() => abort(); // its own entry, even for the same [abort]
+    _onAbort.add(call);
+    return () => _onAbort.remove(call);
+  }
 
   VaultSession._(this._container, this._raf, this._salt);
 
@@ -1601,14 +1616,32 @@ class VaultSession {
     final n = max(1, (length / ContainerLayout.chunkPayload).ceil());
     final chunks = await _allocate(root, n);
     final fileKey = CryptoPrimitives.randomBytes(CryptoPrimitives.keyLen);
+    try {
+      await _fillChunks(chunks, fileKey, id, length, next, onProgress, abortOnLock: abortOnLock, preview: preview);
+    } catch (_) {
+      // Nothing was committed, and what was written can't be read again.
+      CryptoPrimitives.wipe(fileKey);
+      rethrow;
+    }
+    return (chunks, fileKey);
+  }
+
+  Future<void> _fillChunks(
+    List<int> chunks,
+    Uint8List fileKey,
+    String id,
+    int length,
+    FutureOr<Uint8List> Function(int seq) next,
+    void Function(double)? onProgress, {
+    required bool abortOnLock,
+    required bool preview,
+  }) async {
+    final n = chunks.length;
     for (var start = 0; start < n; start += _batch) {
       // A lock during a long import stops it here rather than keeping every
       // key in memory for minutes; nothing was committed, and the key goes.
       // (Saves and recordings, which are small, are allowed to finish.)
-      if (abortOnLock && _closing) {
-        CryptoPrimitives.wipe(fileKey);
-        throw StateError(Tx.vaultLockedDuringImport);
-      }
+      if (abortOnLock && _closing) throw StateError(Tx.vaultLockedDuringImport);
       final end = min(n, start + _batch);
       final plains = <Uint8List>[];
       final aads = <List<int>>[];
@@ -1618,10 +1651,7 @@ class VaultSession {
         // source that shrank or grew mid-import would otherwise be stored as
         // an entry that can never be read back.
         final expected = seq == n - 1 ? length - seq * ContainerLayout.chunkPayload : ContainerLayout.chunkPayload;
-        if (plain.length != expected) {
-          CryptoPrimitives.wipe(fileKey);
-          throw StateError('the file changed while it was being imported');
-        }
+        if (plain.length != expected) throw StateError('the file changed while it was being imported');
         plains.add(plain);
         aads.add(preview ? _aadPreview(id, seq, seq == n - 1) : _aadFile(id, seq, seq == n - 1));
       }
@@ -1637,7 +1667,6 @@ class VaultSession {
       onProgress?.call(end / n);
     }
     await _raf.flush();
-    return (chunks, fileKey);
   }
 
   Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length) async {

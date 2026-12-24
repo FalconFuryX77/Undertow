@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -17,7 +19,7 @@ Future<void> Function(
   VaultSession session,
   String id, {
   void Function(double)? onProgress,
-  bool Function()? cancelled,
+  Future<void>? stop,
 }) fetchOriginal = VaultSync().fetchBack;
 
 /// What the fetch action says: plainly, or, after the server failed to
@@ -56,7 +58,7 @@ class _FetchDialog extends StatefulWidget {
 class _FetchDialogState extends State<_FetchDialog> {
   double? _progress;
   String? _error;
-  bool _cancel = false;
+  Completer<void> _stop = Completer<void>();
   bool _running = false;
 
   @override
@@ -80,7 +82,7 @@ class _FetchDialogState extends State<_FetchDialog> {
       _running = true;
       _error = null;
       _progress = 0;
-      _cancel = false;
+      _stop = Completer<void>();
     });
     try {
       // A long fetch must not be cut short by the inactivity lock; a real
@@ -91,7 +93,7 @@ class _FetchDialogState extends State<_FetchDialog> {
             onProgress: (p) {
               if (mounted) setState(() => _progress = p);
             },
-            cancelled: () => _cancel,
+            stop: _stop.future,
           ));
       _leave(true);
     } on FetchCancelled {
@@ -125,7 +127,9 @@ class _FetchDialogState extends State<_FetchDialog> {
           if (_running)
             TextButton(
               key: const Key('fetch-cancel'),
-              onPressed: () => setState(() => _cancel = true),
+              onPressed: () {
+                if (!_stop.isCompleted) _stop.complete();
+              },
               child: const Text('Cancel'),
             )
           else ...[

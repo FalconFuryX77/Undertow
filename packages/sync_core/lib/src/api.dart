@@ -1,4 +1,5 @@
 import 'texts.g.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpClient, SecurityContext;
 import 'dart:typed_data';
@@ -17,6 +18,13 @@ class ApiException implements Exception {
   ApiException(this.status, this.body);
   @override
   String toString() => 'ApiException($status): $body';
+}
+
+/// The client was closed ([SyncApi.close]) while something waited for the
+/// server, or before it was asked. Not a dropped connection: nothing tries
+/// again.
+class ApiClosedException implements Exception {
+  const ApiClosedException();
 }
 
 /// Signed-message format shared with the server (server/app/security.py).
@@ -114,12 +122,42 @@ class SyncApi {
   /// server which phone this is and whether its vault is open.
   static const userAgent = 'okhttp/4.12.0';
 
-  Future<http.Response> _send(http.BaseRequest req) async {
-    req.headers['User-Agent'] = userAgent;
-    requests++;
-    if (req is http.Request) bytesSent += req.bodyBytes.length;
-    final streamed = await _http.send(req).timeout(timeout);
-    return http.Response.fromStream(streamed).timeout(timeout);
+  Future<http.Response> _send(http.BaseRequest req) => _untilClosed(() async {
+        req.headers['User-Agent'] = userAgent;
+        requests++;
+        if (req is http.Request) bytesSent += req.bodyBytes.length;
+        final streamed = await _http.send(req).timeout(timeout);
+        return http.Response.fromStream(streamed).timeout(timeout);
+      });
+
+  bool _closed = false;
+
+  /// What waits for the server now, or for the next try: how to end it.
+  final Set<void Function()> _waiting = {};
+
+  /// Runs [op], but waits for it no longer than until [close].
+  Future<T> _untilClosed<T>(Future<T> Function() op) {
+    if (_closed) return Future.error(const ApiClosedException());
+    final done = Completer<T>();
+    void cut() {
+      if (!done.isCompleted) done.completeError(const ApiClosedException());
+    }
+
+    _waiting.add(cut);
+    op().then((v) {
+      if (!done.isCompleted) done.complete(v);
+    }, onError: (Object e, StackTrace st) {
+      if (!done.isCompleted) done.completeError(e, st);
+    }).whenComplete(() => _waiting.remove(cut));
+    return done.future;
+  }
+
+  /// Waits [time] before the next try; [close] ends that wait too.
+  Future<void> pause(Duration time) {
+    late final Timer timer;
+    final over = Completer<void>();
+    timer = Timer(time, over.complete);
+    return _untilClosed(() => over.future).whenComplete(timer.cancel);
   }
 
   Future<Map<String, dynamic>> _json(String method, String path, {Object? body, Map<String, String>? headers, List<int>? raw, int expect = 200}) async {
@@ -537,5 +575,16 @@ class SyncApi {
     }
   }
 
-  void close() => _http.close();
+  /// Ends everything this client does, at once: an open request is dropped,
+  /// whatever the server or the line does, and so is the wait for a next
+  /// try. All of it, and anything asked from now on, throws
+  /// [ApiClosedException].
+  void close() {
+    _closed = true;
+    for (final cut in _waiting.toList()) {
+      cut();
+    }
+    _waiting.clear();
+    _http.close();
+  }
 }

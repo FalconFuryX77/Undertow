@@ -894,24 +894,39 @@ class VaultSync {
 
   /// Brings released item [id]'s original back from the backup into the
   /// vault, checked piece by piece and end to end, by its proof alone (no
-  /// history needed: allowed while an alarm stands). [cancelled] is asked
-  /// before each read; true stops it with nothing changed, as a lock does.
-  /// The item then stays full size for [KeepSettings.fetchedDays].
+  /// history needed: allowed while an alarm stands). The item then stays
+  /// full size for [KeepSettings.fetchedDays].
+  ///
+  /// When [stop] completes, it ends at once, whatever the server or the
+  /// line does ([FetchCancelled]), as it does at a lock; nothing changed.
   Future<void> fetchBack(
     VaultSession session,
     String id, {
     void Function(double)? onProgress,
-    bool Function()? cancelled,
+    Future<void>? stop,
   }) async {
     if (SealedSettings.isSealedItem(session, id)) throw SealedItemsException(sealedFetchMessage);
     final identity = _identity(session);
     await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
+    var stopped = false, started = false;
+    final unstarted = Completer<void>();
+    stop?.then((_) {
+      stopped = true;
+      api.close();
+      // Behind a running backup, there is nothing to end yet.
+      if (!started) unstarted.completeError(const FetchCancelled());
+    }).ignore();
     try {
-      await _exclusive(session, () async {
-        final engine = await _engine(api, identity, session);
-        await _fetchBackWith(session, engine, await identity.keys(), id, onProgress: onProgress, cancelled: cancelled);
-      });
+      final fetch = _untilLocked(session, api, () => _exclusive(session, () async {
+            started = true;
+            if (stopped) throw const FetchCancelled();
+            final engine = await _engine(api, identity, session);
+            await _fetchBackWith(session, engine, await identity.keys(), id, onProgress: onProgress);
+          }));
+      await Future.any([fetch, unstarted.future]);
+    } on ApiClosedException {
+      throw const FetchCancelled();
     } on IntegrityException catch (e) {
       await _raise(session, 'unserved', 1);
       throw SyncSetupException(BackupAlarm('unserved', 1, DateTime.now()).message, e);
@@ -947,7 +962,6 @@ class VaultSync {
     SyncKeys keys,
     String id, {
     void Function(double)? onProgress,
-    bool Function()? cancelled,
   }) async {
     final e = s.entryById(id);
     final rl = e?.released;
@@ -955,7 +969,6 @@ class VaultSync {
     final it = StreamIterator(engine.fetchReleased(ReleaseProof(rl.manifestId, rl.version, rl.mac, rl.size)));
     var pending = Uint8List(0);
     Future<Uint8List> read(int max) async {
-      if (cancelled?.call() == true) throw const FetchCancelled();
       if (pending.isEmpty) {
         if (!await it.moveNext()) return Uint8List(0);
         pending = it.current;
@@ -1217,6 +1230,26 @@ class VaultSync {
     return previous.then((_) => op()).whenComplete(done.complete);
   }
 
+  /// Runs [op], which brings something from the server into the vault. The
+  /// vault can't finish closing while a write of its own waits for the
+  /// server, and until then its keys are in memory: so a lock closes [api]
+  /// at once, whatever the server or the line does.
+  static Future<T> _untilLocked<T>(VaultSession s, SyncApi api, Future<T> Function() op) async {
+    var locked = false;
+    final done = s.onClosing(() {
+      locked = true;
+      api.close();
+    });
+    try {
+      return await op();
+    } on ApiClosedException {
+      if (locked) throw VaultSession.lockedDuring('import');
+      rethrow;
+    } finally {
+      done();
+    }
+  }
+
   /// Items, sizes, titles and edit times: what a backup has to catch up on.
   /// (Saving backup progress doesn't change it.)
   static String fingerprint(VaultSession s) => [
@@ -1392,7 +1425,8 @@ class VaultSync {
         _configKey: {'server': uri.toString(), 'identity': identity.toJson(), 'rpk': hex(await recoveryPublicKey(recoverySecret))},
         _torKey: tor ? true : null,
       });
-      return await _exclusive(session, () => _restore(api, identity, session, asOf: asOf, onProgress: onProgress));
+      return await _untilLocked(session, api,
+          () => _exclusive(session, () => _restore(api, identity, session, asOf: asOf, onProgress: onProgress)));
     } on ApiException catch (e) {
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
     } on SyncSetupException {
@@ -1424,10 +1458,10 @@ class VaultSync {
     await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
-      return await _exclusive(session, () async {
-        final exclude = {...excludeDevices, if (ignoreRevoked) ...await _revoked(api, identity)};
-        return _restore(api, identity, session, asOf: asOf, excludeDevices: exclude, onProgress: onProgress);
-      });
+      return await _untilLocked(session, api, () => _exclusive(session, () async {
+            final exclude = {...excludeDevices, if (ignoreRevoked) ...await _revoked(api, identity)};
+            return _restore(api, identity, session, asOf: asOf, excludeDevices: exclude, onProgress: onProgress);
+          }));
     } on IntegrityException catch (e, st) {
       return _alarmFor(session, e, st);
     } finally {
@@ -1505,7 +1539,7 @@ class VaultSync {
         await VaultJournalStore(session).save(j);
         restored++;
       } catch (e) {
-        if (!session.isOpen) rethrow;
+        if (!session.isOpen || e is ApiClosedException) rethrow;
         failed.add(f.fileId);
       }
     }
@@ -1611,26 +1645,26 @@ class VaultSync {
     await _prepareTor(session);
     final api = _api(_server(session), tor: usesTor(session), timeout: const Duration(seconds: 30));
     try {
-      return await _exclusive(session, () async {
-        final engine = await _engine(api, identity, session);
-        final m = await engine.manifestOf(version.manifestId);
-        if (m.isSealed) throw SealedItemsException(sealedFetchMessage);
-        final meta = Map<String, dynamic>.from(m.meta);
-        final t = version.time.toLocal();
-        String two(int n) => n.toString().padLeft(2, '0');
-        final title = '${meta['title'] ?? file.title} '
-            '(${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}.${two(t.minute)})';
-        final now = DateTime.now().toIso8601String();
-        await _import(engine, session, m, VaultItem.fromMap({
-          ...meta,
-          'id': const Uuid().v4(),
-          'title': title,
-          'createdAt': now,
-          'updatedAt': now,
-          'content': null,
-        }));
-        return title;
-      });
+      return await _untilLocked(session, api, () => _exclusive(session, () async {
+            final engine = await _engine(api, identity, session);
+            final m = await engine.manifestOf(version.manifestId);
+            if (m.isSealed) throw SealedItemsException(sealedFetchMessage);
+            final meta = Map<String, dynamic>.from(m.meta);
+            final t = version.time.toLocal();
+            String two(int n) => n.toString().padLeft(2, '0');
+            final title = '${meta['title'] ?? file.title} '
+                '(${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}.${two(t.minute)})';
+            final now = DateTime.now().toIso8601String();
+            await _import(engine, session, m, VaultItem.fromMap({
+              ...meta,
+              'id': const Uuid().v4(),
+              'title': title,
+              'createdAt': now,
+              'updatedAt': now,
+              'content': null,
+            }));
+            return title;
+          }));
     } on ApiException catch (e) {
       if (e.status == 404) throw SyncSetupException('That version is no longer on the server.', e);
       throw SyncSetupException('The server answered with an error (${e.status}).', e);
@@ -2471,7 +2505,7 @@ class VaultSync {
       final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
       ({int released, int bytes, int fetched}) kept = (released: 0, bytes: 0, fetched: 0);
       try {
-        kept = await _keepLess(session, engine, keys);
+        kept = await _untilLocked(session, api, () => _keepLess(session, engine, keys));
       } on IntegrityException {
         rethrow;
       } catch (e) {
