@@ -3,6 +3,26 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Exporting several items (unreleased)
+
+- Several items can be exported at once: long-press an item in the vault
+  (or its menu, Select), pick others, and export them into one folder chosen
+  in Android's own folder picker, with progress and Cancel. Each copy is
+  byte for byte what the vault holds, whatever its size.
+- It asks for the vault's PIN first. (Exporting a single item asks for
+  none, as before.)
+- Each copy is read back when it is complete. One whose size or SHA-256
+  differs is deleted, and the report names it.
+- Nothing is overwritten: a name that is taken gets " (2)" and so on.
+- Each copy is listed under "What I exported" before it is written. A lock
+  or Cancel stops at once and deletes the copy being written; the finished
+  ones stay and are listed.
+- Items whose full size is only in the backup are left out unless you
+  choose to fetch them first. Notes are left out. Both are said beforehand.
+- Checked on an emulator with Android 16, through its folder picker
+  (`tool/export_several_test.sh`). Not tried: an SD card, or a folder that
+  a cloud app offers.
+
 ## A lock while something is still running (unreleased)
 
 - **security** The check that notices an older copy of the vault file put

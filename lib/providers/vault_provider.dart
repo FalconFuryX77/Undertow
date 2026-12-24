@@ -22,6 +22,57 @@ class PreviewTooLargeException implements Exception {
   PreviewTooLargeException(this.bytes);
 }
 
+/// How an export of several items is getting on.
+class ExportProgress {
+  /// Which of them it is at: 1 for the first.
+  final int number;
+  final int of;
+  final VaultItem item;
+
+  /// How much of all of it has been written (0..1).
+  final double done;
+
+  /// This one is written, and being read back.
+  final bool checking;
+  const ExportProgress({required this.number, required this.of, required this.item, required this.done, required this.checking});
+}
+
+/// What became of one item of an export of several.
+class ExportResult {
+  final VaultItem item;
+
+  /// Null: exported, and the copy is the same.
+  final Object? error;
+
+  /// The copy failed and could not be deleted: it is still listed.
+  final bool left;
+  const ExportResult(this.item, {this.error, this.left = false});
+
+  bool get ok => error == null;
+}
+
+/// Passes a copy on and says how much of it has been written.
+class _Counted implements ExportSink {
+  final ExportSink _to;
+  final void Function(int written) _report;
+  int _written = 0;
+  _Counted(this._to, this._report);
+
+  @override
+  Future<void> open() => _to.open();
+  @override
+  Future<void> write(Uint8List bytes) async {
+    final n = bytes.length; // the sink may wipe them
+    await _to.write(bytes);
+    _report(_written += n);
+  }
+
+  @override
+  Future<void> close() => _to.close();
+  @override
+  Future<void> discard() => _to.discard();
+}
+
 /// Reactive view over the unlocked vault session.
 class VaultProvider extends ChangeNotifier {
   final VaultService _vault;
@@ -620,6 +671,108 @@ class VaultProvider extends ChangeNotifier {
           onFailed: () => ExportLog.remove(session, record.id),
         ));
     return true;
+  }
+
+  /// Writes a decrypted copy of each of [items] into [folder], one after
+  /// another, each exactly as it is stored, and checks it by reading it
+  /// back. Only call it on explicit user request, as [exportFile].
+  ///
+  /// Each copy is listed (see [ExportLog]) before its first byte. One that
+  /// fails, or turns out not to be the same, is deleted and taken off the
+  /// list; if it can't be deleted it stays listed, and [ExportResult.left]
+  /// says so. The rest go on.
+  ///
+  /// A lock, or [stop] completing, ends it at once: the copy being written
+  /// is deleted (before the lock completes), those finished stay and are
+  /// listed. Items without their full size on this phone, and notes, are
+  /// refused one by one with [NoFileDataException].
+  Future<List<ExportResult>> exportFiles(
+    List<VaultItem> items,
+    ExportFolder folder, {
+    void Function(ExportProgress progress)? onProgress,
+    Future<void>? stop,
+  }) async {
+    final session = _session;
+    final results = <ExportResult>[];
+    FolderCopy? running;
+    var ended = false;
+    void end() {
+      ended = true;
+      running?.stop();
+    }
+
+    unawaited(stop?.then((_) => end()));
+    final locked = _vault.onLocked.listen((_) => end());
+    var total = 0, before = 0;
+    for (final i in items) {
+      total += session.entryById(i.id)?.byteLength ?? 0;
+    }
+    try {
+      await _vault.whileBusy(() async {
+        final taken = {for (final n in await folder.names()) n.toLowerCase()};
+        for (final (n, item) in items.indexed) {
+          if (ended) break;
+          final entry = session.entryById(item.id);
+          if (entry == null || entry.fileKey == null) {
+            results.add(ExportResult(item, error: NoFileDataException(item.id)));
+            continue;
+          }
+          void report(int written) => onProgress?.call(ExportProgress(
+                number: n + 1,
+                of: items.length,
+                item: item,
+                done: total == 0 ? 0 : (before + written) / total,
+                checking: written == entry.byteLength,
+              ));
+          report(0);
+          final copy = running = folder.copy(ExportNames.free(item.title, taken));
+          final id = _uuid.v4();
+          try {
+            await session.exportTo(
+              entry,
+              _Counted(copy, report),
+              before: () async {
+                await copy.create();
+                try {
+                  await ExportLog.add(
+                    session,
+                    ExportRecord(
+                      id: id,
+                      location: copy.made!.location,
+                      title: copy.made!.name,
+                      at: DateTime.now(),
+                      size: entry.byteLength,
+                      item: item.id,
+                    ),
+                  );
+                } catch (_) {
+                  await copy.discard(); // still empty
+                  rethrow;
+                }
+              },
+              // Not deleted: then it must stay on the list.
+              onFailed: () async {
+                if (copy.removed) await ExportLog.remove(session, id);
+              },
+            );
+            results.add(ExportResult(item));
+          } catch (e) {
+            final left = copy.made != null && !copy.removed;
+            if (!ended || left) results.add(ExportResult(item, error: e, left: left));
+          }
+          before += entry.byteLength;
+        }
+      });
+    } finally {
+      await locked.cancel();
+    }
+    // Nothing of this vault's is in it: the app needn't keep the folder.
+    if (session.isOpen && !ExportLog.records(session).any((r) => r.location.startsWith('${folder.location}/'))) {
+      try {
+        await folder.release();
+      } catch (_) {}
+    }
+    return results;
   }
 
   Future<void> deleteItem(VaultItem item) async {

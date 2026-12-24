@@ -2,11 +2,15 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../navigation/vault_routes.dart';
+import '../providers/unlock_provider.dart';
+import '../services/vault_service.dart';
 import '../theme/app_fonts.dart';
 import '../theme/pin_pad.dart';
 import '../theme/ui.dart';
+import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
 
 /// Asks for the open vault's PIN, on the app's keypad. Returns the PIN as
@@ -28,6 +32,39 @@ Future<Uint8List?> askNewPin(
       context: context,
       builder: (_) => _NewPinDialog(title: title, hint: hint, minLength: minLength, allowRemove: allowRemove),
     );
+
+/// Asks for the PIN of the vault that is open; whether it was typed. An open
+/// vault proves only that someone, or an app driving the screen, has it
+/// open; changing the PIN, the decoy or the duress PIN, copying the whole
+/// vault out or exporting much of it needs the person who knows it. Any
+/// other PIN is refused like a wrong one at the lock screen, and counts
+/// towards a lockout the same way.
+Future<bool> typedOwnPin(BuildContext context) async {
+  final session = context.read<VaultService>().session;
+  if (session == null) return false;
+  final pin = await askCurrentPin(context);
+  if (pin == null) return false;
+  if (!context.mounted) {
+    CryptoPrimitives.wipe(pin);
+    return false;
+  }
+  final bool ok;
+  try {
+    ok = await session.isOwnPin(pin);
+  } catch (_) {
+    return false; // the vault locked while the PIN was being checked
+  } finally {
+    CryptoPrimitives.wipe(pin);
+  }
+  if (!context.mounted) return false;
+  if (!ok) {
+    await context.read<UnlockProvider>().registerRefusedPin();
+    if (context.mounted) {
+      sayInVault(context, const SnackBar(backgroundColor: Ui.alert, content: Text('Not recognised.')));
+    }
+  }
+  return ok;
+}
 
 class _CurrentPinDialog extends StatefulWidget {
   const _CurrentPinDialog();

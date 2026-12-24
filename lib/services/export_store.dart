@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -133,6 +135,197 @@ class SafExportSink implements ExportSink {
     final h = _handle;
     _handle = null;
     await _ch.invokeMethod('discard', {'handle': h, 'uri': location});
+  }
+}
+
+// ─── Several at once, into one folder ─────────────────────────────
+
+/// A finished copy, read back, was not what had been written.
+class ExportDiffers implements Exception {
+  const ExportDiffers();
+  @override
+  String toString() => 'the copy is not the same as the original';
+}
+
+/// An export the user stopped.
+class ExportStopped implements Exception {
+  const ExportStopped();
+  @override
+  String toString() => 'stopped';
+}
+
+/// A folder outside the vault that several copies go into.
+abstract class ExportFolder {
+  /// How the vault remembers it: the beginning of its copies' locations.
+  String get location;
+
+  /// The names of what is in it now.
+  Future<List<String>> names();
+
+  /// A copy to be made in it, called [name].
+  FolderCopy copy(String name);
+
+  /// None of the vault's copies is left in it: the app lets go of it.
+  Future<void> release();
+}
+
+/// One copy in an [ExportFolder]. [create] makes it, empty, so that the
+/// vault can list it before a byte is written. [close] also reads it back
+/// and throws [ExportDiffers] if it is not what was written.
+abstract class FolderCopy implements ExportSink {
+  /// Where it is and what it is called there. Null before [create].
+  ({String location, String name})? get made;
+
+  Future<void> create();
+
+  /// Ends it now, whatever it is doing: the next [write] fails, or [close].
+  void stop();
+
+  /// Whether it is gone, after [discard].
+  bool get removed;
+}
+
+/// A folder picked with Android's folder picker.
+class SafExportFolder implements ExportFolder {
+  static const MethodChannel _ch = MethodChannel('app.media/out');
+
+  @override
+  final String location;
+  const SafExportFolder(this.location);
+
+  /// Asks for a folder; null if the user cancelled. [initial]: where the
+  /// picker opens (tests).
+  static Future<ExportFolder?> pick({String? initial}) async {
+    final uri = await _ch.invokeMethod<String>('pickFolder', {'initial': initial});
+    return uri == null ? null : SafExportFolder(uri);
+  }
+
+  /// The folder the copy at [location] was put into, if it was one of
+  /// several exported at once. (A document in a picked folder has an
+  /// address of the form `…/tree/<folder>/document/<document>`.)
+  static String? of(String location) =>
+      RegExp(r'^(content://[^/]+/tree/[^/]+)/document/').firstMatch(location)?.group(1);
+
+  /// After copies were taken off the list: lets go of the folder that
+  /// [location] was in, unless one of the copies still listed is in it too.
+  static Future<void> releaseIfEmpty(String location, Iterable<ExportRecord> left) async {
+    final folder = of(location);
+    if (folder == null || left.any((r) => of(r.location) == folder)) return;
+    try {
+      await SafExportFolder(folder).release();
+    } catch (_) {} // Android keeps the permission: a name in its list, no more
+  }
+
+  @override
+  Future<List<String>> names() async => await _ch.invokeListMethod<String>('names', {'folder': location}) ?? const [];
+
+  @override
+  FolderCopy copy(String name) => _SafFolderCopy(location, name);
+
+  @override
+  Future<void> release() => _ch.invokeMethod('releaseFolder', {'folder': location});
+}
+
+class _SafFolderCopy implements FolderCopy {
+  static const MethodChannel _ch = MethodChannel('app.media/out');
+  final String folder;
+  final String name;
+  int? _handle;
+  bool _stopped = false;
+  _SafFolderCopy(this.folder, this.name);
+
+  @override
+  ({String location, String name})? made;
+
+  @override
+  bool removed = false;
+
+  @override
+  Future<void> create() async {
+    final m = (await _ch.invokeMapMethod<String, Object?>('createIn', {'folder': folder, 'name': name}))!;
+    made = (location: m['uri'] as String, name: m['name'] as String);
+  }
+
+  @override
+  Future<void> open() async => _handle = await _ch.invokeMethod<int>('open', {'uri': made!.location, 'tally': true});
+
+  @override
+  Future<void> write(Uint8List bytes) {
+    if (_stopped) throw const ExportStopped();
+    return _ch.invokeMethod('write', {'handle': _handle, 'data': bytes});
+  }
+
+  @override
+  Future<void> close() async {
+    if (_stopped) throw const ExportStopped();
+    final h = _handle;
+    _handle = null; // closed there, whatever it answers
+    final bool same;
+    try {
+      same = await _ch.invokeMethod<bool>('closeChecked', {'handle': h, 'uri': made!.location}) ?? false;
+    } on PlatformException {
+      if (_stopped) throw const ExportStopped();
+      rethrow;
+    }
+    if (!same) throw const ExportDiffers();
+  }
+
+  @override
+  void stop() {
+    _stopped = true;
+    unawaited(_ch.invokeMethod('stopCheck').catchError((Object _) => null));
+  }
+
+  @override
+  Future<void> discard() async {
+    final h = _handle;
+    _handle = null;
+    final at = made!.location;
+    removed = await _ch.invokeMethod<bool>('discard', {'handle': h, 'uri': at}) == true || !await SafExports.exists(at);
+  }
+}
+
+/// What copies are called outside the vault.
+class ExportNames {
+  ExportNames._();
+
+  /// A name for [title] that no file in [taken] has, and adds it to them.
+  /// Phones' storage takes "A.jpg" and "a.jpg" for the same file, and
+  /// [taken] holds the names in lower case.
+  static String free(String title, Set<String> taken) {
+    final clean = _clean(title);
+    final dot = clean.lastIndexOf('.');
+    final hasEnding = dot > 0 && clean.length - dot <= 12;
+    final base = hasEnding ? clean.substring(0, dot) : clean;
+    final ending = hasEnding ? clean.substring(dot) : '';
+    for (var n = 1;; n++) {
+      final name = '${_cut(base, _maxBytes - ending.length * 4 - 8)}${n == 1 ? '' : ' ($n)'}$ending';
+      if (taken.add(name.toLowerCase())) return name;
+    }
+  }
+
+  /// A file name can have 255 bytes.
+  static const int _maxBytes = 240;
+
+  /// Without what a file name can't hold, on the phone or on a computer.
+  static String _clean(String title) {
+    var s = title.replaceAll(RegExp(r'[\\/:*?"<>|\x00-\x1f\x7f]'), '_').trim();
+    s = s.replaceAll(RegExp(r'[. ]+$'), '');
+    if (s.startsWith('.')) s = '_$s'; // it would be hidden there
+    return s.isEmpty ? 'file' : s;
+  }
+
+  static String _cut(String s, int bytes) {
+    if (utf8.encode(s).length <= bytes) return s;
+    final out = StringBuffer();
+    var n = 0;
+    for (final r in s.runes) {
+      final c = String.fromCharCode(r);
+      n += utf8.encode(c).length;
+      if (n > bytes) break;
+      out.write(c);
+    }
+    return out.toString().trimRight();
   }
 }
 

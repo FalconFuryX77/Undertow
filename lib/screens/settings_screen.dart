@@ -85,35 +85,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Runs [action] only after the PIN of the vault that is open has been
-  /// typed again. An open vault proves only that someone, or an app driving
-  /// the screen, has it open; changing the PIN, the decoy or the duress
-  /// PIN, or copying the whole vault out, needs the person who knows it.
-  /// Any other PIN is refused like a wrong one at the lock screen, and
-  /// counts towards a lockout the same way.
+  /// typed again (see [typedOwnPin]).
   Future<void> _guarded(Future<void> Function() action) async {
-    final session = _session;
-    if (session == null) return;
-    final pin = await askCurrentPin(context);
-    if (pin == null) return;
-    if (!mounted) {
-      CryptoPrimitives.wipe(pin);
-      return;
-    }
-    final bool ok;
-    try {
-      ok = await session.isOwnPin(pin);
-    } catch (_) {
-      return; // the vault locked while the PIN was being checked
-    } finally {
-      CryptoPrimitives.wipe(pin);
-    }
-    if (!mounted) return;
-    if (!ok) {
-      await context.read<UnlockProvider>().registerRefusedPin();
-      _toast('Not recognised.', error: true);
-      return;
-    }
-    await action();
+    if (await typedOwnPin(context) && mounted) await action();
   }
 
   /// Asks for a new PIN twice (as bytes; wiped by the caller). Returns null

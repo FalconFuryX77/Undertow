@@ -397,3 +397,25 @@ soundUnreadable: This phone can't read the sound of this video. Nothing was save
 soundVideoDamaged: This video failed its integrity check: it was modified or damaged on disk. Its sound was not saved.
 soundPhoneFull: There is not enough free space on this phone. Nothing was saved.
 soundNotSavedX: The audio could not be saved ({0}).
+exportSeveralTitle: Export decrypted copies?
+exportSeveralWhatXX: Unencrypted copies of {0} ({1}) will be saved in a folder you choose next, each exactly as it is stored here, with the date, place and phone it may name.\n\nThey stay there until you delete them, and anyone who gets the phone, or connects it to a computer, can read them. The vault keeps a list of what you exported (Settings, What I exported), where you can delete the copies later.
+exportSeveralNone: The full size of what you selected is only in the backup.
+exportSeveralNotesX: Notes are not files and are left out: {0}.
+exportSeveralFetchX: Fetch {0} from the backup first
+exportSeveralFetchDetail: Their full size is only there. Off: they are left out.
+exportSeveralAtXX: Exporting {0} of {1}
+exportSeveralChecking: Reading the copy back…
+exportSeveralDone: Export
+exportSeveralAllX: {0} exported. Each copy was read back and is the same as in the vault. Settings, What I exported, lists them.
+exportSeveralSomeXX: {0} of {1} exported. Each of those was read back and is the same as in the vault. Settings, What I exported, lists them.
+exportSeveralZero: Nothing was exported.
+exportSeveralNotX: Nothing was exported: {0}
+exportWhyDiffers: The copy was not the same as in the vault.
+exportWhyStopped: Stopped.
+exportWhyNotHere: Its full size is not on this phone.
+exportWhyNotFetched: Its full size could not be fetched from the backup.
+exportWhyDamaged: What the vault holds of it is damaged.
+exportWhyNoRoom: There is no room left there.
+exportWhyLeft: An incomplete copy could not be deleted. It is still in the folder, and listed under What I exported.
+selectForExport: Select
+exportSelected: Export the selected

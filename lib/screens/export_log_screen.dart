@@ -8,6 +8,7 @@ import '../services/export_store.dart';
 import '../services/vault_service.dart';
 import '../theme/ui.dart';
 import '../util/format.dart';
+import '../vault/vault_container.dart';
 
 /// "What I exported": every decrypted copy this vault wrote outside itself,
 /// with a way to delete each one (or all), and the exports earlier versions
@@ -69,7 +70,7 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
         setState(() => _note = '"${r.title}" could not be deleted. It is still listed; try again.');
         return;
       }
-      await ExportLog.remove(s, r.id);
+      await _takeOff(s, r);
       setState(() => _note = outcome == DeleteOutcome.deleted
           ? '"${r.title}" deleted.'
           : '"${r.title}" can no longer be reached from here: it was moved, renamed or deleted outside the app. '
@@ -79,6 +80,13 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Off the list; the last one of a folder takes the app's lasting
+  /// permission for that folder with it.
+  Future<void> _takeOff(VaultSession s, ExportRecord r) async {
+    await ExportLog.remove(s, r.id);
+    await SafExportFolder.releaseIfEmpty(r.location, ExportLog.records(s));
   }
 
   Future<void> _deleteAll() async {
@@ -98,7 +106,7 @@ class _ExportLogScreenState extends State<ExportLogScreen> {
           failed++;
           continue;
         }
-        await ExportLog.remove(s, r.id);
+        await _takeOff(s, r);
         if (outcome == DeleteOutcome.deleted) {
           deleted++;
         } else {

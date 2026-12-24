@@ -160,6 +160,21 @@ after forcing an unlock of the phone itself, with time and tools.
   "What I exported" lists them and deletes them. They are listed in
   **every vault, a decoy included**, because nothing says which vault made
   them: someone shown the decoy sees their names.
+- **Several items exported at once** go into one folder the user picks,
+  after this vault's PIN. Each copy is listed before its first byte is
+  written, and read back when it is complete: one whose size or SHA-256 is
+  not what was handed to Android is deleted and named. That shows what
+  Android gives back, not that the storage is sound. A lock or Cancel
+  deletes the copy being written; those already finished stay, and are
+  listed. If a copy can't be deleted it stays on the list, and the app says
+  so. The lasting permission is for the folder, so Android's own list names
+  the folder and not each file, and the app could read everything else in
+  that folder (it reads only the names, so as not to write over anything).
+  It is given back once this vault lists no copy there; whatever Android
+  lets the app do in that folder until the app is closed can't be given
+  back earlier. The permission belongs to the app, not to a vault: if two
+  vaults exported into the same folder and one deletes its last copy there,
+  the other can no longer delete its own from its list.
 - If the phone is seized **while the vault is unlocked**, keys are in RAM:
   every file key, the decoy's keys, the backup keys and the recording keys
   are loaded when the vault opens (**not yet** loaded per file), and Dart
