@@ -24,6 +24,7 @@ import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/sync/auto_backup.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:integration_test/integration_test.dart';
@@ -106,6 +107,10 @@ void main() {
 
       final s = vaults(t).session!;
       final sync = VaultSync(retry: fast);
+      // The open app backs up by itself a few seconds after a change. On a
+      // slow device it had sent the files below before this test could queue
+      // them: only what is asked for here is sent.
+      await s.putExtra(AutoBackup.enabledKey, false);
       try {
         await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: 'dev-invite');
       } catch (e) {
@@ -162,17 +167,26 @@ void main() {
     await waitFor(t, find.byKey(const Key('cover-title')));
     final st = await outbox.status();
     say('phase1 cover queue count=${st.count}');
-    for (var i = 0; i < 3; i++) {
-      await t.tap(find.byKey(const Key('cover-title')));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      await t.pump();
+    // Three taps open the PIN screen only if they are quick, and a slow
+    // device can take longer than that to draw what comes between them: tap
+    // again, as a person would.
+    for (var tries = 0; tries < 10 && find.text('Unlock').evaluate().isEmpty; tries++) {
+      for (var i = 0; i < 3; i++) {
+        await t.tap(find.byKey(const Key('cover-title')));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await idle(t, const Duration(seconds: 3));
     }
     await waitFor(t, find.text('Unlock'));
     await typePin(t, pin);
     await t.tap(find.text('Unlock'));
     await waitFor(t, find.byTooltip('Lock'));
     final s = vaults(t).session!;
-    final settled = await VaultSync(retry: fast).backupAll(s);
+    // Held open here too: sending again what the queue lost takes longer than
+    // the 30 s idle lock. The lock would cut it off and start this phase
+    // over, and only what was then still missing would be reported.
+    final settled = await Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false)
+        .holdingInactivityLock(() => VaultSync(retry: fast).backupAll(s));
     say('phase1 backup uploaded=${settled.uploaded} unchanged=${settled.unchanged} queued=${settled.queued}');
     if (settled.uploaded != 0 || settled.queued != 0) say('FAIL: something was missing from the server');
     if (settled.unchanged < files) say('FAIL: expected at least $files items on the server, found ${settled.unchanged}');

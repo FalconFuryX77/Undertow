@@ -93,6 +93,28 @@ Security-relevant changes are marked **security**.
   the next start. Not checked on a real phone, nor with a storage that is
   really full.
 
+## Unreleased: a lock on a slow phone
+
+- Locked with the app on screen, a slow phone could show its home screen
+  instead of the cover: Android had not yet stopped the app's screen when
+  the process ended, three seconds after the lock, and dropped it. The app
+  now comes back by itself then too. The three seconds are unchanged. Not
+  in any released version: none ends its process on a lock.
+- In the same case a newly chosen name and icon were not shown until a
+  later lock.
+
+## Unreleased: the camera's shutter
+
+- Pressed while the camera was still opening (after changing between photo
+  and video or between the two cameras, say), the shutter did nothing,
+  though it looked ready. The press now counts as soon as the camera is
+  ready: one photo, or one video begun, however often it was pressed.
+  Such a photo first waits for the exposure to settle, 0.7 s at most: the
+  first picture of a camera that has just opened is dark. The press is
+  forgotten if the camera does not open, the screen is closed, the app is
+  left or the vault locks. The cover's camera does the same. **Released
+  versions lose such a press too, in the vault's camera: v3.0.0 to v3.2.1.**
+
 ## Stage 6 (unreleased): sealed mode
 
 - **security** **Sealed mode** (off unless you set it up): the backup is
@@ -229,6 +251,11 @@ Security-relevant changes are marked **security**.
   allow-list of library and engine names that every app carries, each
   with its reason. This stops a casual look, not an analyst: the key is in
   the app and the app shows every text.
+- The app file no longer carries SQLite, a database library the app does
+  not use. An old build had left it in the build folder, and it went into
+  every file from v3.0.0 to v3.2.1 (1.7 MB, or 5 MB in the universal one).
+  `tool/build_release.sh` now clears that folder and stops if the app file
+  holds a library that is not expected (`tool/apk_libs.py`).
 - After updating, set the assistant-button trigger again if you used it
   (Android names it by the class that moved), choose your launcher skin
   again (it returns to Pictures), and re-add a home-screen shortcut.

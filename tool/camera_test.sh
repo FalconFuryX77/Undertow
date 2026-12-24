@@ -11,6 +11,7 @@ ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
 LOG="$(mktemp)"
 SHOTS="${SHOTS:-$(mktemp -d)}"
+mkdir -p "$SHOTS"
 
 source "$(dirname "$0")/phone_guard.sh"
 phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1

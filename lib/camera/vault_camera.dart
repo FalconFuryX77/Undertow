@@ -62,6 +62,18 @@ class VaultCamera {
     return CameraInfo.fromMap(m!);
   }
 
+  /// Waits until the exposure has settled, 0.7 s at most: a photo taken the
+  /// instant the camera opens is dark. Only for one asked for before that
+  /// ([photo] itself never waits). Returns whether it settled in time; if it
+  /// can't be told, the photo is taken all the same.
+  static Future<bool> settle() async {
+    try {
+      return await _channel.invokeMethod<bool>('settle') ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Takes a photo. The JPEG keeps the camera's EXIF, and [located] says
   /// whether it also says where it was taken.
   static Future<({Uint8List data, int width, int height, bool located})> photo() async {

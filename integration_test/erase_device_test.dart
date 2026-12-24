@@ -6,7 +6,15 @@
 // the container. Then the phone is used again as after "clear data": a
 // fresh vault works.
 //
-// Run with tool/erase_test.sh (which also runs the interrupted erase).
+// Two more scenarios stop an erase right after the keys went: the next start
+// finishes it, or the upload job does by itself.
+//
+// Run with tool/device_test.sh, once per scenario (each needs the app
+// freshly started; without the option it is "duress"):
+//   bash tool/device_test.sh integration_test/erase_device_test.dart <device> \
+//     --dart-define=ERASE_SCENARIO=<duress|inside|resume|job>
+// tool/erase_kill_test.sh checks an interrupted erase from outside, with the
+// app's process really ended in between.
 import 'dart:convert';
 import 'dart:io';
 

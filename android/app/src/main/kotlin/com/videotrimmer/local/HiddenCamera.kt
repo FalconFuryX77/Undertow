@@ -51,9 +51,6 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         /** How long the camera stays open after the last photo. */
         const val IDLE_CLOSE_MS = 8000L
 
-        /** The longest the first photo waits for the exposure to settle. */
-        const val SETTLE_MS = 700L
-
         /** The staged photo being written; never offered for import. */
         @Volatile var activeFile: File? = null
 
@@ -364,20 +361,16 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     }
 
     /**
-     * Runs the unseen picture until the exposure has settled, or [SETTLE_MS]
-     * at most: a photo taken the instant a camera opens is black.
+     * Runs the unseen picture until the exposure has settled, or
+     * [Exposure.SETTLE_MS] at most: a photo taken the instant a camera
+     * opens is black.
      */
     private fun settle() {
         val settled = CountDownLatch(1)
         repeat(record = false) { r ->
-            val ae = r.get(CaptureResult.CONTROL_AE_STATE)
-            if (ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
-                ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
-            ) {
-                settled.countDown()
-            }
+            if (Exposure.settled(r.get(CaptureResult.CONTROL_AE_STATE))) settled.countDown()
         }
-        settled.await(SETTLE_MS, TimeUnit.MILLISECONDS)
+        settled.await(Exposure.SETTLE_MS, TimeUnit.MILLISECONDS)
         // Keep it running (for the next photo), without the listener.
         try {
             repeat(record = false)

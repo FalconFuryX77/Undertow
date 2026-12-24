@@ -35,6 +35,14 @@ class _CoverCameraScreenState extends State<CoverCameraScreen> with WidgetsBindi
   Uint8List? _last;
   String? _error;
 
+  /// The opening of the camera going on now, if any.
+  Object? _opening;
+
+  /// The shutter was pressed during [_opening]: the press counts once the
+  /// camera is ready. Forgotten as soon as anything comes between, so
+  /// nothing is ever taken later or somewhere else.
+  bool _pressedEarly = false;
+
   @override
   void initState() {
     super.initState();
@@ -56,6 +64,7 @@ class _CoverCameraScreenState extends State<CoverCameraScreen> with WidgetsBindi
   /// finished and kept), and open it again on return.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _pressedEarly = false;
     if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
       _tick?.cancel();
       unawaited(_close());
@@ -95,6 +104,9 @@ class _CoverCameraScreenState extends State<CoverCameraScreen> with WidgetsBindi
   }
 
   Future<void> _open() async {
+    final opening = _opening = Object();
+    _pressedEarly = false;
+    var ready = false, pressed = false;
     setState(() {
       _busy = true;
       _error = null;
@@ -107,13 +119,24 @@ class _CoverCameraScreenState extends State<CoverCameraScreen> with WidgetsBindi
         _front = c.front;
         _torch = false;
       });
+      // The press can still be forgotten while this waits.
+      if (_opening == opening && _pressedEarly && !_video) await VaultCamera.settle();
+      ready = true;
     } on PlatformException {
       if (mounted) setState(() => _error = "The camera couldn't start. Another app may be using it.");
     } catch (_) {
       if (mounted) setState(() => _error = "The camera couldn't start.");
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_opening == opening) { // no other one has begun since
+        _opening = null;
+        pressed = ready && _pressedEarly;
+        _pressedEarly = false;
+        if (mounted) setState(() => _busy = false);
+      }
     }
+    // A screen being closed is still mounted while it slides out.
+    if (!pressed || !mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    await _shutter();
   }
 
   Future<void> _setMode(bool video) async {
@@ -135,6 +158,10 @@ class _CoverCameraScreenState extends State<CoverCameraScreen> with WidgetsBindi
   }
 
   Future<void> _shutter() async {
+    if (_opening != null) {
+      _pressedEarly = true;
+      return;
+    }
     if (_busy || _camera == null) return;
     if (!_video) return _takePhoto();
     if (_recording) return _stopVideo();

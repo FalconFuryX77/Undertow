@@ -94,7 +94,8 @@ for id in "${IDS[@]}"; do
   shown=""
   for _ in $(seq 1 10); do
     sh_ input keyevent KEYCODE_HOME; sleep 1
-    sh_ input swipe 540 1500 540 300 200; sleep 2
+    # Not quicker: a slow launcher missed four of five swipes of 200 ms.
+    sh_ input swipe 540 1500 540 300 600; sleep 2
     XML="$(drawer)"
     shown=""
     while IFS='|' read -r _ l _; do

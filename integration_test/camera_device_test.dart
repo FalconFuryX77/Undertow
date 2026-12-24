@@ -109,6 +109,18 @@ void main() {
       return f.evaluate().isEmpty ? '' : (t.widget<Text>(f).data ?? '');
     }
 
+    /// Video mode, once its camera is open. Until then the screen still shows
+    /// the preview for photos: what tells them apart is its shape, 4:3 for
+    /// photos.
+    Future<void> videoMode() async {
+      double shape() => t
+          .widget<AspectRatio>(find.ancestor(of: find.byType(Texture), matching: find.byType(AspectRatio)).first)
+          .aspectRatio;
+      final photos = shape();
+      await t.tap(find.byKey(const Key('camera-mode-video')));
+      await waitFor(() => find.byType(Texture).evaluate().isNotEmpty && shape() != photos, 'the video preview');
+    }
+
     List<VaultItem> items(ItemKind c) => svc.session!.entries.map((e) => e.item).where((i) => i.category == c).toList();
 
     Future<void> shot(String name) async {
@@ -184,10 +196,9 @@ void main() {
     await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the preview after the viewer');
 
     // ── 2. A video ──
-    await t.tap(find.byKey(const Key('camera-mode-video')));
-    await hold(2);
-    await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the video preview');
+    await videoMode();
     await shot('back-video');
+    final recorded = Stopwatch()..start();
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'recording to start');
     expect(staging.listSync().map((e) => e.path).toSet().difference(stagedBefore), hasLength(1),
@@ -196,18 +207,21 @@ void main() {
     await hold(5);
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => status().contains('Video saved') || status().contains("wasn't"), 'the video to move in', seconds: 90);
+    recorded.stop();
     expect(status(), contains('Video saved'));
     final video = items(ItemKind.video).single;
     expect(video.title, endsWith('.mp4'));
     final mp4 = await svc.session!.readAll(svc.session!.entryById(video.id)!);
     final probe = await VaultRecorder.probeMedia(mp4);
     // ignore: avoid_print
-    print('[cam] video ${mp4.length} bytes: $probe');
+    print('[cam] video ${mp4.length} bytes, ${recorded.elapsedMilliseconds} ms from the first press to "saved": $probe');
     final tracks = (probe['tracks'] as List).cast<Map<Object?, Object?>>();
     expect(tracks.map((m) => m['mime']), contains('video/avc'));
     expect(tracks.map((m) => m['mime']), contains('audio/mp4a-latm'));
     final ms = int.parse(probe['durationMs'] as String);
-    expect(ms, inInclusiveRange(3000, 9000));
+    // Not a fixed limit: on a slow phone more time passes between the two
+    // presses than the five seconds held.
+    expect(ms, inInclusiveRange(3000, recorded.elapsedMilliseconds), reason: 'as long as it was recorded');
     expect(probe['syncs'] as int, greaterThanOrEqualTo(3), reason: 'a key frame every second');
     expect(probe['frame'], isNotNull, reason: 'a frame decodes');
     // Like a phone camera's own videos: when, the phone, and where if known.
@@ -244,12 +258,32 @@ void main() {
       await t.tap(find.byKey(const Key('camera-shutter')));
       await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the front photo');
       expect(items(ItemKind.image), hasLength(2));
+
+      // Pressed again and again while the other camera is still opening: one
+      // photo, once it is ready and its exposure has settled.
+      await t.tap(find.byKey(const Key('camera-switch')));
+      final pressed = Stopwatch()..start();
+      await t.tap(find.byKey(const Key('camera-shutter')));
+      await t.tap(find.byKey(const Key('camera-shutter')));
+      await waitFor(() => items(ItemKind.image).length > 2 || status().contains("wasn't"), 'the photo of an early press');
+      // ignore: avoid_print
+      print('[cam] early press: a photo after ${pressed.elapsedMilliseconds} ms');
+      await hold(3);
+      expect(items(ItemKind.image), hasLength(3), reason: 'one press counts');
+      // What this camera says about its exposure; an emulator may never say
+      // that it has settled, and the photo above was then taken at the limit.
+      for (var i = 0; i < 4; i++) {
+        final settling = Stopwatch()..start();
+        final settled = await VaultCamera.settle();
+        // ignore: avoid_print
+        print('[cam] exposure settled: $settled, ${settling.elapsedMilliseconds} ms');
+      }
     }
 
-    // ── 4. A video cut off by a lock moves in at the next unlock ──
+    // ── 4. A video cut off by a lock moves in at the next unlock. The
+    // shutter is pressed while the camera is still changing to video: the
+    // press counts once it is ready. ──
     await t.tap(find.byKey(const Key('camera-mode-video')));
-    await hold(2);
-    await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the video preview again');
     await t.tap(find.byKey(const Key('camera-shutter')));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'the second recording');
     await hold(3);

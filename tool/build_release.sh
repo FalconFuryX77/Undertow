@@ -10,6 +10,9 @@
 #    On Windows a free drive letter is mapped to the project (subst); else
 #    a link in /tmp. Set BUILD_DIR to choose.
 #
+# It starts without the native libraries an earlier build left behind, and
+# fails if the APK holds one that is not expected (tool/apk_libs.py).
+#
 # Usage: tool/build_release.sh [extra flutter build args, e.g. --split-per-abi]
 # Output: build/app/outputs/flutter-apk/app-release.apk (or per ABI)
 set -euo pipefail
@@ -45,4 +48,14 @@ else
 fi
 
 cd "$DIR"
+# Flutter fills this folder for packages that bring native libraries, but
+# does not empty it when such a package is gone.
+rm -rf build/native_assets/android
+touch build/.release_start 2>/dev/null || { mkdir -p build; touch build/.release_start; }
 flutter build apk --release --obfuscate --split-debug-info="build/symbols/$VERSION" "$@"
+
+# The APKs just built (one, or one per ABI).
+APKS=()
+while IFS= read -r f; do APKS+=("$f"); done < <(find build/app/outputs/flutter-apk -name '*-release.apk' -newer build/.release_start)
+[ ${#APKS[@]} -gt 0 ] || { echo "no APK was built"; exit 1; }
+python tool/apk_libs.py "${APKS[@]}"

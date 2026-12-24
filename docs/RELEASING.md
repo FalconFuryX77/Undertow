@@ -50,7 +50,10 @@ it can't update a real install.
    regenerated `texts.g.dart` files need not be committed), Dart names are
    obfuscated, and the build runs from a neutral path (a mapped drive
    letter on Windows), because one generated file goes in under its full
-   path. **Keep `build/symbols/<version>/` with the release**: without it
+   path. It also clears native libraries left by earlier builds, and fails
+   if the APK holds one that `tool/apk_libs.py` does not expect (v3.0.0 to
+   v3.2.1 went out with an unused SQLite library).
+   **Keep `build/symbols/<version>/` with the release**: without it
    an error report from that build can't be read.
 4. Check that the file says nothing: `tool/apk_words_test.sh
    build/app/outputs/flutter-apk/app-release.apk` (and each per-ABI APK)

@@ -13,6 +13,7 @@ import '../recorder/vault_recorder.dart';
 import '../services/vault_service.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
+import '../vault/vault_container.dart';
 
 const _accent = Ui.ink2;
 
@@ -37,7 +38,7 @@ class CameraScreen extends StatefulWidget {
   State<CameraScreen> createState() => _CameraScreenState();
 }
 
-class _CameraScreenState extends State<CameraScreen> {
+class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver {
   CameraInfo? _camera;
   bool _front = false;
   bool _video = false;
@@ -48,6 +49,15 @@ class _CameraScreenState extends State<CameraScreen> {
   DateTime? _recordingSince;
   Timer? _tick;
   Completer<void>? _holdLock;
+
+  /// The opening of the camera going on now, if any.
+  Object? _opening;
+
+  /// The shutter was pressed during [_opening], with this vault open: the
+  /// press counts once the camera is ready. Forgotten as soon as anything
+  /// comes between, so nothing is ever taken later or somewhere else.
+  VaultSession? _pressedEarly;
+
   String? _message;
   bool _messageIsError = false;
   int _saved = 0;
@@ -57,12 +67,19 @@ class _CameraScreenState extends State<CameraScreen> {
   void initState() {
     super.initState();
     _vault = context.read<VaultProvider>();
+    WidgetsBinding.instance.addObserver(this);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _pressedEarly = null;
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     final wasRecording = _recording;
     // Stops a video in progress (it's kept, encrypted) and frees the camera.
@@ -93,6 +110,10 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _open() async {
+    final opening = _opening = Object();
+    _pressedEarly = null;
+    var ready = false;
+    VaultSession? pressedIn;
     setState(() => _busy = true);
     try {
       final c = await VaultCamera.open(front: _front, video: _video);
@@ -103,11 +124,25 @@ class _CameraScreenState extends State<CameraScreen> {
         _torch = false;
         _message = null;
       });
+      // The press can still be forgotten while this waits.
+      if (_opening == opening && _pressedEarly != null && !_video) await VaultCamera.settle();
+      ready = true;
     } on PlatformException catch (e) {
       _say("The camera couldn't start: ${e.message}", error: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_opening == opening) { // no other one has begun since
+        _opening = null;
+        if (ready) pressedIn = _pressedEarly;
+        _pressedEarly = null;
+        if (mounted) setState(() => _busy = false);
+      }
     }
+    if (pressedIn == null || !mounted) return;
+    // A lock closes the vault first and takes this screen away after; a
+    // screen being closed is still mounted while it slides out.
+    if (!identical(context.read<VaultService>().session, pressedIn)) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    await _shutter();
   }
 
   Future<void> _setMode(bool video) async {
@@ -129,6 +164,10 @@ class _CameraScreenState extends State<CameraScreen> {
   }
 
   Future<void> _shutter() async {
+    if (_opening != null) {
+      _pressedEarly = context.read<VaultService>().session;
+      return;
+    }
     if (_busy || _camera == null) return;
     if (!_video) return _takePhoto();
     if (_recording) return _stopVideo();

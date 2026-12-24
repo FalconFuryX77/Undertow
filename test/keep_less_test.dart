@@ -512,7 +512,7 @@ void main() {
     await s2.putExtra(KeepSettings.fetchedKey, null);
     await sync.backupAll(s2);
     expect(released(s2), {'v'});
-    await expectLater(sync.fetchBack(s2, 'v', cancelled: () => true), throwsA(isA<FetchCancelled>()));
+    await expectLater(sync.fetchBack(s2, 'v', stop: Future.value()), throwsA(isA<FetchCancelled>()));
     expect(s2.entryById('v')!.isReleased, isTrue);
     await s2.close();
   });
