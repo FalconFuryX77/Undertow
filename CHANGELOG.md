@@ -245,6 +245,11 @@ Security-relevant changes are marked **security**.
   allow-list of library and engine names that every app carries, each
   with its reason. This stops a casual look, not an analyst: the key is in
   the app and the app shows every text.
+- The app file no longer carries SQLite, a database library the app does
+  not use. An old build had left it in the build folder, and it went into
+  every file from v3.0.0 to v3.2.1 (1.7 MB, or 5 MB in the universal one).
+  `tool/build_release.sh` now clears that folder and stops if the app file
+  holds a library that is not expected (`tool/apk_libs.py`).
 - After updating, set the assistant-button trigger again if you used it
   (Android names it by the class that moved), choose your launcher skin
   again (it returns to Pictures), and re-add a home-screen shortcut.
