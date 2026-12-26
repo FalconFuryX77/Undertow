@@ -102,13 +102,14 @@ class VaultCamera(
      * video's end, and that not long. Whatever becomes of it, the video
      * goes on. It ends once: with its bytes, or with why there are none.
      */
-    private inner class Shot(val reader: ImageReader, val located: Boolean, val result: MethodChannel.Result) {
-        /** The time stamp of its picture, as soon as the camera says it. */
-        @Volatile var exposed: Long? = null
+    private inner class Shot(val reader: PhotoReader<ByteArray>, val located: Boolean, val result: MethodChannel.Result) {
         val over = CountDownLatch(1)
+        val number = reader.match.ask { end(it) }
 
-        fun end(bytes: ByteArray?, why: String? = null) {
+        /** [mayStillCome]: a picture that is given up here, and must not be taken for the next photo's. */
+        fun end(bytes: ByteArray?, why: String? = null, mayStillCome: Boolean = true) {
             if (!shot.compareAndSet(this, null)) return
+            if (bytes == null) reader.match.giveUp(number, mayStillCome)
             over.countDown()
             main.post {
                 if (bytes == null) {
@@ -142,14 +143,14 @@ class VaultCamera(
     private var quality = Quality()
     private var plans: List<VideoPlan> = emptyList()
     private var offer = CameraOffer(emptyList(), emptySet())
-    private var jpeg: ImageReader? = null
-    private var raw: ImageReader? = null
+    private var jpeg: PhotoReader<ByteArray>? = null
+    private var raw: PhotoReader<Image>? = null
 
     /** What photos may be during a video of each plan, once asked. */
     private val snapshots = HashMap<VideoPlan, Snapshot?>()
 
     /** Where the photos of the video now recording arrive. */
-    private var snap: ImageReader? = null
+    private var snap: PhotoReader<ByteArray>? = null
     private val shot = AtomicReference<Shot?>()
 
     /** The preview's size now, and when no video is recording. */
@@ -391,8 +392,8 @@ class VaultCamera(
         for ((still, rawToo) in tries) {
             val preview = wide ?: Sizes.pick(previews, still.first.toDouble() / still.second, 1440 * 1080)
             try {
-                jpeg = ImageReader.newInstance(still.first, still.second, ImageFormat.JPEG, 2)
-                raw = rawToo?.let { ImageReader.newInstance(it.first, it.second, ImageFormat.RAW_SENSOR, 2) }
+                jpeg = PhotoReader.jpeg(still.first, still.second, cb)
+                raw = rawToo?.let { PhotoReader.raw(it.first, it.second, cb) }
                 previewOn(preview)
                 startSession(idleStreams())
                 return preview
@@ -546,7 +547,8 @@ class VaultCamera(
         }
     }
 
-    private fun startSession(streams: List<Stream>) {
+    /** [fps]: of a video; null: for photos only. */
+    private fun startSession(streams: List<Stream>, fps: Int? = null) {
         val d = device ?: throw IllegalStateException("camera closed")
         session?.close()
         session = null
@@ -569,7 +571,7 @@ class VaultCamera(
                     outputs(streams),
                     cbExecutor,
                     callback,
-                ),
+                ).also { if (fps != null) atRate(it, d, fps) },
             )
         } else {
             @Suppress("DEPRECATION")
@@ -870,22 +872,6 @@ class VaultCamera(
         var bytes: ByteArray? = null
         var rawImage: Image? = null
         var taken: TotalCaptureResult? = null
-        r.setOnImageAvailableListener({ reader ->
-            val img = reader.acquireNextImage()
-            if (img != null) {
-                try {
-                    val buf = img.planes[0].buffer
-                    bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-                } finally {
-                    img.close()
-                    latch.countDown()
-                }
-            }
-        }, cb)
-        rawReader?.setOnImageAvailableListener({ reader ->
-            rawImage = reader.acquireNextImage()
-            latch.countDown()
-        }, cb)
         val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         b.addTarget(r.surface)
         rawReader?.let { b.addTarget(it.surface) }
@@ -898,15 +884,31 @@ class VaultCamera(
         val where = if (located) place.now() else null
         where?.let { b.set(CaptureRequest.JPEG_GPS_LOCATION, it) }
         val at = System.currentTimeMillis()
-        s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
-            override fun onCaptureCompleted(cs: CameraCaptureSession, q: CaptureRequest, result: TotalCaptureResult) {
-                taken = result
-                if (rawReader != null) latch.countDown()
-            }
-        }, cb)
-        val inTime = latch.await(10, TimeUnit.SECONDS)
-        r.setOnImageAvailableListener(null, null)
-        rawReader?.setOnImageAvailableListener(null, null)
+        val mine = r.match.ask {
+            bytes = it
+            latch.countDown()
+        }
+        val rawMine = rawReader?.match?.ask {
+            rawImage = it
+            latch.countDown()
+        }
+        val inTime = try {
+            s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(cs: CameraCaptureSession, q: CaptureRequest, timestamp: Long, frame: Long) {
+                    r.match.exposed(mine, timestamp)
+                    if (rawMine != null) rawReader?.match?.exposed(rawMine, timestamp)
+                }
+
+                override fun onCaptureCompleted(cs: CameraCaptureSession, q: CaptureRequest, result: TotalCaptureResult) {
+                    taken = result
+                    if (rawReader != null) latch.countDown()
+                }
+            }, cb)
+            latch.await(10, TimeUnit.SECONDS)
+        } finally {
+            r.match.giveUp(mine, mayStillCome = true)
+            if (rawMine != null) rawReader?.match?.giveUp(rawMine, mayStillCome = true)
+        }
         var rawId: String? = null
         var rawError: String? = null
         if (rawReader != null) {
@@ -1015,7 +1017,7 @@ class VaultCamera(
                         override fun onConfigured(s: CameraCaptureSession) = Unit
                         override fun onConfigureFailed(s: CameraCaptureSession) = Unit
                     },
-                ),
+                ).also { atRate(it, d, plan.fps) },
             )
         } catch (_: UnsupportedOperationException) {
             null
@@ -1028,22 +1030,21 @@ class VaultCamera(
         }
     }
 
+    /**
+     * Adds the frame rate to a session, asked about or begun, where the
+     * camera looks at it. Elsewhere it is not known beforehand whether it
+     * keeps the rate with photos beside the video.
+     */
+    private fun atRate(s: SessionConfiguration, d: CameraDevice, fps: Int) {
+        if (chars?.let(PhoneOffer::saysHowFast) != true) return
+        val b = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+        b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange(fps) ?: return)
+        s.sessionParameters = b.build()
+    }
+
     /** Photos of [s] arrive from now on, as long as the video runs. */
-    private fun readyForSnaps(s: Snapshot): ImageReader {
-        val r = jpeg?.takeIf { it.width == s.width && it.height == s.height } ?: ImageReader.newInstance(s.width, s.height, ImageFormat.JPEG, 2)
-        r.setOnImageAvailableListener({ reader ->
-            // Each is taken out and closed, also one that comes too late: the
-            // camera would stop for want of room if they stayed.
-            val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
-            val of = shot.get()?.takeIf { it.exposed == null || it.exposed == img.timestamp }
-            val bytes = try {
-                val buf = img.planes[0].buffer
-                if (of == null) null else ByteArray(buf.remaining()).also { buf.get(it) }
-            } finally {
-                img.close()
-            }
-            if (bytes != null) of?.end(bytes)
-        }, cb)
+    private fun readyForSnaps(s: Snapshot): PhotoReader<ByteArray> {
+        val r = jpeg?.takeIf { it.width == s.width && it.height == s.height } ?: PhotoReader.jpeg(s.width, s.height, cb)
         snap = r
         return r
     }
@@ -1052,14 +1053,14 @@ class VaultCamera(
         shot.get()?.end(null, "the video ended first")
         val r = snap ?: return
         snap = null
-        r.setOnImageAvailableListener(null, null)
         if (r !== jpeg) r.close()
     }
 
     /**
      * One photo, into the running video's pictures and beside them. The
      * request that keeps the video going isn't touched. [spoil], in debug
-     * builds: "refused" by the camera, or "late".
+     * builds: "refused" by the camera, "late" (none comes), or "given up"
+     * (its picture comes when nothing waits for it any more).
      */
     private fun photoDuringVideo(result: MethodChannel.Result, spoil: String?) {
         val r = snap ?: throw IllegalStateException("no photos during this video")
@@ -1078,6 +1079,7 @@ class VaultCamera(
         where?.let { b.set(CaptureRequest.JPEG_GPS_LOCATION, it) }
         val stray = if (spoil == "refused") ImageReader.newInstance(64, 64, ImageFormat.JPEG, 1) else null
         stray?.let { b.addTarget(it.surface) }
+        // (Its picture can't come before it is asked for, below.)
         val mine = Shot(r, where != null, result)
         shot.set(mine)
         cb.postDelayed({ mine.end(null, "the photo didn't arrive") }, SHOT_MS)
@@ -1085,18 +1087,19 @@ class VaultCamera(
             if (spoil == "late") return
             s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureStarted(cs: CameraCaptureSession, q: CaptureRequest, timestamp: Long, frame: Long) {
-                    mine.exposed = timestamp
+                    r.match.exposed(mine.number, timestamp)
                 }
 
                 override fun onCaptureFailed(cs: CameraCaptureSession, q: CaptureRequest, failure: CaptureFailure) =
-                    mine.end(null, "the camera left it out")
+                    mine.end(null, "the camera left it out", mayStillCome = false)
 
                 override fun onCaptureBufferLost(cs: CameraCaptureSession, q: CaptureRequest, target: Surface, frame: Long) {
-                    if (target == r.surface) mine.end(null, "the camera lost it")
+                    if (target == r.surface) mine.end(null, "the camera lost it", mayStillCome = false)
                 }
             }, cb)
+            if (spoil == "given up") mine.end(null, "given up")
         } catch (e: Exception) {
-            mine.end(null, e.message ?: e.toString())
+            mine.end(null, e.message ?: e.toString(), mayStillCome = false)
         } finally {
             stray?.close()
         }
@@ -1141,6 +1144,7 @@ class VaultCamera(
                     (if (photos?.shared == true) listOf(Stream(screen, also = rec.inputSurface))
                     else listOf(Stream(screen), Stream(rec.inputSurface, plan.tenBit))) +
                         listOfNotNull(photos?.let { Stream(readyForSnaps(it).surface) }),
+                    fps = plan.fps,
                 )
                 val opened = System.nanoTime()
                 recorder = rec
@@ -1202,9 +1206,10 @@ class VaultCamera(
         val rec = recorder ?: return null
         recorder = null
         try {
+            // The pictures and the sound both go on until the photo is there:
+            // neither ends before the other.
+            lastShot()
             session?.stopRepeating()
-            // The photo just asked for still counts.
-            shot.get()?.over?.await(LAST_SHOT_MS, TimeUnit.MILLISECONDS)
             session?.abortCaptures()
         } catch (_: Exception) {
         }
@@ -1300,8 +1305,14 @@ class VaultCamera(
         return ok
     }
 
+    /** A photo just asked for beside a video still counts: waits for it, not long. */
+    private fun lastShot() {
+        shot.get()?.over?.await(LAST_SHOT_MS, TimeUnit.MILLISECONDS)
+    }
+
     private fun stopRecordingIfAny() {
         if (plain != null) stopPlainVideo()
+        lastShot()
         val rec = recorder ?: return
         recorder = null
         try {

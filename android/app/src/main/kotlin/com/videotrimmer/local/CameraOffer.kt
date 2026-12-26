@@ -7,6 +7,7 @@ import android.graphics.Point
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.AudioManager
 import android.media.CamcorderProfile
@@ -62,6 +63,14 @@ object PhoneOffer {
         CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> Promise.LIMITED
         else -> Promise.LEGACY
     }
+
+    /**
+     * Whether asking what this camera can combine also asks how fast (from
+     * Android 15 on, and not every camera then).
+     */
+    fun saysHowFast(c: CameraCharacteristics): Boolean = Build.VERSION.SDK_INT >= 35 &&
+        (c.get(CameraCharacteristics.INFO_SESSION_CONFIGURATION_QUERY_VERSION) ?: 0) >= 35 &&
+        CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE in c.availableSessionKeys.orEmpty()
 
     /** What Android's tables call RECORD: the largest video of the camera's own profiles. */
     fun recordSize(id: String): Pair<Int, Int>? = try {

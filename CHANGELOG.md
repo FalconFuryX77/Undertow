@@ -34,6 +34,10 @@ What changes now:
   too little for a whole step of 256 MB, it grows by 128, 64, 32 or 16 MB. A
   photo that still finds no room waits, encrypted, as long as the phone has
   room for the photo itself.
+- When the phone can't hold another photo, the capture keys take none. Before,
+  it was taken and lost.
+- The late picture of a photo that had failed can no longer be taken for the
+  next photo. (By the code; never seen.)
 - When something waits because the phone, and not the vault, is full, the
   camera says so, and no longer suggests adding storage pieces.
 - The camera says how long a video can still be, before and during it, as an

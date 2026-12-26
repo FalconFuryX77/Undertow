@@ -246,6 +246,15 @@ object RecordingRoom {
     fun mustStop(free: Long, largest: Long): Boolean = free < largest + SPARE_BYTES
 
     /**
+     * The most a photo of this size can take, kept outside a vault: a JPEG
+     * is never larger than the same picture not packed at all. Used before
+     * it is taken, so that none is taken that nothing can hold.
+     * (lib/camera/camera_quality.dart has the same.)
+     */
+    fun photoBytes(width: Int, height: Int): Long =
+        minOf(width.toLong() * height * 3 / 2, RecordingFormat.MAX_PHOTO.toLong()) + 1024 * 1024
+
+    /**
      * Seconds until [mustStop], at [rate] bytes a second. [current]: the
      * size of the part being written; [largest]: of the largest so far.
      */

@@ -70,6 +70,54 @@ never flash or light.
 **The cover's camera** may get flash, zoom, focus and brightness. It gets no
 levels, no raw, and no word that a gallery's camera would not have.
 
+### 2.1 Photos during a video
+
+A photo during a video should be as large as any other. Whether a camera can
+do that beside the video is worked out once for each level, before a video
+begins and never by trying during one. In this order, the first that goes:
+
+1. The screen, the video and a photo of the size chosen in the settings.
+2. For videos up to 1080p without 10 bit: the same, with one stream shared by
+   the screen and the video.
+3. The same two with a photo no larger than the camera's largest video.
+4. The same two with a photo of this video's size.
+5. No photos during this video.
+
+From Android 10 on, the camera is asked (`isSessionConfigurationSupported`).
+Where it can't be asked, only what Android's tables promise is used: photos up
+to the size of the camera's largest video on every camera except the oldest
+kind (LEGACY), and the full size only on cameras of level FULL or higher, up
+to 1080p and without 10 bit. That one stream can be shared is promised by no
+table, so there it is not tried. With 10 bit it isn't either: the screen would
+show wrong colours.
+
+**Whether the video keeps its frame rate** beside such photos is only asked
+for from Android 15 on, and only with cameras that answer it (query version
+35, the frame rate among the session's keys); the session is then begun with
+the same rate. With every other phone a yes means that the pictures go
+together, not how fast: "High" (60 a second) with photos in full size is
+promised by nobody there.
+
+One photo at a time, with a request of its own; the one that keeps the video
+going is not touched. A photo that is refused, or has not come after five
+seconds, is said to have failed, and the video goes on. Stop waits at most
+1.5 seconds for the last one, and so does closing the camera, for example
+when the vault locks; until then both the video's pictures and its sound go
+on. No raw photos and no flash during a video.
+
+The picture of a photo that was given up may still come, and must not be
+taken for the next one. While that is possible, a picture only counts if its
+time stamp is the one the camera gave when it took the photo (PhotoMatch.kt;
+for all photos, those of the capture keys too).
+
+**Full storage.** Before the capture keys take a photo, its size at most is
+compared with what the phone has free. A JPEG is counted as large as the same
+picture not packed (1.5 bytes for each point, 64 MB at most). If there is
+less, none is taken: it would be lost.
+
+At 60 pictures a second a photo in full size may cost a picture of the video.
+Only a real phone shows that.
+
 ## 3. Long recordings
 
 - **Parts.** A recording waits in one encrypted file until it moves into the

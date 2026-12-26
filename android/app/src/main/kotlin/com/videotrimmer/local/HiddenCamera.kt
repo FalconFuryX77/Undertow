@@ -16,7 +16,6 @@ import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
-import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -70,8 +69,8 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var chars: CameraCharacteristics? = null
-    private var still: ImageReader? = null
-    private var snapshot: ImageReader? = null
+    private var still: PhotoReader<ByteArray>? = null
+    private var snapshot: PhotoReader<ByteArray>? = null
     private var texture: SurfaceTexture? = null
     private var sink: Surface? = null
     private var plans: List<VideoPlan> = emptyList()
@@ -166,7 +165,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                         CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
                     rec = VideoRecorder(stagingDir, recKey, plan, sounds, captureRotation(), bootClock, null, onWriting = videosInUse.writer())
                     rec.prepare()
-                    val snap = if (withPhotos) ImageReader.newInstance(plan.width, plan.height, ImageFormat.JPEG, 2) else null
+                    val snap = if (withPhotos) PhotoReader.jpeg(plan.width, plan.height, cb) else null
                     snapshot = snap
                     startSession(listOfNotNull(sink!!, rec.inputSurface, snap?.surface), tenBit = rec.inputSurface.takeIf { plan.tenBit })
                     repeat(record = true, extra = rec.inputSurface, fps = plan.fps)
@@ -268,7 +267,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         val sizes = listOf(q.photo.pick(jpegs), PhotoLevel.STANDARD.pick(jpegs)).distinct()
         for ((i, s) in sizes.withIndex()) {
             try {
-                still = ImageReader.newInstance(s.first, s.second, ImageFormat.JPEG, 2)
+                still = PhotoReader.jpeg(s.first, s.second, cb)
                 startSession(listOf(sink!!, still!!.surface))
                 break
             } catch (e: Exception) {
@@ -419,20 +418,10 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         val video = recorder
         val reader = (if (video != null) snapshot else still)
             ?: throw IllegalStateException(if (video != null) "this camera takes no photos during such a video" else "camera closed")
+        // Asked first: a photo that nothing can hold would be lost.
+        check(stagingDir.usableSpace >= RecordingRoom.photoBytes(reader.width, reader.height)) { "storage full, no photo taken" }
         val latch = CountDownLatch(1)
         var bytes: ByteArray? = null
-        reader.setOnImageAvailableListener({ r ->
-            val img = r.acquireNextImage()
-            if (img != null) {
-                try {
-                    val buf = img.planes[0].buffer
-                    bytes = ByteArray(buf.remaining()).also { buf.get(it) }
-                } finally {
-                    img.close()
-                    latch.countDown()
-                }
-            }
-        }, cb)
         val b = d.createCaptureRequest(if (video != null) CameraDevice.TEMPLATE_VIDEO_SNAPSHOT else CameraDevice.TEMPLATE_STILL_CAPTURE)
         b.addTarget(reader.surface)
         b.addTarget(sink!!)
@@ -442,10 +431,20 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         b.set(CaptureRequest.JPEG_QUALITY, quality.photo.quality.toByte())
         afMode(video != null)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
         if (quality.lessProcessed) Look.leaveAlone(b, chars!!)
-        s.capture(b.build(), null, cb)
-        check(latch.await(10, TimeUnit.SECONDS)) { "the photo didn't arrive" }
-        reader.setOnImageAvailableListener(null, null)
-        return bytes ?: throw IllegalStateException("the photo was empty")
+        val mine = reader.match.ask {
+            bytes = it
+            latch.countDown()
+        }
+        try {
+            s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(cs: CameraCaptureSession, q: CaptureRequest, timestamp: Long, frame: Long) =
+                    reader.match.exposed(mine, timestamp)
+            }, cb)
+            latch.await(10, TimeUnit.SECONDS)
+        } finally {
+            reader.match.giveUp(mine, mayStillCome = true)
+        }
+        return bytes ?: throw IllegalStateException("the photo didn't arrive")
     }
 
     /** Seals one JPEG to the vault's key as a staged file of its own. */

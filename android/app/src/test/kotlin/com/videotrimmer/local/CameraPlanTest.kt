@@ -111,6 +111,16 @@ class CameraPlanTest {
     }
 
     @Test
+    fun `what a photo can take at most, before it is taken`() {
+        val little = 1024L * 1024
+        // The same numbers as in camera_quality_test.dart: both sides count alike.
+        assertEquals(1_382_400 + little, RecordingRoom.photoBytes(1280, 720))
+        assertEquals(18_727_200 + little, RecordingRoom.photoBytes(4080, 3060))
+        // The largest that is ever kept outside a vault.
+        assertEquals(RecordingFormat.MAX_PHOTO + little, RecordingRoom.photoBytes(16320, 12240))
+    }
+
+    @Test
     fun `recording stops while the largest part still fits once more, and the time left says when`() {
         val spare = RecordingRoom.SPARE_BYTES
         assertFalse(RecordingRoom.mustStop(1000 + spare, 1000))
