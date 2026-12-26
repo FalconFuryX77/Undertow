@@ -122,6 +122,7 @@ stop_servers() {
   sh device_config delete activity_manager data_sync_fgs_timeout_duration >/dev/null 2>&1
   sh dumpsys deviceidle unforce >/dev/null 2>&1; sh dumpsys battery reset >/dev/null 2>&1
   sh cmd statusbar collapse >/dev/null 2>&1
+  sh "rm -f /sdcard/restore_left_*.mp4 /sdcard/restore_left.xml" >/dev/null 2>&1
   [ -n "${W:-}" ] && { sleep 1; rm -rf "$W"; }
 }
 trap stop_servers EXIT
