@@ -181,6 +181,10 @@ void main() {
     vault.free = 1 << 40;
     await show(t);
     expect(said(t), 'Room for about 31 min');
+    await t.tap(find.byKey(const Key('camera-mode-photo')));
+    await until(t, () => line.evaluate().isEmpty);
+    await t.pump(const Duration(seconds: 1));
+    expect(line, findsNothing, reason: 'nor does it stay when photos are chosen again');
     await done(t);
   });
 
