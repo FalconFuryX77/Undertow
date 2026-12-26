@@ -372,10 +372,48 @@ void main() {
   });
 
   group('choosing the way in, inside the vault', () {
+    late Directory tmp;
+    late VaultService vault;
+
     setUp(() async {
       CoverSettings.instance = CoverSettings(MemoryCoverStore());
       await CoverSettings.instance.load(askSkin: false);
+      tmp = await Directory.systemTemp.createTemp('cover_choices');
+      vault = VaultService(
+        crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+        storageDir: () async => tmp,
+      );
+      await vault.create(pin: pb('48291357'), initialChunks: 16);
     });
+
+    tearDown(() => tmp.delete(recursive: true));
+
+    Widget choices() =>
+        Provider<VaultService>.value(value: vault, child: const MaterialApp(home: CoverChoicesScreen()));
+
+    /// The PIN, asked for each time here: Settings, which would remember
+    /// it, is not under this screen.
+    Future<void> ownPin(WidgetTester t) async {
+      await answerPin(t, '48291357');
+      for (var i = 0; i < 15; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    /// Locks on the test's clock, where the PIN was checked, until the
+    /// vault's file is closed.
+    Future<void> done(WidgetTester t) async {
+      var closed = false;
+      vault.lock().whenComplete(() => closed = true).ignore();
+      for (var i = 0; i < 300 && !closed; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump();
+      }
+      expect(closed, isTrue);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+    }
 
     Future<void> setOrder(WidgetTester t, List<int> places) async {
       for (final p in places) {
@@ -388,10 +426,11 @@ void main() {
       t.view.physicalSize = const Size(1080, 4000);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
-      await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+      await t.pumpWidget(choices());
       await t.pump();
       await t.tap(find.byKey(const Key('door-strip')));
       await t.pumpAndSettle();
+      await ownPin(t);
       // A different second order: start again.
       await setOrder(t, order);
       await setOrder(t, [order[1], order[0], ...order.skip(2)]);
@@ -408,23 +447,28 @@ void main() {
       // And back to the title.
       await t.tap(find.byKey(const Key('door-title')));
       await t.pumpAndSettle();
+      expect(CoverSettings.instance.stripDoor, isTrue, reason: 'not before the PIN');
+      await ownPin(t);
       expect(CoverSettings.instance.stripDoor, isFalse);
+      await done(t);
     });
 
     testWidgets('cancelling the warning keeps the title', (t) async {
       t.view.physicalSize = const Size(1080, 4000);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
-      await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+      await t.pumpWidget(choices());
       await t.pump();
       await t.tap(find.byKey(const Key('door-strip')));
       await t.pumpAndSettle();
+      await ownPin(t);
       await setOrder(t, order);
       await setOrder(t, order);
       await t.pumpAndSettle();
       await t.tap(find.text('Cancel'));
       await t.pumpAndSettle();
       expect(CoverSettings.instance.stripDoor, isFalse);
+      await done(t);
     });
   });
 

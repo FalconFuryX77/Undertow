@@ -569,6 +569,8 @@ void _scenarios({required bool away}) {
       final hold = Completer<void>();
       await show(t, StorageScreen(installer: _HeldInstaller(hold, allowed: allowed)));
       await t.tap(find.byKey(const Key('storage-add')));
+      await settle(t);
+      await ownPin(t);
       await lockThenFinish(t, hold);
     });
   }
@@ -592,6 +594,8 @@ void _scenarios({required bool away}) {
         front.hold = hold;
       });
       await t.tap(find.byKey(const Key('start-over')));
+      await settle(t);
+      await ownPin(t);
       for (var i = 0; i < 200 && front.waiting == 0; i++) {
         await settle(t, 1);
       }

@@ -3,6 +3,27 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Settings ask for the PIN (unreleased)
+
+- **security** Changing a setting about getting into the vault, locking it,
+  or what happens to its data now asks for the PIN of the vault that is
+  open. Before, whoever held the phone with the vault open could turn the
+  locks off, set another way in, disconnect the backup or turn off being
+  erased remotely, with a tap. It asks for: "Lock when I leave the app"
+  and "Lock when idle"; the way in from the cover; on the Backup screen
+  connecting, disconnecting, starting over, automatic backup, uploading
+  while locked, previews first, full size only on Wi-Fi, Tor, what this
+  phone keeps, how long old versions are kept, the stop code, sealed mode,
+  and revoking a phone; remote erase; adding storage pieces and their
+  size.
+- It asks once for each visit to Settings, and again after the vault locks
+  or two minutes pass without a touch. Changing the PIN, the decoy, the
+  duress PIN, erasing and moving out ask every time, as before.
+- A cancelled or wrong PIN leaves the setting as it was. A wrong one counts
+  towards the lockout. It is the same in every vault.
+- Not asked for: looking at settings, the launcher name and icon, the
+  capture keys, backing up now, fetching and restoring.
+
 ## A lock while something is still running (unreleased)
 
 - **security** The check that notices an older copy of the vault file put
