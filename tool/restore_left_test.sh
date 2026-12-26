@@ -29,6 +29,7 @@
 #   underend, underendoff   not touched: the restore ends under the cover, on
 #              screen (RATE: 100000, say); then left with Home, or the screen
 #              goes off: only that ends the process
+#   screenon   films the screen going off over the open vault, and on again
 #   starts     films the first screen of a start, after a lock and without one
 #   ends       left, and the restore ends by itself (RATE: 150000, say)
 #   endson     the same with the app on screen (RATE: 600000, say)
@@ -69,6 +70,11 @@ said() { app | tail -n 1 | sed -E 's/^[0-9-]+ ([0-9:]+)[^]]*\] /\1 /' | cut -c1-
 now() { sh date +%s.%3N; }
 ACCEL="$("$ADB" -s "$DEVICE" emu sensor get acceleration | tr -d '\r' | sed -n 's/^acceleration = //p')"
 
+on_the_vault() { # the PIN is typed, and the vault's own screen is there
+  until_said "typed" 40
+  for _ in $(seq 1 20); do app | tail -n 1 | grep -q "covered=false.*sees=restore" && break; sleep 0.5; done
+  look; app | tail -n 1 | grep -q "covered=false.*sees=restore" || bad "not on the vault's own screen"
+}
 # What is not as it should be. A case has passed if there is nothing of it.
 BAD=""
 bad() { BAD="$BAD
@@ -219,8 +225,8 @@ begin() { # servers, a fresh install, and the restore up to its first file
   grant_media "$ADB" "$DEVICE" "$PKG"
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
   # Untouched for 30 s, the restore gets its cover before the case begins:
-  # "views" then types the PIN, to be left from the vault's own screen.
-  case "$CASE" in decoy) typed decoy ;; views) typed own ;; *) typed '' ;; esac
+  # "views" and "screenon" then type the PIN, to be left from the vault's own screen.
+  case "$CASE" in decoy) typed decoy ;; views|screenon) typed own ;; *) typed '' ;; esac
   case "$CASE" in home|limit|restricted) ;; *) sh pm grant "$PKG" android.permission.POST_NOTIFICATIONS ;; esac
   if [ "${CASE%off}" = limit ]; then sh device_config put activity_manager data_sync_fgs_timeout_duration 40000; fi
   if [ "$CASE" = refused ]; then sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; fi
@@ -360,10 +366,13 @@ for CASE in "$@"; do
       sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
       typed resume; swipe; gone_after 15 "$T0"
       left "still away" nothing; open_again; reopened; to_the_end 300 ;;
+    screenon)
+      on_the_vault; picture before
+      record screen 14; sh input keyevent KEYCODE_SLEEP; sleep 5; sh input keyevent KEYCODE_WAKEUP; sleep 3; look
+      app | tail -n 1 | grep -q "covered=true.*sees=cover" || bad "no cover"
+      recorded screen 14 ;;
     views)
-      until_said "typed" 40
-      for _ in $(seq 1 20); do app | tail -n 1 | grep -q "covered=false.*sees=restore" && break; sleep 0.5; done
-      look; app | tail -n 1 | grep -q "covered=false.*sees=restore" || bad "not on the vault's own screen"
+      on_the_vault
       record recents 14; sh input keyevent KEYCODE_HOME; sleep 2
       sh input keyevent KEYCODE_APP_SWITCH; sleep 3; picture recents_list
       sh input tap 540 1000; sleep 3; look; recorded recents 14
