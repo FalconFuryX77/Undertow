@@ -379,8 +379,9 @@ class VaultCamera {
     return (id: m['id'] as String, audio: m['audio'] == true, photo: _size(m['photo']), before: Duration(milliseconds: (m['beforeMs'] as num?)?.toInt() ?? 0));
   }
 
-  /// Changes what [startVideo] was told, for the video now running.
-  static Future<void> goOnWhenFull(bool on) => _channel.invokeMethod<void>('goOnWhenFull', {'on': on});
+  /// The video now running, told that it may go on when the phone is full,
+  /// ends then after all: nothing is left that may give way to it.
+  static Future<void> goOnNoMore() => _channel.invokeMethod<void>('goOnNoMore');
 
   /// How the video being recorded is doing; asked for about once a second.
   static Future<VideoStatus> videoStatus() async {

@@ -93,6 +93,11 @@ class Vault extends VaultProvider {
   final List<(Set<String>, bool)> replacedFor = [];
   bool stuck = false;
 
+  /// What waits for room, if a test says so.
+  Set<String>? waits;
+  @override
+  int waitingOf(Iterable<String> ids) => waits == null ? super.waitingOf(ids) : ids.where(waits!.contains).length;
+
   @override
   Future<bool> mayReplace(Overwriting o, int bytes) async => may;
   @override
@@ -126,6 +131,9 @@ void main() {
   late List<Map<Object?, Object?>> kept;
   var early = false;
   Map<String, Object?> status = const {};
+
+  /// The files of the video that ends next.
+  List<String> videoIds = const ['v1'];
   String? earlyOff;
   var picture = true;
 
@@ -164,6 +172,7 @@ void main() {
     kept = [];
     early = false;
     status = const {};
+    videoIds = const ['v1'];
     earlyOff = null;
     picture = true;
     missing = {};
@@ -223,7 +232,7 @@ void main() {
           return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1, ...status};
         case 'stopVideo':
           await stopping?.future;
-          return {'id': 'v1', 'ids': ['v1'], 'durationMs': 5000};
+          return {'id': videoIds.first, 'ids': videoIds, 'durationMs': 5000};
         case 'flash':
           return (call.arguments as Map)['mode'];
         case 'brightness':
@@ -1226,7 +1235,7 @@ void main() {
       expect(there('camera-replacing'), isTrue);
       expect(there('camera-time-left'), isFalse, reason: 'it no longer ends when the storage does');
       expect(there('camera-timer'), isTrue);
-      expect(count('goOnWhenFull'), 0);
+      expect(count('goOnNoMore'), 0);
       await stop(t);
       await done(t);
     });
@@ -1237,8 +1246,7 @@ void main() {
       vault.stuck = true;
       status = full;
       await t.pump(const Duration(seconds: 1));
-      await until(t, () => count('goOnWhenFull') > 0);
-      expect(last('goOnWhenFull')['on'], isFalse);
+      await until(t, () => count('goOnNoMore') > 0);
       expect(there('camera-replacing'), isFalse);
       await stop(t);
       await done(t);
@@ -1265,7 +1273,7 @@ void main() {
       await done(t);
     });
 
-    testWidgets('a video that began by itself replaces nothing until something is pressed', (t) async {
+    testWidgets('a video that began by itself replaces nothing, whatever is pressed', (t) async {
       await showOn(t, choices: const CameraChoices(recordAtOnce: true));
       await until(t, () => there('camera-timer'), 'it began by itself');
       expect(last('startVideo')['goOnWhenFull'], isFalse);
@@ -1273,12 +1281,31 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       await settle(t);
       expect(vault.replacedFor, isEmpty);
+      // As in a pocket.
       await t.tap(key('camera-photo'));
-      await until(t, () => count('goOnWhenFull') > 0);
-      expect(last('goOnWhenFull')['on'], isTrue);
+      await settle(t);
+      await t.tapAt(t.getCenter(key('camera-picture')) - const Offset(60, 0));
+      await settle(t);
+      await t.pump(const Duration(seconds: 1));
+      await settle(t);
+      expect(there('camera-timer'), isTrue);
+      expect([for (final c in calls) c.method], isNot(contains('goOnWhenFull')));
+      expect(vault.replacedFor, isEmpty);
+      await stop(t);
+      expect(vault.replacedFor, isEmpty);
+
+      // The next one, begun by hand, may; but not for what is left of this one.
+      videoIds = const ['v2', 'v3'];
+      vault.waits = {'v1', 'v2', 'v3'};
+      status = const {'secondsLeft': 40, 'tight': true, 'done': ['v2']};
+      await record(t);
+      expect(last('startVideo')['goOnWhenFull'], isTrue);
       await t.pump(const Duration(seconds: 1));
       await until(t, () => vault.replacedFor.isNotEmpty);
       await stop(t);
+      await settle(t);
+      expect(vault.replacedFor.length, greaterThan(1));
+      expect({for (final (ids, _) in vault.replacedFor) ...ids}, {'v2', 'v3'});
       await done(t);
     });
   });

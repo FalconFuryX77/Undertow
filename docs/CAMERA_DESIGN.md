@@ -367,8 +367,8 @@ By calculation a video of 3 MB a second then never ends for want of room; one
 at Best (15 MB a second) ends by itself unless the phone is faster.
 
 **Who may.** Only a recording its owner began in the open vault. One that began
-by itself ("Record as soon as the camera opens") may once something has been
-pressed. Nothing is replaced while the
+by itself ("Record as soon as the camera opens") never does, whatever is
+pressed meanwhile: that happens in a pocket too. Nothing is replaced while the
 vault is locked: the capture keys need no PIN, and whoever holds the locked
 phone could push out what is in it. After the unlock a line asks, but only if
 the phone is full as well; otherwise storage can be added to the vault. It

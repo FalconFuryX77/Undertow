@@ -109,7 +109,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   /// And the phone was full since it began.
   bool _wasFull = false;
 
-  /// It began by itself, and nothing was pressed since: then it may not.
+  /// It began by itself: then it may not, whatever is pressed meanwhile, and
+  /// none of it takes the place of anything unasked later either.
   bool _byItself = false;
   bool _makingWay = false;
   int _movedMeanwhile = 0;
@@ -443,33 +444,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       final r = await _vault.moveInReplacing(o, one: true);
       _movedMeanwhile += r.moved;
       // Nothing is left that may go: it ends as in any other vault.
-      if (r.stuck && _recording) await _mayGoOn(false);
+      if (r.stuck && _recording) {
+        await VaultCamera.goOnNoMore();
+        if (mounted) setState(() => _goesOn = false);
+      }
     } catch (e) {
       debugPrint('no room made: $e');
     } finally {
       _makingWay = false;
     }
-  }
-
-  Future<void> _mayGoOn(bool on) async {
-    await VaultCamera.goOnWhenFull(on);
-    if (mounted) setState(() => _goesOn = on);
-  }
-
-  /// A video that began by itself may replace nothing until its owner has
-  /// shown to be there.
-  void _pressedSomething() {
-    if (!_byItself || !_recording) return;
-    _byItself = false;
-    final o = _overwriting;
-    if (o == null) return;
-    unawaited(() async {
-      try {
-        if (await _vault.mayReplace(o, Overwrite.leastPart) && mounted && _recording) await _mayGoOn(true);
-      } catch (e) {
-        debugPrint('goes on as before: $e');
-      }
-    }());
   }
 
   /// What was recorded moves in: where there is room, and then, if a video
@@ -500,7 +483,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   // ─── Shots ───────────────────────────────────────────────────────
 
   Future<void> _press(_Shot shot) async {
-    _pressedSomething();
     // A camera that failed to open is tried again, for this press.
     if (_failed && _opening == null) unawaited(_open());
     if (_camera == null && _opening == null) return _start();
@@ -514,7 +496,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   void _tapped(Offset at) {
-    _pressedSomething();
     switch (_choices.tap) {
       case PictureTap.focus:
         unawaited(_focus(at, hold: false));
@@ -683,7 +664,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _say(Tx.savingTheVideoToTheVault);
     try {
       final before = _movedMeanwhile;
-      _overwriting?.ids.addAll(r?.ids ?? const []);
+      if (!_byItself) _overwriting?.ids.addAll(r?.ids ?? const []);
       final moved = await _moveIn(replacing);
       final (text, isError) = _whatBecameOf(r?.ids ?? const [], r?.error, r?.stalled ?? Duration.zero, before + moved);
       _say(text, error: isError);
@@ -924,10 +905,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Widget _round(String key, IconData icon, String label, VoidCallback onPressed) => CameraButton(
         key: Key(key),
         label: label,
-        onPressed: () {
-          _pressedSomething();
-          onPressed();
-        },
+        onPressed: onPressed,
         child: Container(
           width: 52,
           height: 52,
@@ -1088,10 +1066,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         child: CameraButton(
           key: Key(key),
           label: label,
-          onPressed: () {
-            _pressedSomething();
-            onPressed();
-          },
+          onPressed: onPressed,
           child: Container(
             height: 54,
             margin: const EdgeInsets.symmetric(horizontal: 4),
@@ -1177,11 +1152,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             : _messageIsError
                 ? _message
                 : null;
-    void back() {
-      _pressedSomething();
-      _setDark(false);
-    }
-
+    void back() => _setDark(false);
     return PictureTouch(
       key: const Key('camera-darkness'),
       onTap: (_) => back(),

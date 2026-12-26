@@ -270,11 +270,10 @@ class VaultCamera(
             }
             // Debug builds: what the camera says it did with what was asked.
             "applied" -> if (debug) op(result) { applied() } else result.notImplemented()
-            // Whether the video now running may go on when the phone is full:
-            // its finished parts then move into the vault while it runs.
-            "goOnWhenFull" -> op(result) {
-                goesOn = call.argument<Boolean>("on") == true
-                recorder?.goesOn = goesOn
+            // Nothing is left that may give way to the video now running.
+            "goOnNoMore" -> op(result) {
+                goesOn = false
+                recorder?.goesOn = false
                 true
             }
             "stopVideo" -> op(result) { stopVideo() }

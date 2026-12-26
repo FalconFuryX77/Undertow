@@ -106,7 +106,8 @@ The new screen:
   the phone are both full, a recording goes on and replaces the oldest ones
   made with this app. **It deletes recordings that are not in the backup for
   good.** Never favourites, notes or imported files, never while the vault is
-  locked, and never in the backup. The vault then lists what was replaced. At the best
+  locked or for a video that began by itself, and never in the backup. The
+  vault then lists what was replaced. At the best
   level a video may still end by itself; a sound recording always does.
 - "Make room", on the camera and in the vault, while something waits: delete
   something, the largest first, or add storage pieces.
