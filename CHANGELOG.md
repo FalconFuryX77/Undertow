@@ -57,7 +57,8 @@ Recording and storage:
   is full it says that what is recorded waits. It warns that storage is
   almost full under 10 minutes before a video, under 5 minutes during it, and
   in red under one minute. With less than 10 seconds of storage on the phone a
-  video is not begun. Nothing is ever deleted or overwritten to make room.
+  video is not begun. Nothing is deleted or overwritten to make room, unless
+  that was switched on (below).
 - A video that ends by itself (the phone's storage is full, the camera was
   taken away) is moved in at once, and the screen says why it ended. Before,
   the screen went on counting.
@@ -101,6 +102,12 @@ The new screen:
   the moment the camera opens; those seconds are kept in memory only, and
   thrown away unless a video is started.
 - A buzz when a video starts and ends, which can be switched off.
+- Can be switched on, and off again, with the vault's PIN: when the vault and
+  the phone are both full, a recording goes on and replaces the oldest ones
+  made with this app. **It deletes recordings that are not in the backup for
+  good.** Never favourites, notes or imported files, never while the vault is
+  locked, and never in the backup. The vault then lists what was replaced. At the best
+  level a video may still end by itself; a sound recording always does.
 - "Make room", on the camera and in the vault, while something waits: delete
   something, the largest first, or add storage pieces.
 - **A video no longer ends because nobody touches the phone.** Before, the
@@ -170,7 +177,8 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   while locked, previews first, full size only on Wi-Fi, Tor, what this
   phone keeps, how long old versions are kept, the stop code, sealed mode,
   and revoking a phone; remote erase; adding storage pieces and their
-  size; and "Ask for the PIN when exporting".
+  size; "Ask for the PIN when exporting"; and, in the camera's settings,
+  replacing the oldest recordings.
 - **security** The fifth PIN refused inside an open vault now locks it. That
   is a wrong one where the app asks for the PIN, or a new PIN that is
   already taken. They count together with the wrong ones at the lock

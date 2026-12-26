@@ -2,11 +2,13 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/vault_item.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../theme/ui.dart';
 import '../util/format.dart';
 import 'export_dialog.dart';
+import 'overwrite_sheet.dart';
 import 'storage_screen.dart';
 
 /// "2 recordings wait for room (3.4 GB)", or null: none does.
@@ -16,24 +18,75 @@ String? waitingLine(WaitingForRoom w) => switch (w.count) {
       final n => Tx.xRecordingsWait(n, formatBytes(w.bytes)),
     };
 
-/// In the vault, while something waits.
-class WaitingLine extends StatelessWidget {
+/// In the vault, while something waits; and if older recordings could give
+/// way to it, whether they shall.
+class WaitingLine extends StatefulWidget {
   const WaitingLine({super.key});
 
   @override
+  State<WaitingLine> createState() => _WaitingLineState();
+}
+
+class _WaitingLineState extends State<WaitingLine> {
+  late final VaultProvider _vault = context.read<VaultProvider>();
+  List<VaultItem>? _wouldGo;
+
+  @override
+  void initState() {
+    super.initState();
+    _vault.waitingForRoom.addListener(_look);
+    _look();
+  }
+
+  @override
+  void dispose() {
+    _vault.waitingForRoom.removeListener(_look);
+    super.dispose();
+  }
+
+  Future<void> _look() async {
+    List<VaultItem>? would;
+    try {
+      would = await _vault.wouldGoForWaiting();
+    } catch (e) {
+      debugPrint('nothing to replace: $e');
+    }
+    if (mounted) setState(() => _wouldGo = would);
+  }
+
+  /// With what would go now: something may have been marked or deleted since
+  /// the line was drawn, and only what is shown there may go.
+  Future<void> _ask() async {
+    await _look();
+    final would = _wouldGo;
+    if (!mounted) return;
+    await (would == null ? showMakeRoom(context) : showReplaceForWaiting(context, would));
+  }
+
+  @override
   Widget build(BuildContext context) => ValueListenableBuilder(
-        valueListenable: context.read<VaultProvider>().waitingForRoom,
-        builder: (context, waiting, _) => switch (waitingLine(waiting)) {
-          null => const SizedBox.shrink(),
-          final line => Padding(
-              padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, 8, 12),
-              child: Row(children: [
-                const Icon(Icons.hourglass_empty_rounded, size: 16, color: Ui.ink3),
-                const SizedBox(width: 8),
-                Expanded(child: Text(line, key: const Key('home-waiting'), style: Ui.detail())),
-                TextButton(key: const Key('home-make-room'), onPressed: () => showMakeRoom(context), child: Text(Tx.makeRoom)),
-              ]),
-            ),
+        valueListenable: _vault.waitingForRoom,
+        builder: (context, waiting, _) {
+          final line = waitingLine(waiting), would = _wouldGo;
+          if (line == null) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(Ui.gutter, 0, 8, 12),
+            child: Row(children: [
+              const Icon(Icons.hourglass_empty_rounded, size: 16, color: Ui.ink3),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(would == null ? line : '$line. ${Tx.replaceForWaiting}', key: const Key('home-waiting'), style: Ui.detail()),
+              ),
+              if (would == null)
+                TextButton(key: const Key('home-make-room'), onPressed: () => showMakeRoom(context), child: Text(Tx.makeRoom))
+              else
+                TextButton(
+                  key: const Key('home-replace'),
+                  onPressed: _ask,
+                  child: Text(Tx.replacedShow),
+                ),
+            ]),
+          );
         },
       );
 }

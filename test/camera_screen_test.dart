@@ -88,6 +88,19 @@ class Vault extends VaultProvider {
     return super.importPhoto(jpeg, takenIn: takenIn, key: key, overwriting: overwriting);
   }
 
+  /// Something in the vault may give way; and what was moved in for that.
+  bool may = false;
+  final List<(Set<String>, bool)> replacedFor = [];
+  bool stuck = false;
+
+  @override
+  Future<bool> mayReplace(Overwriting o, int bytes) async => may;
+  @override
+  Future<({int moved, bool stuck})> moveInReplacing(Overwriting o, {bool one = false}) async {
+    replacedFor.add((o.ids.toSet(), one));
+    return (moved: stuck ? 0 : 1, stuck: stuck);
+  }
+
   @override
   Future<int> importRecordings({bool startedHere = false}) async => 1;
 }
@@ -112,6 +125,7 @@ void main() {
   Completer<void>? photoComes;
   late List<Map<Object?, Object?>> kept;
   var early = false;
+  Map<String, Object?> status = const {};
   String? earlyOff;
   var picture = true;
 
@@ -149,6 +163,7 @@ void main() {
     photoComes = null;
     kept = [];
     early = false;
+    status = const {};
     earlyOff = null;
     picture = true;
     missing = {};
@@ -205,7 +220,7 @@ void main() {
         case 'earlyStatus':
           return {'on': early && earlyOff == null, 'keepsMs': 5000, 'sound': true, 'off': earlyOff};
         case 'videoStatus':
-          return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1};
+          return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1, ...status};
         case 'stopVideo':
           await stopping?.future;
           return {'id': 'v1', 'ids': ['v1'], 'durationMs': 5000};
@@ -1113,6 +1128,157 @@ void main() {
       }
       await settle(t);
       expect(early, isTrue);
+      await done(t);
+    });
+  });
+
+  group('replacing the oldest when everything is full', () {
+    const full = {'secondsLeft': 40, 'tight': true, 'done': ['v1']};
+
+    /// The camera's screen in a vault that is set to it.
+    Future<void> showOn(WidgetTester t, {bool may = true, CameraChoices choices = const CameraChoices()}) async {
+      vault.may = may;
+      await unlocked(t);
+      await t.runAsync(() async {
+        await Overwrite.setReplacing(service.session!, true);
+        await choices.save(service.session!);
+      });
+      await app(t);
+      await open(t);
+    }
+
+    testWidgets('is off, takes a hold and the PIN to switch on, and the PIN to switch off', (t) async {
+      await show(t);
+      expect(there('camera-overwrite-on'), isFalse);
+      await settings(t);
+      await choose(t, 'camera-overwrite');
+      expect(find.text(Tx.replaceCaution), findsOneWidget);
+      expect(find.text(Tx.replaceSafe), findsOneWidget);
+      expect(find.text(Tx.replaceLimits), findsOneWidget);
+      expect(there('overwrite-backup'), isTrue, reason: 'this vault has no backup');
+      // A tap is not a hold.
+      await t.ensureVisible(key('overwrite-hold'));
+      await t.pumpAndSettle();
+      await t.tap(key('overwrite-hold'));
+      await settle(t);
+      expect(there('overwrite-ask'), isTrue);
+
+      Future<void> hold() async {
+        final g = await t.startGesture(t.getCenter(key('overwrite-hold')));
+        await t.pump(const Duration(milliseconds: 150)); // see below
+        await t.pump(const Duration(milliseconds: 1200));
+        await g.up();
+        await until(t, () => there('confirm-pin'), 'the PIN is asked for');
+      }
+
+      await hold();
+      await t.tap(find.text('Cancel'));
+      await settle(t);
+      expect(Overwrite.isOn(service.session!), isFalse);
+      expect(there('camera-overwrite-on'), isFalse);
+
+      await choose(t, 'camera-overwrite');
+      await t.ensureVisible(key('overwrite-hold'));
+      await t.pumpAndSettle();
+      await hold();
+      await typePin(t, '12345678');
+      await t.tap(key('confirm-pin-ok'));
+      await until(t, () => Overwrite.isOn(service.session!), 'it is on');
+      await settle(t);
+      await t.tap(key('camera-panel-done'));
+      await settle(t);
+      expect(there('camera-overwrite-on'), isTrue, reason: 'and the camera shows it');
+
+      await settings(t);
+      Future<void> off() async {
+        await choose(t, 'camera-overwrite');
+        expect(there('overwrite-ask'), isFalse, reason: 'no warning for that');
+        expect(there('confirm-pin'), isTrue, reason: 'but the PIN, again');
+      }
+
+      await off();
+      await t.tap(find.text('Cancel'));
+      await settle(t);
+      expect(Overwrite.isOn(service.session!), isTrue);
+      await off();
+      await typePin(t, '12345678');
+      await t.tap(key('confirm-pin-ok'));
+      await until(t, () => !Overwrite.isOn(service.session!), 'it is off');
+      await settle(t);
+      await t.tap(key('camera-panel-done'));
+      await settle(t);
+      expect(there('camera-overwrite-on'), isFalse);
+      await done(t);
+    });
+
+    testWidgets('a video goes on when the phone is full, and what is finished of it moves in', (t) async {
+      await showOn(t);
+      await record(t);
+      expect(last('startVideo')['goOnWhenFull'], isTrue);
+      await t.pump(const Duration(seconds: 1));
+      await settle(t);
+      expect(vault.replacedFor, isEmpty, reason: 'not before it is full');
+      status = full;
+      await t.pump(const Duration(seconds: 1));
+      await until(t, () => vault.replacedFor.isNotEmpty);
+      expect(vault.replacedFor.first.$1, {'v1'});
+      expect(vault.replacedFor.first.$2, isTrue, reason: 'one at a time');
+      expect(there('camera-replacing'), isTrue);
+      expect(there('camera-time-left'), isFalse, reason: 'it no longer ends when the storage does');
+      expect(there('camera-timer'), isTrue);
+      expect(count('goOnWhenFull'), 0);
+      await stop(t);
+      await done(t);
+    });
+
+    testWidgets('until nothing is left that may go: then it ends as without it', (t) async {
+      await showOn(t);
+      await record(t);
+      vault.stuck = true;
+      status = full;
+      await t.pump(const Duration(seconds: 1));
+      await until(t, () => count('goOnWhenFull') > 0);
+      expect(last('goOnWhenFull')['on'], isFalse);
+      expect(there('camera-replacing'), isFalse);
+      await stop(t);
+      await done(t);
+    });
+
+    testWidgets('is not asked for if it is off, or nothing may go', (t) async {
+      vault.may = true;
+      await show(t);
+      await record(t);
+      expect(last('startVideo')['goOnWhenFull'], isFalse);
+      status = full;
+      await t.pump(const Duration(seconds: 1));
+      await settle(t);
+      expect(vault.replacedFor, isEmpty);
+      await stop(t);
+      await done(t);
+    });
+
+    testWidgets('a favourite is no reason to go on', (t) async {
+      await showOn(t, may: false);
+      await record(t);
+      expect(last('startVideo')['goOnWhenFull'], isFalse);
+      await stop(t);
+      await done(t);
+    });
+
+    testWidgets('a video that began by itself replaces nothing until something is pressed', (t) async {
+      await showOn(t, choices: const CameraChoices(recordAtOnce: true));
+      await until(t, () => there('camera-timer'), 'it began by itself');
+      expect(last('startVideo')['goOnWhenFull'], isFalse);
+      status = full;
+      await t.pump(const Duration(seconds: 1));
+      await settle(t);
+      expect(vault.replacedFor, isEmpty);
+      await t.tap(key('camera-photo'));
+      await until(t, () => count('goOnWhenFull') > 0);
+      expect(last('goOnWhenFull')['on'], isTrue);
+      await t.pump(const Duration(seconds: 1));
+      await until(t, () => vault.replacedFor.isNotEmpty);
+      await stop(t);
       await done(t);
     });
   });

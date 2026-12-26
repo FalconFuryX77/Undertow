@@ -9,7 +9,9 @@ import '../theme/ui.dart';
 import '../viewers/file_kind.dart';
 import 'export_dialog.dart';
 import 'export_several.dart';
+import 'fetch_dialog.dart';
 import 'make_room.dart';
+import 'overwrite_sheet.dart';
 import 'camera_screen.dart';
 import 'recorder_screen.dart';
 import 'package:provider/provider.dart';
@@ -501,6 +503,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               text: Tx.yourDuressPinWasSetBy,
               onDismiss: () => setState(() => _duressHintDismissed = true),
             ),
+          const ReplacedLine(),
           const WaitingLine(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
@@ -731,18 +734,39 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     );
   }
 
-  /// A quiet mark on an item whose full size is only in the backup.
-  static Widget _releasedMark(VaultItem item) => Padding(
-        key: Key('released-mark-${item.id}'),
-        padding: const EdgeInsets.only(top: 3),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.cloud_done_outlined, size: 13, color: Ui.ink3),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(Tx.fullSizeIsInTheBackup3, style: Ui.data(size: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+  /// A quiet mark on an item whose full size is only in the backup. One that
+  /// gave way when everything was full has its own.
+  Widget _releasedMark(VaultItem item) {
+    final provider = context.read<VaultProvider>(), there = provider.gaveWay(item), failed = there?.failed != null;
+    return Padding(
+      key: Key('released-mark-${item.id}'),
+      padding: const EdgeInsets.only(top: 3),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(
+          failed
+              ? Icons.cloud_off_outlined
+              : there != null
+                  ? Icons.cloud_outlined
+                  : Icons.cloud_done_outlined,
+          size: 13,
+          color: failed ? Ui.alert : Ui.ink3,
+        ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            there == null
+                ? Tx.fullSizeIsInTheBackup3
+                : !failed && provider.nothingHere(item)
+                    ? fetchFirst(item)
+                    : whereItIs(there),
+            style: failed ? Ui.data(size: 11, color: Ui.alert) : Ui.data(size: 11),
+            maxLines: there == null ? 1 : 2,
+            overflow: TextOverflow.ellipsis,
           ),
-        ]),
-      );
+        ),
+      ]),
+    );
+  }
 
   static IconData _icon(VaultItem item) {
     final m = item.mimeType.toLowerCase();

@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../models/vault_item.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
+import '../recorder/overwrite.dart';
 import '../sync/sealed_mode.dart';
 import '../sync/vault_sync.dart';
 import '../util/format.dart';
@@ -304,6 +305,19 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Widget _body() {
+    if (context.read<VaultProvider>().nothingHere(_currentItem)) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            fetchFirst(_currentItem),
+            key: const Key('fetch-first'),
+            style: AppFonts.ui(color: Ui.ink2),
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator(color: Ui.signal));
     }
@@ -359,18 +373,27 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   /// copy, and the full size can be fetched.
   Widget _releasedBanner() {
     final s = context.read<VaultService>().session;
+    final there = context.read<VaultProvider>().gaveWay(_currentItem);
     return Container(
       key: const Key('released-banner'),
       color: Ui.surface,
       padding: const EdgeInsets.fromLTRB(Ui.gutter, 6, 8, 6),
       child: Row(children: [
-        const Icon(Icons.cloud_done_outlined, size: 18, color: Ui.ink3),
+        switch (there) {
+          null => const Icon(Icons.cloud_done_outlined, size: 18, color: Ui.ink3),
+          There(failed: null) => const Icon(Icons.cloud_outlined, size: 18, color: Ui.ink3),
+          _ => const Icon(Icons.cloud_off_outlined, size: 18, color: Ui.alert),
+        },
         const SizedBox(width: 10),
         Expanded(
           child: Text(
-            s == null ? Tx.fullSizeIsInTheBackup2 : fetchPrompt(s),
+            there != null
+                ? [if (!context.read<VaultProvider>().nothingHere(_currentItem)) Tx.thereSmallCopy, whereItIs(there)].join(' ')
+                : s == null
+                    ? Tx.fullSizeIsInTheBackup2
+                    : fetchPrompt(s),
             key: const Key('released-text'),
-            style: Ui.detail(),
+            style: Ui.detail(color: there?.failed == null ? Ui.ink2 : Ui.alert),
           ),
         ),
         TextButton(

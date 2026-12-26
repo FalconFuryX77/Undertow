@@ -320,6 +320,92 @@ started, two at Best.
   the phone takes no photos during a video, the seconds are given up for the
   photo and begin anew.
 
+### 3.4 Replacing the oldest when everything is full
+
+A switch, **off at first**, for each vault its own. Turning it on shows a
+warning and, if there is no backup, a way to set one up; it takes a hold and
+the vault's PIN. Turning it off takes the PIN too, as every setting about what
+happens to the vault's data does. It is asked for each time.
+
+**When.** Only once the phone is full and the vault has no free place. The
+phone counts as full while 300 MB or less would be left, and for a video
+sooner: when what is left is less than it records while a finished part moves
+in. From then on the vault doesn't grow any more, as that would take the room
+the video needs.
+
+**What goes.** What this app's camera, sound recorder and capture keys
+recorded, before the camera was opened, and that is whole on the phone. Never
+favourites, notes or imported files, nor what is only in the backup already.
+First what the backup has, then the rest; the oldest first in each. If all of
+it together is not enough, nothing goes, and the recording ends as in a vault
+without the switch.
+
+**How a video goes on.** The vault's file never gets smaller, and a running
+video is written outside it. So deleting alone gives the phone nothing back:
+
+1. The recorder ends its part at the next picture that stands on its own and
+   goes on with the next one. Parts get as small as 64 MB.
+2. The oldest recordings are deleted, as many as this part needs. That and the
+   note of it are one commit of the vault.
+3. The part moves into their place, and its file outside is deleted. Only that
+   gives the phone room again.
+
+Something goes only when the finished part that takes its place is there. If
+the app dies between 2 and 3, the part is still outside, encrypted, and moves
+in at the next unlock.
+
+**How fast.** Replacing writes everything twice: random data over the old, then
+the new. The recorder counts on 5 MB a second for both together, and cuts so
+that it has twice the time it needs. That is an assumption, not a measurement.
+By calculation a video of 3 MB a second then never ends for want of room; one
+at Best (15 MB a second) ends by itself unless the phone is faster.
+
+**Who may.** Only a recording its owner began in the open vault. One that began
+by itself ("Record as soon as the camera opens") may once something has been
+pressed. Nothing is replaced while the vault is locked: the capture keys need
+no PIN, and whoever holds the locked phone could push out what is in it. After
+the unlock a line asks, and shows which would go. Only those shown may then
+go: if they turn out not to be enough (one was made a favourite, or the backup
+hasn't got it after all), nothing else goes instead, and the line asks again.
+
+**The backup is never told to delete.** Of what it has, only the phone's copy
+goes; the item stays in the vault's list and can be fetched back. A photo
+leaves its small copy; of a video or sound none is made, as that would take the
+encoder the new video needs. The ids of all that is gone for good are kept in
+the vault, and the backup sends no deletion for them, whatever its own notes
+say.
+
+What the backup has is known from what the phone noted when it sent it. The
+server is asked as well, for ten seconds at most each time something has to give
+way: whether that version is still the current one and every piece is there. It
+isn't asked if the vault is backed up by hand only, or while a backup is
+running. If it answers no, the item stays on the phone, and something else goes.
+
+That is less than "Free up space" does, which reads back what the server holds
+before anything leaves the phone. So such an item has its own mark and words, in
+the list and when opened: "The backup says it has all of it (asked on …)", or
+"In the backup when last seen on …" if the server wasn't asked or didn't answer.
+That date is when the backup took it. If a fetch, or the backup's own
+look at what is only there, finds a piece missing or damaged, the item says so
+instead, with the date, and an alarm is raised (`gave-way`); until that is marked
+as read, nothing more is left to this server. The item stays in the list, and the
+fetch can be tried again. Nothing looks for this by itself: a missing piece shows
+only when the item is fetched, renamed, tagged or made a favourite.
+
+An item stays as well if it can't be told what the backup has of it: half sent,
+renamed since, still in the queue, or while an alarm about the server stands.
+Backups made by earlier versions lack one note this needs; the first backup with
+a connection after the switch was turned on fills it in. Until then those items
+stay.
+
+**Afterwards** the vault says how many were replaced, which, from when, and what
+became of each, until the list is cleared.
+
+**Not covered.** At Best a video may still end by itself once everything is full
+(see above). A sound recording always ends when the phone is full, as before.
+Whether a real phone reaches 5 MB a second isn't tried; the emulator says
+nothing about it.
+
 ## 4. What a file gives away
 
 | | JPEG | MP4 | DNG |
@@ -343,7 +429,8 @@ record no place.
   encoders offer; the way from a tap to a place on the sensor, for every
   rotation, mirrored and zoomed; cutting into parts (none too large, none
   missing, each playable); the H.265 header; the free space rule; what waits
-  for room (over a restart, after room was made, weeks later); the export's
+  for room (over a restart, after room was made, weeks later); what gives way
+  when everything is full, and what never does; the export's
   rules, each with a lock, a cancel and a copy that doesn't match.
 - **On the emulator:** export through Android's real folder picker; recording
   at the levels it has; parts, with a small limit; DNG if its camera makes one;

@@ -17,6 +17,7 @@ import '../camera/vault_camera.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
+import '../recorder/overwrite.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/security_channel_service.dart';
 import '../services/vault_service.dart';
@@ -25,6 +26,8 @@ import '../theme/ui.dart';
 import '../vault/vault_container.dart';
 import 'camera_panel.dart';
 import 'make_room.dart';
+import 'overwrite_sheet.dart';
+import 'settings_visit.dart';
 
 /// Asks for a permission without the vault locking while Android's prompt
 /// is up.
@@ -92,6 +95,25 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Timer? _tick;
   bool _hot = false;
 
+  /// This use of the camera, if the vault is set to replacing its oldest
+  /// recordings when everything is full ([Overwrite]).
+  Overwriting? _overwriting;
+  final DateTime _openedAt = DateTime.now();
+
+  /// There is something that may go; as far as was looked before a video.
+  bool _mayReplace = false;
+
+  /// The video now running goes on by replacing when the phone is full.
+  bool _goesOn = false;
+
+  /// And the phone was full since it began.
+  bool _wasFull = false;
+
+  /// It began by itself, and nothing was pressed since: then it may not.
+  bool _byItself = false;
+  bool _makingWay = false;
+  int _movedMeanwhile = 0;
+
   /// How long a video can still be; null: not known (yet).
   TimeLeft? _left;
 
@@ -152,6 +174,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (_session case final s?) {
       _quality = CameraQuality.of(s);
       _choices = CameraChoices.of(s);
+      if (Overwrite.isOn(s)) _overwriting = Overwriting(_openedAt);
     }
     WidgetsBinding.instance.addObserver(this);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -177,9 +200,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _lockSub?.cancel();
     _darkBars(false);
     final wasRecording = _recording || _starting;
+    final replacing = _goesOn && _wasFull ? _overwriting : null;
     // Stops a video in progress (it's kept, encrypted) and frees the camera.
     VaultCamera.close().then((_) {
-      if (wasRecording) unawaited(_vault.importRecordings(startedHere: true).catchError((Object _) => 0));
+      if (wasRecording) unawaited(_moveIn(replacing).then((_) {}, onError: (Object _) {}));
     }).catchError((Object _) {});
     if (wasRecording) unawaited(SecurityChannelService.setKeepScreenOn(false));
     SystemChrome.setPreferredOrientations(const []);
@@ -304,7 +328,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final picture = await VaultCamera.firstPicture();
     if (!_isOn(s) || _away || _panel || _opening != null) return;
     if (!picture) return _say(Tx.atOnceNoPicture, error: true);
-    await _startVideo();
+    await _startVideo(byItself: true);
   }
 
   // ─── The seconds before ──────────────────────────────────────────
@@ -353,6 +377,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     try {
       final now = await _vault.roomNow();
       if (!mounted || now == null || _recording || !identical(_camera, c)) return;
+      final o = _overwriting, may = o != null && await _vault.mayReplace(o, Overwrite.leastPart);
+      if (!mounted || _recording || !identical(_camera, c)) return;
       final free = now.phoneFree;
       final lefts = {
         for (final e in c.offers.videoLevels.entries)
@@ -365,6 +391,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           ),
       };
       setState(() {
+        _mayReplace = may;
         _lefts = lefts;
         _left = lefts[_quality.video];
       });
@@ -391,6 +418,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         unawaited(_stopVideo());
         return;
       }
+      if (_goesOn && st.tight) unawaited(_makeWay(st.done));
       final r = _room;
       setState(() {
         _hot = st.hot;
@@ -401,6 +429,55 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     } finally {
       _looking = false;
     }
+  }
+
+  /// The phone is full, and the video goes on: a finished part of it moves
+  /// into the vault, where the oldest recordings give way to it.
+  Future<void> _makeWay(List<String> done) async {
+    final o = _overwriting;
+    if (_makingWay || o == null || done.isEmpty) return;
+    _makingWay = true;
+    setState(() => _wasFull = true);
+    try {
+      o.ids.addAll(done);
+      final r = await _vault.moveInReplacing(o, one: true);
+      _movedMeanwhile += r.moved;
+      // Nothing is left that may go: it ends as in any other vault.
+      if (r.stuck && _recording) await _mayGoOn(false);
+    } catch (e) {
+      debugPrint('no room made: $e');
+    } finally {
+      _makingWay = false;
+    }
+  }
+
+  Future<void> _mayGoOn(bool on) async {
+    await VaultCamera.goOnWhenFull(on);
+    if (mounted) setState(() => _goesOn = on);
+  }
+
+  /// A video that began by itself may replace nothing until its owner has
+  /// shown to be there.
+  void _pressedSomething() {
+    if (!_byItself || !_recording) return;
+    _byItself = false;
+    final o = _overwriting;
+    if (o == null) return;
+    unawaited(() async {
+      try {
+        if (await _vault.mayReplace(o, Overwrite.leastPart) && mounted && _recording) await _mayGoOn(true);
+      } catch (e) {
+        debugPrint('goes on as before: $e');
+      }
+    }());
+  }
+
+  /// What was recorded moves in: where there is room, and then, if a video
+  /// went on when the phone was full, in place of the oldest.
+  Future<int> _moveIn(Overwriting? replacing) async {
+    final moved = await _vault.importRecordings(startedHere: true);
+    if (replacing == null || _vault.waitingOf(replacing.ids) == 0) return moved;
+    return moved + (await _vault.moveInReplacing(replacing)).moved;
   }
 
   /// How large photos during a video will be: at the level in use, so that
@@ -423,6 +500,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   // ─── Shots ───────────────────────────────────────────────────────
 
   Future<void> _press(_Shot shot) async {
+    _pressedSomething();
     // A camera that failed to open is tried again, for this press.
     if (_failed && _opening == null) unawaited(_open());
     if (_camera == null && _opening == null) return _start();
@@ -436,6 +514,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   void _tapped(Offset at) {
+    _pressedSomething();
     switch (_choices.tap) {
       case PictureTap.focus:
         unawaited(_focus(at, hold: false));
@@ -460,7 +539,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     setState(() => _shooting = true);
     // Looked at before: a photo that nothing can hold would be lost.
     final size = (during ? _photoDuring ?? _photoSizes[_quality.video] : null) ?? _camera?.photo;
-    if (size != null && !await _vault.hasRoomForPhoto(photoBytes(size))) {
+    if (size != null && !await _vault.hasRoomForPhoto(photoBytes(size), overwriting: _overwriting)) {
       if (mounted) setState(() => _shooting = false);
       _say(during ? Tx.storageFullNoPhotoVideoGoesOn : Tx.storageFullNoPhoto, error: true);
       return;
@@ -489,7 +568,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     try {
       // (The bytes arrive read-only from the platform channel, so they
       // can't be wiped here; the vault copy is encrypted at once.)
-      if (await _vault.importPhoto(p.data, takenIn: session, key: await key) == null) {
+      if (await _vault.importPhoto(p.data, takenIn: session, key: await key, overwriting: _overwriting) == null) {
         _say(_vault.waitingForRoom.value.forPhone ? Tx.phoneFullItWaits : Tx.noRoomItWaits, error: true);
       } else {
         _say(during
@@ -507,11 +586,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (p.raw != null) {
       // Encrypted on the phone already: if it doesn't move in now, it does later.
       await _vault.importRecordings(startedHere: true).catchError((Object _) => 0);
+      _overwriting?.ids.add(p.raw!);
     }
     _saved();
   }
 
-  Future<void> _startVideo() async {
+  Future<void> _startVideo({bool byItself = false}) async {
     final session = _session;
     if (session == null || _starting || _recording || _stopping) return;
     setState(() {
@@ -519,10 +599,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _panel = false;
     });
     try {
+      final o = _overwriting;
+      final goOn = o != null && !byItself && await _vault.mayReplace(o, Overwrite.leastPart);
       final rate = _camera?.offers.videoLevels[_quality.video]?.rate, free = await _vault.phoneFree();
       if (rate != null && free != null) {
         final phone = TimeLeft.phoneLasts(free: free, rate: rate);
-        if (!TimeLeft(phone).canRecord) {
+        if (!TimeLeft(phone).canRecord && !(goOn && free >= Overwrite.toBegin(rate))) {
           if (mounted) setState(() => _left = TimeLeft(phone)); // says so
           return;
         }
@@ -531,10 +613,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       final mic = await ensurePermission(context, Permission.microphone);
       final pub = await RecordingKeys.publicKey(session);
       if (!mounted) return;
-      final started = await VaultCamera.startVideo(pub, audio: mic);
+      final started = await VaultCamera.startVideo(pub, audio: mic, goOnWhenFull: goOn);
       if (!mounted) return;
       setState(() {
         _recording = true;
+        _goesOn = goOn;
+        _byItself = byItself;
+        _wasFull = false;
+        _movedMeanwhile = 0;
         _photoDuring = started.photo;
         _recordingSince = DateTime.now().subtract(started.before);
         _before = const SecondsBefore();
@@ -572,6 +658,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (!_recording || _stopping) return;
     setState(() => _stopping = true);
     _tick?.cancel();
+    final replacing = _goesOn && _wasFull ? _overwriting : null;
     final ({String id, List<String> ids, Duration duration, Duration stalled, String? error})? r;
     try {
       r = await VaultCamera.stopVideo();
@@ -583,7 +670,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _buzz(const [0, 60, 120, 60]);
       if (mounted) {
         setState(() {
-          _recording = _stopping = false;
+          _recording = _stopping = _goesOn = false;
           _photoDuring = null;
           _left = null;
         });
@@ -595,8 +682,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     // The next one can begin while this one moves in.
     _say(Tx.savingTheVideoToTheVault);
     try {
-      final moved = await _vault.importRecordings(startedHere: true);
-      final (text, isError) = _whatBecameOf(r?.ids ?? const [], r?.error, r?.stalled ?? Duration.zero, moved);
+      final before = _movedMeanwhile;
+      _overwriting?.ids.addAll(r?.ids ?? const []);
+      final moved = await _moveIn(replacing);
+      final (text, isError) = _whatBecameOf(r?.ids ?? const [], r?.error, r?.stalled ?? Duration.zero, before + moved);
       _say(text, error: isError);
     } catch (e) {
       _say(Tx.theVideoWasnTMovedIn, error: true);
@@ -759,6 +848,21 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
   }
 
+  /// Needs the PIN, on as well as off; on, after a warning and a hold.
+  Future<void> _setOverwriting(bool on) async {
+    final s = _session;
+    if (s == null) return;
+    try {
+      if (on && !await askToOverwrite(context)) return;
+      if (!mounted || !await mayChangeSetting(context) || !s.isOpen) return;
+      await Overwrite.setReplacing(s, on);
+      if (mounted) setState(() => _overwriting = on ? Overwriting(_openedAt) : null);
+      unawaited(_showRoom());
+    } catch (e) {
+      _say("The setting wasn't saved: ${_why(e)}", error: true);
+    }
+  }
+
   void _switchCamera() {
     _front = !_front;
     _lens = null;
@@ -820,7 +924,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   Widget _round(String key, IconData icon, String label, VoidCallback onPressed) => CameraButton(
         key: Key(key),
         label: label,
-        onPressed: onPressed,
+        onPressed: () {
+          _pressedSomething();
+          onPressed();
+        },
         child: Container(
           width: 52,
           height: 52,
@@ -837,7 +944,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   /// As high with everything in it as with nothing.
   Widget _top() {
-    final left = _left;
+    final left = _goesOn && _wasFull ? null : _left;
     return SizedBox(
       height: 52,
       child: Row(children: [
@@ -866,6 +973,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                       ],
                       if (left != null)
                         Text(left.short(recording: _recording), key: const Key('camera-time-left'), style: Ui.data(color: _toneOf(left), size: 14)),
+                      if (_recording ? _goesOn : _overwriting != null) ...[
+                        const SizedBox(width: 6),
+                        const Icon(Icons.autorenew_rounded, key: Key('camera-overwrite-on'), size: 15, color: Ui.signal),
+                      ],
                     ])),
                   ),
           ),
@@ -933,7 +1044,18 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final low = left != null && (left.worthSaying(recording: _recording) || (!_recording && !left.canRecord));
     final lower = switch (_quality.video) { 'best' => 'High', 'high' => 'Standard', 'standard' => 'Small', _ => null };
     final lines = [
-      if (low) Text(left.text(recording: _recording), key: const Key('camera-room'), style: Ui.body(size: 14, color: _toneOf(left))),
+      if (_goesOn && _wasFull)
+        Text(Tx.fullOldestAreReplaced, key: const Key('camera-replacing'), style: Ui.body(size: 14, color: Ui.signal))
+      else if (low)
+        Text(
+          _recording && _goesOn
+              ? Tx.xLeftThenReplaced(TimeLeft.about(left.phone))
+              : !_recording && _mayReplace && !left.canRecord
+                  ? Tx.fullNextReplaces
+                  : left.text(recording: _recording),
+          key: const Key('camera-room'),
+          style: Ui.body(size: 14, color: _toneOf(left)),
+        ),
       if (_recording && _hot)
         Text(lower == null ? Tx.phoneIsHot : Tx.phoneIsHotX(lower), key: const Key('camera-hot'), style: Ui.body(size: 14, color: Ui.signal)),
       if (waits != null) Text(waits, key: const Key('camera-waiting'), style: Ui.body(size: 14)),
@@ -966,7 +1088,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         child: CameraButton(
           key: Key(key),
           label: label,
-          onPressed: onPressed,
+          onPressed: () {
+            _pressedSomething();
+            onPressed();
+          },
           child: Container(
             height: 54,
             margin: const EdgeInsets.symmetric(horizontal: 4),
@@ -1052,7 +1177,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             : _messageIsError
                 ? _message
                 : null;
-    void back() => _setDark(false);
+    void back() {
+      _pressedSomething();
+      _setDark(false);
+    }
+
     return PictureTouch(
       key: const Key('camera-darkness'),
       onTap: (_) => back(),
@@ -1132,12 +1261,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                         camera: c,
                         quality: _quality,
                         choices: _choices,
+                        overwriting: _overwriting != null,
                         left: _lefts,
                         photos: _photoSizes,
                         flash: _flash,
                         brightness: _brightness,
                         onQuality: _setQuality,
                         onChoices: _setChoices,
+                        onOverwriting: _setOverwriting,
                         onSwitch: _switchCamera,
                         onFlash: (mode) async {
                           final set = await VaultCamera.flash(mode).catchError((Object _) => 'off');

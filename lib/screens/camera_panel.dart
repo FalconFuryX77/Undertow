@@ -31,6 +31,9 @@ class CameraPanel extends StatelessWidget {
   final CameraQuality quality;
   final CameraChoices choices;
 
+  /// The oldest recordings give way when everything is full.
+  final bool overwriting;
+
   /// How long a video at each level can be, once it is known.
   final Map<String, TimeLeft> left;
 
@@ -41,6 +44,7 @@ class CameraPanel extends StatelessWidget {
   final int brightness;
   final ValueChanged<CameraQuality> onQuality;
   final ValueChanged<CameraChoices> onChoices;
+  final ValueChanged<bool> onOverwriting;
   final VoidCallback onSwitch;
   final ValueChanged<String> onFlash;
   final ValueChanged<int> onBrightness;
@@ -51,12 +55,14 @@ class CameraPanel extends StatelessWidget {
     required this.camera,
     required this.quality,
     required this.choices,
+    required this.overwriting,
     required this.left,
     required this.photos,
     required this.flash,
     required this.brightness,
     required this.onQuality,
     required this.onChoices,
+    required this.onOverwriting,
     required this.onSwitch,
     required this.onFlash,
     required this.onBrightness,
@@ -254,6 +260,7 @@ class CameraPanel extends StatelessWidget {
                   (v) => onChoices(choices.copyWith(recordAtOnce: v))),
               _switch('camera-before', Tx.secondsBefore, Tx.secondsBeforeDetail, choices.secondsBefore,
                   (v) => onChoices(choices.copyWith(secondsBefore: v))),
+              _switch('camera-overwrite', Tx.replaceWhenFull, Tx.replaceWhenFullDetail, overwriting, onOverwriting),
               _switch('camera-buzz', Tx.buzzAtStartAndStop, '', choices.buzz, (v) => onChoices(choices.copyWith(buzz: v))),
             ]),
           ),
