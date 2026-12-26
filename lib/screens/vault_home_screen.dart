@@ -20,6 +20,7 @@ import 'file_viewer_screen.dart';
 import 'note_editor_screen.dart';
 import 'backup_screen.dart' show askBackupRecoveryCode;
 import 'settings_screen.dart';
+import 'settings_visit.dart';
 import '../sync/vault_sync.dart';
 import '../vault/crypto_primitives.dart';
 import '../services/picked_copies.dart';
@@ -93,12 +94,13 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
   /// The container is older than the last version this phone saved: an
   /// earlier copy of it was put back (see RollbackGuard). Said at every
-  /// unlock until it has been closed here; a lock only takes it off.
+  /// unlock until it has been put away here with the PIN, so that nobody
+  /// else hides it from the owner; "Later", or a lock, only takes it off.
   Future<void> _warnIfRolledBack() async {
     final vaults = context.read<VaultService>();
     final session = vaults.session;
     if (session == null || !session.rolledBack) return;
-    await showVaultDialog<void>(
+    final read = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.thisVaultWasRolledBack),
@@ -106,9 +108,17 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           Tx.theVaultFileIsOlderThan,
           key: Key('rollback-warning'),
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
+          TextButton(
+            key: const Key('rollback-read'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('I have read this'),
+          ),
+        ],
       ),
     );
+    if (read != true || !mounted || !await mayChangeSetting(context)) return;
     vaults.rollbackSeen(session);
   }
 

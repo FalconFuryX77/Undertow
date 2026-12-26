@@ -25,9 +25,11 @@ Security-relevant changes are marked **security**.
   lock: an export, a move, a restore. As at the lock screen, wrong PINs are
   remembered for 24 hours after the last one, and the right PIN doesn't
   start the count again.
-- **security** Putting away a backup alarm ("I have read this") asks for the
+- **security** Putting away a backup alarm, or the warning that an older
+  copy of the vault file was put back ("I have read this"), asks for the
   PIN too, so that nobody else can hide it from you. Anyone who has the
-  vault open can still read it.
+  vault open can still read them. "Later" closes the warning until the next
+  unlock.
 - It asks once for each visit to Settings, and again after the vault locks,
   the app is left or the phone's screen goes off, or two minutes pass
   without a touch. Changing the PIN, the decoy, the duress PIN, erasing and
@@ -50,7 +52,7 @@ Security-relevant changes are marked **security**.
 - **security** The warning that an older copy of the vault file was put
   back could be lost: it was given once, even if the app was left while the
   PIN was being checked, or the vault locked before it was read. It is now
-  given at each unlock of that vault until it has been closed there, and
+  given at each unlock of that vault until it has been put away there, and
   nothing outside that vault shows that it is due. **In released versions
   too: v3.0.0 to v3.2.1.**
 - **security** A lock waited for the backup server. While an item's full

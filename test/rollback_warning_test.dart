@@ -127,6 +127,15 @@ void main() {
     expect(find.byType(GalleryHomeScreen), findsOneWidget);
   }
 
+  final read = find.byKey(const Key('rollback-read'));
+
+  Future<void> putAway(WidgetTester t, String pin) async {
+    await t.tap(read);
+    await settle(t);
+    await answerPin(t, pin);
+    await settle(t);
+  }
+
   Future<void> end(WidgetTester t) async {
     await lock(t);
     var closed = false;
@@ -145,8 +154,43 @@ void main() {
     await type(t, real, away: true);
     await type(t, real);
     expect(warning, findsOneWidget);
-    await t.tap(find.text('OK'));
-    await settle(t);
+    await putAway(t, real);
+    await lock(t);
+    await type(t, real);
+    expect(warning, findsNothing);
+    await end(t);
+  });
+
+  testWidgets('only the PIN puts it away: closed any other way, the next unlock warns again', (t) async {
+    await rolledBack(t);
+    final ways = <String, Future<void> Function()>{
+      'later': () => t.tap(find.text('Later')),
+      'a tap beside it': () => t.tapAt(const Offset(5, 5)),
+      'no PIN typed': () async {
+        await t.tap(read);
+        await settle(t);
+        expect(find.byKey(const Key('confirm-pin')), findsOneWidget);
+        await t.tap(find.text('Cancel'));
+      },
+      'a wrong PIN': () async {
+        await putAway(t, '11112222');
+        expect(find.text('Not recognised.'), findsOneWidget);
+      },
+      "another vault's PIN": () => putAway(t, decoy),
+    };
+    for (final MapEntry(key: how, value: close) in ways.entries) {
+      await type(t, real);
+      expect(warning, findsOneWidget, reason: 'before: $how');
+      await close();
+      await settle(t);
+      expect(warning, findsNothing, reason: 'the vault can be used: $how');
+      expect(vault.session!.rolledBack, isTrue, reason: how);
+      await lock(t);
+    }
+    expect(await t.runAsync(AuthService().getFailedAttempts), 2, reason: 'counted, as at the lock screen');
+    await type(t, real);
+    await putAway(t, real);
+    expect(vault.session!.rolledBack, isFalse);
     await lock(t);
     await type(t, real);
     expect(warning, findsNothing);

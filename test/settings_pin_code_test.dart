@@ -20,6 +20,7 @@ const onceAVisit = {
   'applyChoices', // which phones can
   'attachShells', 'setPieceFill', // where the vault lies on the phone
   'dismissAlarm', // that something is wrong with the backup
+  'rollbackSeen', // that an older copy of the vault was put back
 };
 
 /// Asked for every time, however lately it was typed.
