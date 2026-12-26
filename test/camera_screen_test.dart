@@ -1,0 +1,857 @@
+// The vault camera's screen: what a touch does before and during a video,
+// Dark, the settings and that each vault keeps its own, the zoom, making
+// room, recording as soon as it opens, and what it asks and when.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/camera/camera_choices.dart';
+import 'package:gesture_unlock/camera/camera_quality.dart';
+import 'package:gesture_unlock/camera/picture_touch.dart';
+import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
+import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/recorder/vault_recorder.dart';
+import 'package:gesture_unlock/screens/camera_panel.dart';
+import 'package:gesture_unlock/screens/camera_screen.dart';
+import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/shake_detector.dart';
+import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/text/texts.g.dart';
+import 'package:gesture_unlock/theme/ui.dart';
+import 'package:gesture_unlock/vault/crypto_primitives.dart';
+import 'package:gesture_unlock/vault/platform_keys.dart';
+import 'package:gesture_unlock/vault/vault_container.dart';
+import 'package:provider/provider.dart';
+// ignore: depend_on_referenced_packages
+import 'package:vibration_platform_interface/vibration_platform_interface.dart';
+
+import 'support/away.dart';
+import 'support/pins.dart';
+
+const _mb = 1000 * 1000;
+
+/// The plugin itself says that a computer has none.
+class Vibrator extends VibrationPlatform {
+  final List<List<int>> buzzes;
+  Vibrator(this.buzzes);
+
+  @override
+  Future<bool> hasVibrator() async => true;
+
+  @override
+  Future<void> vibrate({
+    int duration = 500,
+    List<int> pattern = const [],
+    int repeat = -1,
+    List<int> intensities = const [],
+    int amplitude = -1,
+    double sharpness = 0.5,
+  }) async =>
+      buzzes.add(pattern);
+}
+
+/// The vault, with as much room as the test says; photos really go in.
+class Vault extends VaultProvider {
+  Vault({required super.vaultService});
+  int free = 1 << 40;
+
+  /// The phone's free storage; null: not known.
+  int? phone;
+
+  /// Holds the look at the storage back until it is completed; and how often
+  /// it was looked at.
+  Completer<void>? looking;
+  int looks = 0;
+
+  /// Why photos can't be stored; null: they can.
+  Object? storingFails;
+
+  @override
+  Future<({VaultRoom room, int? phoneFree})?> roomNow() async =>
+      (room: VaultRoom(free: free, steps: 0, stepBytes: 1, cost: (n) => n), phoneFree: phone);
+  @override
+  Future<int?> phoneFree() async {
+    looks++;
+    await looking?.future;
+    return phone;
+  }
+
+  @override
+  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key}) async {
+    if (storingFails case final why?) throw why;
+    return super.importPhoto(jpeg, takenIn: takenIn, key: key);
+  }
+
+  @override
+  Future<int> importRecordings({bool startedHere = false}) async => 1;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Directory tmp;
+  late VaultService service;
+  late UnlockProvider unlock;
+  late Vault vault;
+
+  /// What the phone's camera was asked, and what it offers.
+  late List<MethodCall> calls;
+  late Map<String, Object?> offers;
+  List<int>? photoDuring;
+  Object? photoFails;
+  Completer<void>? starting;
+
+  /// Holds the photo back until it is completed; and the photos that were
+  /// kept outside the vault, as the phone was asked to.
+  Completer<void>? photoComes;
+  late List<Map<Object?, Object?>> kept;
+  var picture = true;
+
+  /// The permissions that are not given yet, and those that were asked for.
+  late Set<int> missing;
+  late List<int> asked;
+  late List<List<int>> buzzes;
+  const microphone = 7, place = 5;
+
+  int count(String method) => calls.where((c) => c.method == method).length;
+  Map<Object?, Object?> last(String method) => calls.lastWhere((c) => c.method == method).arguments as Map;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    tmp = await Directory.systemTemp.createTemp('camera_screen');
+    service = VaultService(
+      crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8, minPinLength: 6),
+      storageDir: () async => tmp,
+    );
+    unlock = UnlockProvider(
+      vaultService: service,
+      authService: AuthService(),
+      shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+      afterLock: () async {},
+    );
+    vault = Vault(vaultService: service);
+    calls = [];
+    photoDuring = [4000, 3000];
+    photoFails = null;
+    starting = null;
+    photoComes = null;
+    kept = [];
+    picture = true;
+    missing = {};
+    asked = [];
+    buzzes = [];
+    Map<String, Object?> level(int w, int h, int fps, int rate) =>
+        {'width': w, 'height': h, 'fps': fps, 'bitRate': rate * 8, 'rate': rate, 'secondsLeft': 36000};
+    offers = {
+      'hasFlash': true, 'canSwitch': true, 'canFocus': true, 'lightLevels': 1, //
+      'zoomMin': .5, 'zoomMax': 100.0, 'zoomStops': [.5, 1.0, 5.0],
+      'brightnessMin': -4, 'brightnessMax': 4, 'brightnessStep': .5,
+      'raw': [4000, 3000], 'tenBit': true, 'lessProcessed': true,
+      'photoLevels': {'small': [1920, 1440], 'standard': [4000, 3000], 'full': [8000, 6000]},
+      'videoLevels': {
+        'best': level(3840, 2160, 30, 15 * _mb),
+        'high': level(1920, 1080, 60, 3160000),
+        'standard': level(1920, 1080, 30, _mb),
+      },
+    };
+    messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'), (call) async {
+      calls.add(call);
+      switch (call.method) {
+        case 'open':
+          final a = call.arguments as Map;
+          return {
+            'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': a['front'], //
+            ...offers,
+          };
+        case 'firstPicture':
+          return picture;
+        case 'photo':
+          await photoComes?.future;
+          if (photoFails case final why?) throw PlatformException(code: 'camera', message: '$why');
+          return {'data': Uint8List.fromList(List.filled(2000, calls.length)), 'width': 640, 'height': 480, 'located': false};
+        case 'videoPhoto':
+          return photoDuring;
+        case 'startVideo':
+          await starting?.future;
+          return {'id': 'v1', 'audio': (call.arguments as Map)['audio'], 'photo': photoDuring};
+        case 'videoStatus':
+          return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1};
+        case 'stopVideo':
+          return {'id': 'v1', 'ids': ['v1'], 'durationMs': 5000};
+        case 'flash':
+          return (call.arguments as Map)['mode'];
+        case 'brightness':
+          return (call.arguments as Map)['steps'];
+        case 'torch':
+          return (call.arguments as Map)['on'];
+      }
+      return null;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'), (call) async {
+      if (call.method == 'checkPermissionStatus') return missing.contains(call.arguments) ? 0 : 1;
+      final wanted = (call.arguments as List).cast<int>();
+      asked.addAll(wanted);
+      missing.removeAll(wanted);
+      return {for (final p in wanted) p: 1};
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), (call) async {
+      if (call.method == 'keyPair') return {'pub': Uint8List(65)..[0] = 4, 'priv': Uint8List(67)};
+      if (call.method == 'keepPhoto') {
+        kept.add(call.arguments as Map);
+        return 'p${kept.length}';
+      }
+      return null;
+    });
+    VibrationPlatform.instance = Vibrator(buzzes);
+    VaultRecorder.debugAvailable = true;
+  });
+
+  tearDown(() async {
+    VaultRecorder.debugAvailable = null;
+    for (final c in ['app.media/camera', 'app.media/rec', 'flutter.baseflow.com/permissions/methods']) {
+      messenger.setMockMethodCallHandler(MethodChannel(c), null);
+    }
+    unlock.dispose();
+    if (service.isUnlocked) await service.lock().timeout(const Duration(seconds: 5), onTimeout: () {});
+    try {
+      await tmp.delete(recursive: true);
+    } catch (_) {} // Windows may still hold the vault file for a moment
+  });
+
+  /// Lets the vault's file I/O (outside the test's clock) go on until [ok].
+  Future<void> until(WidgetTester t, bool Function() ok, [String? what]) async {
+    for (var i = 0; i < 600 && !ok(); i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await t.pump(const Duration(milliseconds: 10));
+    }
+    expect(ok(), isTrue, reason: what);
+  }
+
+  Future<void> settle(WidgetTester t) async {
+    for (var i = 0; i < 15; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await t.pump(const Duration(milliseconds: 10));
+    }
+  }
+
+  Finder key(String k) => find.byKey(Key(k));
+  bool there(String k) => key(k).evaluate().isNotEmpty;
+  final pictureOn = key('camera-picture');
+  Offset middle(WidgetTester t) => t.getRect(pictureOn).center - const Offset(60, 0);
+
+  Future<void> unlocked(WidgetTester t, {String pin = '12345678', bool create = true}) => t.runAsync(() async {
+        if (create) await service.create(pin: pb(pin), initialChunks: 16);
+        if (service.isUnlocked) await service.lock();
+        await unlock.verifyPin(pb(pin));
+      });
+
+  Future<void> open(WidgetTester t) async {
+    unawaited(pushVaultScreen(const CameraScreen()));
+    await until(t, () => find.byType(Texture).evaluate().isNotEmpty, 'the camera opened');
+    await t.pump(const Duration(milliseconds: 500));
+    await settle(t);
+  }
+
+  Future<void> app(WidgetTester t) async {
+    // A phone, not the test's landscape window.
+    t.view.physicalSize = const Size(1080, 2340);
+    t.view.devicePixelRatio = 2.75;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MultiProvider(
+      providers: [
+        Provider<VaultService>.value(value: service),
+        ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
+        ChangeNotifierProvider<VaultProvider>.value(value: vault),
+      ],
+      child: RootedApp(vault: service, home: const CoverHome()),
+    ));
+  }
+
+  Future<void> show(WidgetTester t, {CameraChoices? choices}) async {
+    await unlocked(t);
+    if (choices != null) await t.runAsync(() => choices.save(service.session!));
+    await app(t);
+    await open(t);
+  }
+
+  Future<void> record(WidgetTester t) async {
+    await t.tap(key('camera-video'));
+    await until(t, () => there('camera-timer'), 'it records');
+  }
+
+  /// Past the moment in which Stop is deaf.
+  Future<void> stop(WidgetTester t) async {
+    await t.pump(CameraButton.afterStart);
+    await t.tap(key('camera-stop'));
+    await until(t, () => there('camera-video'), 'it stopped');
+    await settle(t);
+  }
+
+  Future<void> settings(WidgetTester t) async {
+    await t.tap(key('camera-settings'));
+    await settle(t);
+    expect(find.byType(CameraPanel), findsOneWidget);
+  }
+
+  Future<void> choose(WidgetTester t, String k) async {
+    await t.ensureVisible(key(k));
+    await t.pump();
+    await t.tap(key(k));
+    await settle(t);
+  }
+
+  /// Not inside runAsync: what the screen still has running goes on by the
+  /// test's clock, and the lock waits for it.
+  Future<void> locked(WidgetTester t) async {
+    var closed = false;
+    unlock.lockVault();
+    unawaited(service.lock().then((_) => closed = true));
+    await until(t, () => closed, 'the vault locked');
+  }
+
+  /// After [locked]: not inside runAsync either, for the same reason.
+  Future<void> enter(WidgetTester t, String pin) async {
+    var entered = false;
+    unawaited(unlock.verifyPin(pb(pin)).then((_) => entered = true));
+    await until(t, () => entered, 'the vault opened');
+  }
+
+  Future<void> done(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await locked(t);
+    await t.pump(const Duration(seconds: 1));
+  }
+
+  group('a tap on the picture', () {
+    testWidgets('begins a video, and then takes photos and never ends it', (t) async {
+      await show(t);
+      await t.tapAt(middle(t));
+      await until(t, () => there('camera-timer'));
+      expect((count('startVideo'), count('photo')), (1, 0));
+      for (var i = 1; i <= 3; i++) {
+        await t.tapAt(middle(t));
+        await until(t, () => count('photo') == i);
+        await settle(t);
+      }
+      expect(count('startVideo'), 1);
+      expect(count('stopVideo'), 0);
+      expect(find.text(Tx.photoSavedVideoGoesOn), findsOneWidget);
+      await stop(t);
+      expect(count('stopVideo'), 1);
+      await done(t);
+    });
+
+    testWidgets('twice in a hurry begins the video, and takes nothing with it', (t) async {
+      starting = Completer();
+      await show(t);
+      await t.tapAt(middle(t));
+      await t.pump(const Duration(milliseconds: 80));
+      await t.tapAt(middle(t));
+      await settle(t);
+      starting!.complete();
+      await until(t, () => there('camera-timer'));
+      await settle(t);
+      expect((count('startVideo'), count('photo'), count('stopVideo')), (1, 0, 0));
+      await done(t);
+    });
+
+    testWidgets('takes a photo, or only focuses, if that was chosen', (t) async {
+      await show(t, choices: const CameraChoices(tap: PictureTap.photo));
+      await t.tapAt(middle(t));
+      await until(t, () => count('photo') == 1);
+      await settings(t);
+      await choose(t, 'camera-tap-focus');
+      await choose(t, 'camera-panel-done');
+      await t.tapAt(middle(t));
+      await settle(t);
+      expect(last('focus')['hold'], isFalse);
+      await record(t);
+      await t.tapAt(middle(t));
+      await settle(t);
+      expect((count('photo'), count('startVideo'), count('focus')), (1, 1, 2));
+      await done(t);
+    });
+
+    testWidgets('does nothing during a video if the phone takes no photos then, and no button offers it', (t) async {
+      photoDuring = null;
+      await show(t);
+      expect(there('camera-photo'), isTrue);
+      await record(t);
+      expect(there('camera-photo'), isFalse);
+      await t.tapAt(middle(t));
+      await settle(t);
+      expect((count('photo'), count('stopVideo')), (0, 0));
+      await stop(t);
+      expect(there('camera-photo'), isTrue);
+      await done(t);
+    });
+
+    testWidgets('a hold focuses there, until it is let go; two fingers zoom; neither takes anything', (t) async {
+      await show(t);
+      final hold = await t.startGesture(middle(t));
+      await t.pump(CameraTouches.hold);
+      await hold.up();
+      await settle(t);
+      expect(last('focus')['hold'], isTrue);
+      expect(there('camera-focus'), isTrue);
+      await t.tap(key('camera-held'));
+      await settle(t);
+      expect(last('focus'), isEmpty);
+      expect(there('camera-focus'), isFalse);
+
+      final a = await t.startGesture(middle(t)), b = await t.startGesture(middle(t) + const Offset(50, 0), pointer: 9);
+      await b.moveBy(const Offset(50, 0));
+      await a.up();
+      await b.up();
+      await settle(t);
+      expect(last('zoom')['ratio'], closeTo(2, .01));
+      expect((count('photo'), count('startVideo')), (0, 0));
+      await done(t);
+    });
+  });
+
+  testWidgets('a photo that fails during a video is said, and the video goes on', (t) async {
+    await show(t);
+    await record(t);
+    photoFails = 'no picture came';
+    await t.tap(key('camera-photo'));
+    await until(t, () => find.text(Tx.photoNotTakenVideoGoesOn('no picture came')).evaluate().isNotEmpty);
+    expect(there('camera-timer'), isTrue);
+    expect(count('stopVideo'), 0);
+    photoFails = null;
+    await t.tap(key('camera-photo'));
+    await until(t, () => find.text(Tx.photoSavedVideoGoesOn).evaluate().isNotEmpty);
+    await done(t);
+  });
+
+  testWidgets('a photo that arrives after its vault has locked is kept, sealed to that vault', (t) async {
+    photoComes = Completer();
+    await show(t);
+    await t.tap(key('camera-photo'));
+    await until(t, () => count('photo') == 1, 'it is being taken');
+    await settle(t);
+    unlock.lockVault();
+    await until(t, () => !service.isUnlocked, 'it locked');
+    await settle(t);
+    expect(kept, isEmpty);
+    photoComes!.complete();
+    await until(t, () => kept.isNotEmpty, 'the photo is kept');
+    expect((kept.single['jpeg'] as Uint8List).length, 2000);
+    expect((kept.single['key'] as Uint8List)[0], 4, reason: "the vault's recording key");
+    expect(find.text('cover'), findsOneWidget, reason: 'and nothing is said about it');
+    expect(find.byType(SnackBar), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('with no storage at all no photo is taken, and that is said; the next one is, once there is some', (t) async {
+    offers['photo'] = [4000, 3000];
+    vault
+      ..phone = 0
+      ..free = 0;
+    await show(t);
+    await t.tap(key('camera-photo'));
+    await until(t, () => find.text(Tx.storageFullNoPhoto).evaluate().isNotEmpty);
+    expect(count('photo'), 0, reason: 'the shutter did not go off');
+    // Room in the vault, or on the phone, each does.
+    vault.free = 30 * _mb;
+    await t.tap(key('camera-photo'));
+    await until(t, () => count('photo') == 1);
+    await settle(t);
+    vault
+      ..free = 0
+      ..phone = 30 * _mb;
+    await t.tap(key('camera-photo'));
+    await until(t, () => count('photo') == 2);
+    await done(t);
+  });
+
+  testWidgets('nor during a video, which goes on', (t) async {
+    offers['photo'] = [4000, 3000];
+    await show(t);
+    await record(t);
+    vault
+      ..phone = 0
+      ..free = 0;
+    await t.tap(key('camera-photo'));
+    await until(t, () => find.text(Tx.storageFullNoPhotoVideoGoesOn).evaluate().isNotEmpty);
+    expect((count('photo'), count('stopVideo')), (0, 0));
+    expect(there('camera-timer'), isTrue);
+    await done(t);
+  });
+
+  testWidgets('none is taken if the vault locks while the storage is looked at', (t) async {
+    offers['photo'] = [4000, 3000];
+    await show(t);
+    vault
+      ..phone = 30 * _mb
+      ..looks = 0
+      ..looking = Completer();
+    await t.tap(key('camera-photo'));
+    await until(t, () => vault.looks > 0, 'it is being looked at');
+    unlock.lockVault();
+    await until(t, () => !service.isUnlocked, 'it locked');
+    await settle(t);
+    vault.looking!.complete();
+    await settle(t);
+    expect(count('photo'), 0);
+    expect(find.text('cover'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('a photo that is lost all the same is said to be, in plain words', (t) async {
+    await show(t);
+    for (final (why, said) in [
+      (PlatformException(code: 'bulk', message: 'write failed: ENOSPC (No space left on device)'), Tx.photoLostStorageFull),
+      (StateError('something else'), Tx.photoLost),
+    ]) {
+      vault.storingFails = why;
+      await t.tap(key('camera-photo'));
+      await until(t, () => find.text(said).evaluate().isNotEmpty);
+      expect(find.textContaining('ENOSPC'), findsNothing);
+      expect(find.textContaining('something else'), findsNothing);
+    }
+    await done(t);
+  });
+
+  testWidgets('while a video runs there are no settings', (t) async {
+    await show(t);
+    expect(there('camera-settings'), isTrue);
+    await record(t);
+    expect(there('camera-settings'), isFalse);
+    await stop(t);
+    expect(there('camera-settings'), isTrue);
+    await done(t);
+  });
+
+  testWidgets('a long video that nobody touches is not ended by the inactivity lock, which counts again after it', (t) async {
+    await show(t);
+    await record(t);
+    for (var i = 0; i < 4 * unlock.inactivityTimeoutSeconds; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(service.isUnlocked, isTrue);
+    expect(count('stopVideo'), 0);
+    await stop(t);
+    for (var i = 0; i < unlock.inactivityTimeoutSeconds + 5; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    await until(t, () => !service.isUnlocked, 'it locks as ever');
+    await t.pump(const Duration(seconds: 1));
+  });
+
+  group('Dark', () {
+    testWidgets('is black, the video goes on, and a tap only brings the picture back', (t) async {
+      await show(t);
+      await record(t);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      final black = key('camera-darkness');
+      expect(t.getRect(black), Offset.zero & t.view.physicalSize / t.view.devicePixelRatio, reason: 'all of the screen');
+      expect(t.widget<ColoredBox>(find.descendant(of: black, matching: find.byType(ColoredBox))).color, Colors.black);
+      expect(find.text(Tx.darkRecording), findsOneWidget);
+      await t.pump(const Duration(seconds: 4));
+      expect(find.text(Tx.darkRecording), findsNothing, reason: 'then nothing glows');
+      expect(count('stopVideo'), 0);
+      // Also where the buttons are.
+      await t.tapAt(t.getCenter(key('camera-stop')));
+      await settle(t);
+      expect(black, findsNothing);
+      expect((count('photo'), count('stopVideo')), (0, 0));
+      await done(t);
+    });
+
+    testWidgets('before a video, a tap begins none, and Back only ends it', (t) async {
+      await show(t);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      await t.tapAt(middle(t));
+      await settle(t);
+      expect(there('camera-darkness'), isFalse);
+      expect(count('startVideo'), 0);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      await t.binding.handlePopRoute();
+      await settle(t);
+      expect(there('camera-darkness'), isFalse);
+      expect(find.byType(CameraScreen), findsOneWidget);
+      await done(t);
+    });
+  });
+
+  group('the settings', () {
+    testWidgets('say what each video level takes, how long it can be, and how large a photo during it is', (t) async {
+      vault.free = 1800 * _mb;
+      await show(t);
+      await settings(t);
+      expect(find.text('900 MB a minute'), findsOneWidget);
+      expect(find.text('190 MB a minute'), findsOneWidget);
+      expect(find.text('60 MB a minute'), findsOneWidget);
+      expect(t.widget<Text>(key('camera-video-best-left')).data, '2 min left');
+      expect(t.widget<Text>(key('camera-video-standard-left')).data, '30 min left');
+      expect(t.widget<Text>(key('camera-video-best-photo')).data, Tx.photosDuringItX('12 MP'));
+      expect(there('camera-video-small'), isFalse, reason: 'this camera does not have it');
+      await done(t);
+    });
+
+    testWidgets('what the phone cannot do is not there', (t) async {
+      offers = {'videoLevels': (offers['videoLevels'] as Map), 'photoLevels': offers['photoLevels'], 'canFocus': true};
+      photoDuring = null;
+      await show(t);
+      expect(there('camera-light') || there('camera-zoom') || there('camera-zoom-slider'), isFalse);
+      await settings(t);
+      for (final k in ['camera-flash', 'camera-raw', 'camera-less', 'camera-ten', 'camera-switch', 'camera-brightness']) {
+        expect(key(k), findsNothing, reason: k);
+      }
+      expect(t.widget<Text>(key('camera-video-best-photo')).data, Tx.noPhotosDuringIt);
+      await done(t);
+    });
+
+    testWidgets('a level is used at once, and kept; flash and brightness stay, the light goes off', (t) async {
+      await show(t);
+      await t.tap(key('camera-light'));
+      await settle(t);
+      await settings(t);
+      await choose(t, 'camera-flash');
+      await choose(t, 'camera-flash');
+      expect(last('flash')['mode'], 'on');
+      final before = count('open');
+      await choose(t, 'camera-video-best');
+      expect(count('open'), before + 1);
+      expect(last('open')['videoLevel'], 'best');
+      expect(calls.lastIndexWhere((c) => c.method == 'flash'), greaterThan(calls.lastIndexWhere((c) => c.method == 'open')),
+          reason: 'a new opening switches the flash off');
+      expect(last('flash')['mode'], 'on');
+      await until(t, () => CameraQuality.of(service.session!).video == 'best');
+      await choose(t, 'camera-panel-done');
+      expect(there('camera-panel'), isFalse);
+      expect(t.widget<Icon>(find.descendant(of: key('camera-light'), matching: find.byType(Icon))).icon, Icons.flashlight_off_rounded);
+      await done(t);
+    });
+
+    testWidgets('are kept in the vault, for each vault its own', (t) async {
+      await unlocked(t);
+      await t.runAsync(() => service.session!.createDecoy(pin: pb('73519428')));
+      await app(t);
+      await open(t);
+      await settings(t);
+      await choose(t, 'camera-tap-photo');
+      await choose(t, 'camera-at-once');
+      await choose(t, 'camera-buzz');
+      await until(t, () {
+        final c = CameraChoices.of(service.session!);
+        return c.tap == PictureTap.photo && c.recordAtOnce && !c.buzz;
+      }, 'they are in this vault');
+      await locked(t);
+      await enter(t, '73519428');
+      final other = CameraChoices.of(service.session!);
+      expect((other.tap, other.recordAtOnce, other.buzz), (PictureTap.video, false, true));
+      await locked(t);
+      await enter(t, '12345678');
+      expect(CameraChoices.of(service.session!).tap, PictureTap.photo);
+      await done(t);
+    });
+
+    testWidgets('Back closes them, not the camera', (t) async {
+      await show(t);
+      await settings(t);
+      await t.binding.handlePopRoute();
+      await settle(t);
+      expect(there('camera-panel'), isFalse);
+      expect(find.byType(CameraScreen), findsOneWidget);
+      await done(t);
+    });
+  });
+
+  group('the zoom', () {
+    String at(WidgetTester t) => t.widget<Text>(key('camera-zoom-at')).data!;
+
+    testWidgets("the button goes from lens to lens, the slider over the phone's whole range", (t) async {
+      await show(t);
+      expect(at(t), '1×');
+      await t.tap(key('camera-zoom'));
+      await settle(t);
+      expect(at(t), '5×');
+      expect(there('camera-enlarged'), isFalse, reason: 'that is still the lens');
+      await t.tap(key('camera-zoom'));
+      await settle(t);
+      expect(at(t), '0.5×');
+      await t.drag(key('camera-zoom-slider'), const Offset(0, -400));
+      await settle(t);
+      expect(at(t), '100×');
+      expect(last('zoom')['ratio'], 100);
+      expect(there('camera-enlarged'), isTrue);
+      await t.drag(key('camera-zoom-slider'), const Offset(0, 800));
+      await settle(t);
+      expect(at(t), '0.5×');
+      expect((count('photo'), count('startVideo')), (0, 0));
+      await done(t);
+    });
+
+    testWidgets('a lens that is a camera of its own is opened, but not during a video, which that would end', (t) async {
+      offers
+        ..['zoomMin'] = 1.0
+        ..['zoomMax'] = 8.0
+        ..['zoomStops'] = [1.0]
+        ..['lenses'] = [
+          {'id': '2', 'zoom': .6},
+        ];
+      await show(t);
+      expect(there('camera-zoom'), isTrue);
+      await record(t);
+      expect(there('camera-zoom'), isFalse);
+      await stop(t);
+      offers
+        ..['zoomBase'] = .6
+        ..['lenses'] = [
+          {'id': '0', 'zoom': 1.0},
+        ];
+      await t.tap(key('camera-zoom'));
+      await settle(t);
+      expect(last('open')['lens'], '2');
+      expect(at(t), '0.6×');
+      await done(t);
+    });
+  });
+
+  group('recording as soon as the camera opens', () {
+    const atOnce = CameraChoices(recordAtOnce: true);
+
+    testWidgets('begins by itself, once', (t) async {
+      await show(t, choices: atOnce);
+      await until(t, () => there('camera-timer'));
+      expect(calls.map((c) => c.method), containsAllInOrder(['open', 'firstPicture', 'startVideo']));
+      await stop(t);
+      await settings(t);
+      await choose(t, 'camera-switch');
+      await settle(t);
+      expect(count('startVideo'), 1, reason: 'another camera begins none');
+      await done(t);
+    });
+
+    testWidgets('is off unless chosen', (t) async {
+      await show(t);
+      await t.pump(const Duration(seconds: 2));
+      expect(count('startVideo'), 0);
+      await done(t);
+    });
+
+    testWidgets('without the microphone it does not, says why, and asks nothing', (t) async {
+      missing = {microphone};
+      await show(t, choices: atOnce);
+      await until(t, () => find.text(Tx.atOnceNoMicrophone).evaluate().isNotEmpty);
+      expect(count('startVideo'), 0);
+      expect(asked, isNot(contains(microphone)));
+      await done(t);
+    });
+
+    testWidgets('nor without a picture', (t) async {
+      picture = false;
+      await show(t, choices: atOnce);
+      await until(t, () => find.text(Tx.atOnceNoPicture).evaluate().isNotEmpty);
+      expect(count('startVideo'), 0);
+      await done(t);
+    });
+  });
+
+  testWidgets('a buzz at the start and two at the end, unless it is switched off', (t) async {
+    await show(t);
+    buzzes.clear(); // the unlock has its own
+    await record(t);
+    await settle(t);
+    expect(buzzes, [
+      [0, 90]
+    ]);
+    await stop(t);
+    expect(buzzes.last, [0, 60, 120, 60]);
+    await settings(t);
+    await choose(t, 'camera-buzz');
+    await choose(t, 'camera-panel-done');
+    await record(t);
+    await stop(t);
+    expect(buzzes, hasLength(2));
+    await done(t);
+  });
+
+  testWidgets('the place is asked for after the first shot and a quiet moment, never before', (t) async {
+    missing = {place};
+    await show(t);
+    await t.pump(const Duration(seconds: 10));
+    expect(asked, isNot(contains(place)));
+    await t.tap(key('camera-photo'));
+    await until(t, () => service.session!.entries.isNotEmpty);
+    await settle(t);
+    await t.pump(const Duration(seconds: 3));
+    await t.tap(key('camera-photo')); // still at it
+    await until(t, () => service.session!.entries.length == 2);
+    await t.pump(const Duration(seconds: 3));
+    expect(asked, isNot(contains(place)));
+    await t.pump(const Duration(seconds: 2));
+    await settle(t);
+    expect(asked.where((p) => p == place), hasLength(1));
+    expect(count('locate'), 1);
+    await done(t);
+  });
+
+  testWidgets('nor during a video', (t) async {
+    missing = {place};
+    await show(t);
+    await record(t);
+    await t.tap(key('camera-photo'));
+    await until(t, () => service.session!.entries.isNotEmpty);
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(seconds: 1));
+    }
+    expect(asked, isNot(contains(place)));
+    await done(t);
+  });
+
+  testWidgets('what waits for room is said, with the ways to make some; the largest file first', (t) async {
+    await unlocked(t);
+    await t.runAsync(() async {
+      for (final (name, size) in [('small.jpg', 90000), ('large.jpg', 300000), ('middle.jpg', 200000)]) {
+        final f = File('${tmp.path}/$name')..writeAsBytesSync(Uint8List(size));
+        await vault.importFile(sourceFile: f, title: name, category: ItemKind.image, mimeType: 'image/jpeg');
+      }
+    });
+    vault.waitingForRoom.value = const WaitingForRoom(2, 3400 * _mb);
+    await app(t);
+    await open(t);
+    expect(t.widget<Text>(key('camera-waiting')).data, startsWith('2 recordings wait for room'));
+    await t.tap(key('camera-make-room'));
+    await settle(t);
+    expect(there('make-room'), isTrue);
+    expect(there('make-room-pieces'), isTrue);
+    await t.tap(key('make-room-delete'));
+    await settle(t);
+    double top(String name) => t.getTopLeft(find.text(name)).dy;
+    expect(top('large.jpg'), lessThan(top('middle.jpg')));
+    expect(top('middle.jpg'), lessThan(top('small.jpg')));
+    await t.tap(find.text('large.jpg'));
+    await settle(t);
+    expect(service.session!.entries, hasLength(3), reason: 'it asks first');
+    final hold = await t.startGesture(t.getCenter(find.byType(UiHoldButton)));
+    await t.pump(const Duration(milliseconds: 150)); // on a sheet that can be dragged, a press counts after 100 ms
+    await t.pump(const Duration(milliseconds: 1300));
+    await hold.up();
+    await until(t, () => service.session!.entries.length == 2);
+    await settle(t);
+    expect(find.text('large.jpg'), findsNothing);
+    await done(t);
+  });
+
+  testWidgets('not offered while a video runs', (t) async {
+    await show(t);
+    vault.waitingForRoom.value = const WaitingForRoom(1, 10 * _mb);
+    await t.pump();
+    expect(there('camera-make-room'), isTrue);
+    await record(t);
+    expect(there('camera-make-room') || there('camera-waiting'), isFalse);
+    await done(t);
+  });
+}

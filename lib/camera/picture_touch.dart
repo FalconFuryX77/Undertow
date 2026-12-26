@@ -3,16 +3,16 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 
-/// Touches on the camera's screen (docs/CAMERA_DESIGN.md, "Touches"). Not
-/// used by any screen yet.
+/// Touches on the camera's screen (docs/CAMERA_DESIGN.md, "Touches").
 ///
-/// A tap on the picture takes the photo, so nothing that is not one may
-/// count as one: a pinch, a drag, a hold. As soon as a second finger
+/// A tap on the picture begins a video or takes a photo, so nothing that is
+/// not one may count as one: a pinch, a drag, a hold. As soon as a second finger
 /// touches, nothing on the screen counts any more until every finger is off
 /// it, wherever they are and in whichever order they come and go.
 ///
 /// All of the screen that can be touched goes in [child]: the picture in a
-/// [PictureTouch], every button in a [CameraButton].
+/// [PictureTouch], every button in a [CameraButton], a slider in a
+/// [CameraSlide].
 class CameraTouches extends StatefulWidget {
   /// Two fingers, at least one of them on the picture: they begin to zoom...
   final VoidCallback? onZoomStart;
@@ -179,6 +179,47 @@ class _PictureTouchState extends State<PictureTouch> {
       onPointerCancel: (e) {
         if (e.pointer == _finger) _forget();
       },
+      child: widget.child,
+    );
+  }
+}
+
+/// A strip that one finger slides along.
+class CameraSlide extends StatefulWidget {
+  final VoidCallback onStart;
+
+  /// So far up from where it went down.
+  final ValueChanged<double> onSlide;
+  final Widget child;
+  const CameraSlide({super.key, required this.onStart, required this.onSlide, required this.child});
+
+  @override
+  State<CameraSlide> createState() => _CameraSlideState();
+}
+
+class _CameraSlideState extends State<CameraSlide> {
+  int? _finger;
+  double _from = 0;
+
+  void _forget() => _finger = null;
+
+  @override
+  Widget build(BuildContext context) {
+    final touches = _Touches.of(context);
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (e) {
+        if (touches._several || touches._fingers.isNotEmpty) return;
+        _finger = e.pointer;
+        _from = e.position.dy;
+        touches._callOff[e.pointer] = _forget;
+        widget.onStart();
+      },
+      onPointerMove: (e) {
+        if (e.pointer == _finger) widget.onSlide(_from - e.position.dy);
+      },
+      onPointerUp: (e) => _forget(),
+      onPointerCancel: (e) => _forget(),
       child: widget.child,
     );
   }

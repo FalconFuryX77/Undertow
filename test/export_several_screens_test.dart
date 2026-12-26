@@ -445,7 +445,7 @@ void main() {
       testWidgets('with the switch on, Cancel ends it', (t) async {
         await home(t, pin: true);
         await export(t);
-        await t.tap(find.text('Cancel'));
+        await t.tap(find.text('Cancel').last); // (the card under it has one too)
         await settle(t);
         expect(pinAsked, findsNothing);
         nothing();
@@ -492,7 +492,7 @@ void main() {
       await t.tap(toggle);
       await settle(t);
       expect(pinAsked, findsOneWidget);
-      await t.tap(find.text('Cancel'));
+      await t.tap(find.text('Cancel').last); // (the card under it has one too)
       await settle(t);
       expect(on(t), isTrue);
 

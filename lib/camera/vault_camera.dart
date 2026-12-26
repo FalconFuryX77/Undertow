@@ -60,7 +60,12 @@ class CameraOffers {
   /// Where the zoom changes lens, 1 among them.
   final List<double> zoomStops;
 
+  /// What this camera's 1 is of the phone's usual one (0.6 for a wide lens
+  /// that is a camera of its own).
+  final double zoomBase;
+
   /// Lenses the zoom doesn't reach: cameras of their own, opened by [id].
+  /// Their zoom counts from the phone's usual one.
   final List<({String id, double zoom})> lenses;
 
   /// 0: no light; 1: on and off; more: that many strengths.
@@ -87,6 +92,7 @@ class CameraOffers {
     this.zoomMin = 1,
     this.zoomMax = 1,
     this.zoomStops = const [1],
+    this.zoomBase = 1,
     this.lenses = const [],
     this.lightLevels = 0,
     this.canFocus = false,
@@ -109,6 +115,7 @@ class CameraOffers {
       zoomMin: real('zoomMin', 1),
       zoomMax: real('zoomMax', 1),
       zoomStops: [for (final z in (m['zoomStops'] as List?) ?? const [1]) (z as num).toDouble()],
+      zoomBase: real('zoomBase', 1),
       lenses: [
         for (final l in ((m['lenses'] as List?) ?? const []).cast<Map<Object?, Object?>>())
           (id: l['id'] as String, zoom: (l['zoom'] as num).toDouble()),
@@ -238,20 +245,49 @@ class VaultCamera {
 
   static bool get isAvailable => Platform.isAndroid;
 
+  /// For photos, for a [video], or for [both] (the vault's screen).
   /// [located]: whether photos say where they were taken (the vault's
   /// camera); the cover's camera never does. [lens]: one of
   /// [CameraOffers.lenses]. Flash and light are off, whatever they were.
   static Future<CameraInfo> open({
     bool front = false,
     bool video = false,
+    bool both = false,
     bool located = true,
     CameraQuality quality = CameraQuality.standard,
     String? lens,
   }) async {
     final m = await _channel.invokeMapMethod<String, Object?>(
-        'open', {'front': front, 'video': video, 'located': located, 'lens': ?lens, ...quality.toArguments()});
+        'open', {'front': front, 'video': video, 'both': both, 'located': located, 'lens': ?lens, ...quality.toArguments()});
     return CameraInfo.fromMap(m!);
   }
+
+  /// Waits for the first picture, 5 s at most; whether it came.
+  static Future<bool> firstPicture() async {
+    try {
+      return await _channel.invokeMethod<bool>('firstPicture') ?? false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Once the location permission has been given with the camera open: from
+  /// now on photos and videos can say where.
+  static Future<void> locate() async {
+    try {
+      await _channel.invokeMethod('locate');
+    } on PlatformException {
+      // The camera was closed meanwhile; it looks again when it opens.
+    }
+  }
+
+  /// How large a photo during a video of this [level] will be; null: the
+  /// phone takes none. (Not while one is recording: [startVideo] says it.)
+  static Future<({int width, int height})?> videoPhoto(String level) async =>
+      _size(await _channel.invokeMethod<Object?>('videoPhoto', {'level': level}));
+
+  static ({int width, int height})? _size(Object? v) =>
+      v is List && v.length == 2 ? (width: (v[0] as num).toInt(), height: (v[1] as num).toInt()) : null;
 
   /// Waits until the exposure has settled, 0.7 s at most: a photo taken the
   /// instant the camera opens is dark. Only for one asked for before that
@@ -265,8 +301,9 @@ class VaultCamera {
     }
   }
 
-  /// Takes a photo. The JPEG keeps the camera's EXIF, and [located] says
-  /// whether it also says where it was taken.
+  /// Takes a photo, also during a video if [startVideo] said so: one at a
+  /// time, and if it fails the video goes on. The JPEG keeps the camera's
+  /// EXIF, and [located] says whether it also says where it was taken.
   ///
   /// With [CameraInfo.raw] and [publicKey] (the vault's recording key)
   /// there is a raw photo beside it, encrypted as it was made and staged
@@ -286,10 +323,11 @@ class VaultCamera {
   }
 
   /// Starts recording video, encrypted to [publicKey] (the vault's
-  /// recording key). Returns the staged file's id and whether there's sound.
-  static Future<({String id, bool audio})> startVideo(Uint8List publicKey, {bool audio = true}) async {
+  /// recording key). Returns the staged file's id, whether there's sound,
+  /// and how large photos during it are (null: this phone takes none).
+  static Future<({String id, bool audio, ({int width, int height})? photo})> startVideo(Uint8List publicKey, {bool audio = true}) async {
     final m = (await _channel.invokeMapMethod<String, Object?>('startVideo', {'key': publicKey, 'audio': audio}))!;
-    return (id: m['id'] as String, audio: m['audio'] == true);
+    return (id: m['id'] as String, audio: m['audio'] == true, photo: _size(m['photo']));
   }
 
   /// How the video being recorded is doing; asked for about once a second.
@@ -311,14 +349,16 @@ class VaultCamera {
 
   /// Stops and finishes the staged files; of a video that ended by itself,
   /// what it came to. [ids]: of all its parts, in order. [error] says why
-  /// it ended early.
-  static Future<({String id, List<String> ids, Duration duration, String? error})?> stopVideo() async {
+  /// it ended early, [stalled] how much picture was lost because the
+  /// storage was too slow.
+  static Future<({String id, List<String> ids, Duration duration, Duration stalled, String? error})?> stopVideo() async {
     final m = await _channel.invokeMapMethod<String, Object?>('stopVideo');
     if (m == null) return null;
     return (
       id: m['id'] as String,
       ids: [...((m['ids'] as List?) ?? [m['id']]).cast<String>()],
       duration: Duration(milliseconds: (m['durationMs'] as num?)?.toInt() ?? 0),
+      stalled: Duration(milliseconds: (m['stalledMs'] as num?)?.toInt() ?? 0),
       error: m['error'] as String?,
     );
   }

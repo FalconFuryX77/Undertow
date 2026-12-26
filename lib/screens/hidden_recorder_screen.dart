@@ -281,8 +281,8 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 title: 'Buzz to confirm',
                 detail: _trigger.capture
                     ? (_trigger.assist
-                        ? 'A tick for a photo, one buzz when a video starts, three ticks when sound starts, two buzzes when either stops.'
-                        : 'A tick for a photo, one buzz when a video starts, two when it stops.')
+                        ? Tx.buzzesOfTheKeysWithSound
+                        : Tx.buzzesOfTheKeys)
                     : 'One buzz when it starts, two when it stops.',
                 value: _vibrate,
                 onChanged: _busy ? null : _setVibrate,

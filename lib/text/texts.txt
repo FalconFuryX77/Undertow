@@ -123,6 +123,54 @@ lessThanTenSeconds: less than 10 s
 videoSavedInXParts: Video saved to the vault, in {0} parts.
 thePhoneIsFullVideoKept: The phone's storage is full. The video ended here and is kept.
 movingTheVideoIntoTheVault: Moving the video into the vault…
+phoneIsHotX: The phone is getting hot. "{0}" would keep it cooler.
+phoneIsHot: The phone is getting hot.
+storageTooSlowX: The phone's storage was too slow: about {0} s of picture are missing.
+photoSavedVideoGoesOn: Photo saved to the vault. The video goes on.
+photoNotTakenVideoGoesOn: The photo wasn't taken: {0}. The video goes on.
+rawPhotoMissing: The raw photo is missing: {0}
+storageFullNoPhoto: The storage is full, so no photo was taken. Delete something in the vault or on the phone first.
+storageFullNoPhotoVideoGoesOn: The storage is full, so no photo was taken. The video goes on.
+photoLostStorageFull: This photo is lost: the storage filled up before it could be kept. Delete something in the vault or on the phone before the next one.
+photoLost: This photo is lost: it couldn't be stored.
+xRecordingsWait: {0} recordings wait for room ({1})
+oneRecordingWaits: 1 recording waits for room ({0})
+makeRoom: Make room
+makeRoomWhy: What waits moves in by itself as soon as there is room.
+makeRoomPhone: What waits needs free storage on the phone: more storage pieces don't help.
+deleteSomething: Delete something
+deleteSomethingDetail: This vault's files, the largest first
+nothingToDelete: There is nothing in this vault.
+addStoragePieces: Add storage pieces
+addStoragePiecesDetail: Small apps the vault grows into
+tapOnThePicture: A tap on the picture
+startsAVideo: Starts a video
+takesAPhoto: Takes a photo
+onlyFocuses: Only focuses
+whileRecordingATapTakesAPhoto: While a video runs a tap takes a photo, if this phone can. It never stops the video.
+atOnce: Record as soon as the camera opens
+atOnceDetail: Begins once there is a picture and the microphone is allowed. A full vault doesn't stop it: the video is kept, encrypted, and moves in when there is room.
+atOnceNoMicrophone: Not recording: the microphone isn't allowed yet. Press Video, and Android asks.
+atOnceNoPicture: Not recording: the camera shows no picture yet. Press Video to try again.
+buzzesOfTheKeysWithSound: A tick for a photo, a short rattle if it failed, one buzz when a video starts, three ticks when sound starts, two buzzes when either stops.
+buzzesOfTheKeys: A tick for a photo, a short rattle if it failed, one buzz when a video starts, two when it stops.
+buzzAtStartAndStop: Buzz when a video starts and stops
+dark: Dark
+darkRecording: Recording goes on. A tap brings the picture back.
+darkIdle: A tap brings the picture back.
+focusHeld: Focus held · let go
+xAMinute: {0} a minute
+photosDuringItX: photos during it {0}
+noPhotosDuringIt: no photos during it
+lessProcessing: Less processing
+lessProcessingDetail: No noise reduction or sharpening
+rawPhotoToo: Raw photo too
+rawPhotoTooDetail: The sensor's own picture, about {0}. Not during a video.
+tenBitColour: 10 bit colour
+tenBitColourDetail: Finer, for High and Best. Not every player shows it right.
+flashForPhotos: Flash for photos
+flashForPhotosDetail: Off again whenever the camera opens. Not during a video.
+cameraQualityForKeysToo: The capture keys use the same quality.
 fromNowOnOnlyThisOrder: From now on only this order on the strip opens the lock screen; three taps on the title do nothing. If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. Only a backup, restored with your recovery code, would bring your files back.
 wayInToThisLockScreen: Way in to this lock screen
 exportNeedsTheFullSizeWhich: Export needs the full size, which is in the backup. Fetch it first?

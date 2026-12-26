@@ -9,6 +9,7 @@ import '../theme/ui.dart';
 import '../viewers/file_kind.dart';
 import 'export_dialog.dart';
 import 'export_several.dart';
+import 'make_room.dart';
 import 'camera_screen.dart';
 import 'recorder_screen.dart';
 import 'package:provider/provider.dart';
@@ -490,6 +491,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               text: Tx.yourDuressPinWasSetBy,
               onDismiss: () => setState(() => _duressHintDismissed = true),
             ),
+          const WaitingLine(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
             child: TextField(

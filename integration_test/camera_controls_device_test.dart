@@ -76,6 +76,34 @@ bool holds(Uint8List hay, List<int> needle) {
   return false;
 }
 
+/// How long each picture of an MP4 is shown, in milliseconds: its "stts"
+/// box, of the track that has "vmhd" (the picture's).
+List<double> pictureTimes(Uint8List mp4) {
+  final d = ByteData.sublistView(mp4);
+  int find(String box, int from) {
+    final n = latin1.encode(box);
+    for (var i = from; i + 4 <= mp4.length; i++) {
+      if (mp4[i] == n[0] && mp4[i + 1] == n[1] && mp4[i + 2] == n[2] && mp4[i + 3] == n[3]) return i;
+    }
+    return -1;
+  }
+
+  // (The boxes are looked for after "moov", not in the pictures.)
+  final moov = find('moov', 0), track = find('vmhd', moov);
+  expect(moov >= 0 && track > moov, isTrue, reason: 'an MP4 with pictures');
+  var mdhd = find('mdhd', moov);
+  for (var next = mdhd; next >= 0 && next < track; next = find('mdhd', next + 4)) {
+    mdhd = next;
+  }
+  final scale = d.getUint32(mdhd + (mp4[mdhd + 4] == 1 ? 24 : 16));
+  final stts = find('stts', track), out = <double>[];
+  for (var i = 0; i < d.getUint32(stts + 8); i++) {
+    final n = d.getUint32(stts + 12 + 8 * i), ms = d.getUint32(stts + 16 + 8 * i) * 1000 / scale;
+    out.addAll(List.filled(n, ms));
+  }
+  return out;
+}
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const camera = MethodChannel('app.media/camera');
@@ -93,9 +121,11 @@ void main() {
     final vault = VaultProvider(vaultService: svc);
     final s = svc.session!;
     final pub = await RecordingKeys.publicKey(s);
+    final emulator = RegExp('ranchu|goldfish').hasMatch('${(await Process.run('getprop', ['ro.hardware'])).stdout}');
 
-    Future<CameraInfo> open({bool video = false, CameraQuality quality = CameraQuality.standard, bool front = false}) async {
-      final c = await VaultCamera.open(video: video, quality: quality, front: front);
+    Future<CameraInfo> open(
+        {bool video = false, bool both = false, CameraQuality quality = CameraQuality.standard, bool front = false}) async {
+      final c = await VaultCamera.open(video: video, both: both, quality: quality, front: front);
       await t.pumpWidget(MaterialApp(home: Texture(textureId: c.textureId)));
       await VaultCamera.settle();
       return c;
@@ -324,6 +354,92 @@ void main() {
     expect(parts.length, greaterThan(1));
     expect(parts.last.$1.item.title, contains('(part '));
 
+    // ── 5b. Photos during a video ──
+    /// The newest item, once what was recorded has moved in.
+    Future<(IndexEntry, Uint8List)> newest(Set<String> had) async {
+      await vault.importRecordings(startedHere: true);
+      final e = s.entries.singleWhere((e) => !had.contains(e.item.id) && e.item.category == ItemKind.video);
+      return (e, await s.readAll(e));
+    }
+
+    Set<String> ids() => s.entries.map((e) => e.item.id).toSet();
+    for (final level in o.videoLevels.keys) {
+      c = await open(both: true, quality: CameraQuality(video: level));
+      final size = await VaultCamera.videoPhoto(level);
+      final had = ids();
+      // Without a photo first, to see how even the pictures are by themselves.
+      var gaps = <double>[], alone = 0.0;
+      for (final photos in [false, true]) {
+        final before = ids();
+        final r = (await camera.invokeMapMethod<String, Object?>('startVideo', {'key': pub, 'audio': true}))!;
+        expect(r['photo'], size == null ? isNull : [size.width, size.height], reason: 'as was said before the video');
+        await Future<void>.delayed(const Duration(seconds: 2));
+        if (photos && size != null) {
+          final w = Stopwatch()..start(), took = <int>[];
+          for (var i = 0; i < 3; i++) {
+            final p = await VaultCamera.photo();
+            took.add(w.elapsedMilliseconds);
+            w.reset();
+            expect(jpegSize(p.data), anyOf((size.width, size.height), (size.height, size.width)));
+          }
+          for (final spoil in ['refused', 'late', 'given up']) {
+            await expectLater(camera.invokeMethod('photo', {'spoil': spoil}), throwsA(isA<PlatformException>()), reason: spoil);
+            expect((await VaultCamera.videoStatus()).ended, isNull, reason: 'a photo that is $spoil ends nothing');
+          }
+          expect((await VaultCamera.photo()).data.length, greaterThan(1000), reason: 'and the next one is taken');
+          say('$level: photos during it ${size.width}x${size.height}, shared ${r['shared']}, after $took ms');
+        } else if (photos) {
+          await expectLater(VaultCamera.photo(), throwsA(isA<PlatformException>()));
+          expect((await VaultCamera.videoStatus()).ended, isNull);
+          say('$level: no photos during it with this camera');
+        }
+        await Future<void>.delayed(const Duration(seconds: 1));
+        final st = await VaultCamera.videoStatus();
+        expect((await VaultCamera.stopVideo())!.error, isNull);
+        final (_, mp4) = await newest(before);
+        final probe = await VaultRecorder.probeMedia(mp4);
+        expect(probe['frame'], isNotNull);
+        final want = o.videoLevels[level]!.fps, rate = pictureTimes(mp4).length * 1000 / int.parse(probe['durationMs'] as String);
+        say('$level, ${photos ? 'with photos' : 'without'}: ${rate.toStringAsFixed(1)} pictures a second of $want');
+        // An emulator is as fast as the computer lets it be: there only the
+        // two are compared.
+        if (!emulator) expect(rate, greaterThan(want * .95), reason: 'as many as the level says');
+        photos && size != null ? expect(rate, greaterThan(alone * .8), reason: 'photos do not slow it down') : alone = rate;
+        final times = pictureTimes(mp4)..sort();
+        final usual = times[times.length ~/ 2], lost = times.where((ms) => ms > usual * 1.6).length;
+        say('$level, ${photos ? 'with photos' : 'without'}: ${times.length} pictures in ${probe['durationMs']} ms '
+            '(recorder: ${st.duration.inMilliseconds}), usual ${usual.toStringAsFixed(1)} ms, longest ${times.last.toStringAsFixed(1)}, '
+            '$lost longer than 1.6 times that; prepare ${r['prepareMs']} ms, session ${r['sessionMs']} ms');
+        if (!photos) gaps = times;
+        if (photos && size != null) {
+          // An emulator drops pictures by itself: no more than twice the
+          // longest it had without a photo, and half a second.
+          expect(times.last, lessThan(gaps.last * 2 + 500), reason: 'the video did not stand still for a photo');
+        }
+      }
+      expect(ids().length, had.length + 2);
+      // An ordinary photo right after it.
+      expect((await VaultCamera.photo()).data.length, greaterThan(1000));
+    }
+
+    // Stopped with a photo under way: pictures and sound end together.
+    c = await open(both: true, quality: const CameraQuality(video: 'standard'));
+    if (await VaultCamera.videoPhoto('standard') != null) {
+      final before = ids();
+      await VaultCamera.startVideo(pub);
+      await Future<void>.delayed(const Duration(seconds: 3));
+      final last = VaultCamera.photo();
+      expect((await VaultCamera.stopVideo())!.error, isNull);
+      expect((await last).data.length, greaterThan(1000), reason: 'the photo just asked for counts');
+      final (_, mp4) = await newest(before);
+      final tracks = ((await VaultRecorder.probeMedia(mp4))['tracks'] as List).cast<Map<Object?, Object?>>();
+      final ms = pictureTimes(mp4).fold(0.0, (a, b) => a + b);
+      say('stopped with a photo under way: ${ms.round()} ms of pictures, tracks $tracks');
+      for (final x in tracks) {
+        if ('${x['mime']}'.startsWith('audio/')) expect((x['durationUs'] as num) / 1000, closeTo(ms, 400), reason: 'sound and pictures end together');
+      }
+    }
+
     // ── 6. A vault without room: what does not fit waits, over a restart too ──
     final smallDir = await Directory('${dir.path}/small').create();
     VaultService small() => VaultService(
@@ -417,5 +533,5 @@ void main() {
     await svc.lock();
     await dir.delete(recursive: true);
     say('done');
-  }, timeout: const Timeout(Duration(minutes: 6)));
+  }, timeout: const Timeout(Duration(minutes: 12)));
 }

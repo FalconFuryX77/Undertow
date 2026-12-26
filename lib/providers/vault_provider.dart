@@ -617,6 +617,18 @@ class VaultProvider extends ChangeNotifier {
     return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}.${two(t.minute)}.${two(t.second)}';
   }
 
+  /// What is listed in the open vault, with the bytes each takes on the
+  /// phone (of one whose full size is in the backup, its small copy), the
+  /// largest first.
+  List<({String id, String title, int bytes, bool released})> largestFirst() {
+    final s = _vault.session;
+    if (s == null) return const [];
+    return [
+      for (final i in _allItems)
+        if (s.entryById(i.id) case final e?) (id: i.id, title: i.title, bytes: e.byteLength, released: e.isReleased),
+    ]..sort((a, b) => b.bytes.compareTo(a.bytes));
+  }
+
   /// Whether [item]'s full size is only in the backup (a small copy is
   /// what the phone has).
   bool isReleased(VaultItem item) => _vault.session?.entryById(item.id)?.isReleased ?? false;

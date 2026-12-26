@@ -3,9 +3,9 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
-## The vault's camera, the part below the screen (unreleased)
+## The vault's camera (unreleased)
 
-What changes now:
+Recording and storage:
 
 - A long video is cut into parts of 2 GB at most, at a picture that stands
   on its own, without stopping: no picture is lost between them. Each part
@@ -34,8 +34,14 @@ What changes now:
   too little for a whole step of 256 MB, it grows by 128, 64, 32 or 16 MB. A
   photo that still finds no room waits, encrypted, as long as the phone has
   room for the photo itself.
-- When the phone can't hold another photo, the capture keys take none. Before,
-  it was taken and lost.
+- A photo is no longer lost if the vault locks before it is stored, for
+  example when the app is left right after pressing. It is kept, encrypted,
+  and moves in at the next unlock. **By their code, released versions lose
+  it, without a word: v3.0.0 to v3.2.1.**
+- When neither the vault nor the phone can hold a photo, none is taken, and
+  the camera says that the storage is full. Before, it was taken and lost,
+  with an error message. The same holds during a video, and for the capture
+  keys.
 - With the capture keys, a photo that failed or was refused has a buzz of its
   own, a short rattle. Before, it felt like one that was taken. With vibration
   off it still isn't noticed until the vault is opened.
@@ -60,13 +66,40 @@ What changes now:
 - A video recorded while others were still moving in is moved in right after
   them, not only at the next unlock.
 
-Built, but **there is no screen for it yet**, so the app still records and
-takes photos as before (1080p, 30 pictures a second; photos up to 12.6
-megapixels): four video levels up to 4K at 60 pictures a second with H.265
-and stereo sound, 10 bits a colour, three photo sizes up to the camera's
-largest, raw photos (DNG) encrypted as they are made, no noise reduction or
-sharpening, flash off, automatic or on, the light's strength, zoom, focus
-where tapped, and brightness. Only what the phone says it has is offered.
+The new screen:
+
+- Photos and videos on one screen, without modes: large buttons for both, and
+  a tap on the picture starts a video. In the camera's settings the tap can
+  take a photo instead, or only focus. During a video it takes a photo; only
+  Stop, or leaving the camera, ends a video.
+- Photos can be taken during a video, in the size chosen for photos if the
+  phone can do that, else smaller. The settings say how large for each video
+  level. A photo that fails does not end the video.
+- Four video levels, from 720p up to 4K at 60 pictures a second with H.265 and
+  stereo sound, with what each takes per minute and how long it can be. Three
+  photo sizes up to the camera's largest, raw photos (DNG, encrypted as they
+  are made), 10 bits a colour, less noise reduction and sharpening, flash for
+  photos, brightness. Only what the phone says it has is offered. The levels
+  hold for the capture keys too.
+- Zoom over the phone's whole range, with two fingers, a slider for one thumb,
+  or a button that goes from lens to lens. Hold on the picture to focus there
+  and keep it.
+- Dark: the picture goes black and the recording goes on.
+- Can be switched on: recording as soon as the camera opens.
+- A buzz when a video starts and ends, which can be switched off.
+- "Make room", on the camera and in the vault, while something waits: delete
+  something, the largest first, or add storage pieces.
+- **A video no longer ends because nobody touches the phone.** Before, the
+  vault locked after ten minutes without a touch at the latest, and that ended
+  the video (it was kept); and the phone's screen could go dark during it.
+- Where photos were taken is asked for after the first one instead of before
+  the camera opens, so that the question is not in the way. The first photo
+  after installing the app therefore has no place.
+- The camera's settings are kept inside the vault, for each vault its own. They
+  are not part of the backup.
+
+Not tried on a real phone yet: 4K, 60 pictures a second, H.265 in hardware,
+10 bits, several lenses, a real flash, and photos in full size during a video.
 The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 
 ## Exporting several items (unreleased)

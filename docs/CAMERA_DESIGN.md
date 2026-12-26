@@ -56,9 +56,12 @@ an encrypted waiting file, as videos are, never whole in memory.
 
 **Controls.** Flash off, automatic or on for photos; the light, for photos and
 video, with its strength where offered. *Flash and light are off whenever
-the camera opens*: a flash gives away who holds the phone. Zoom, with a stop
-for each lens; the phone changes lenses by itself where it can, else they are
-offered separately. Tap: focus and exposure there. Hold: they stay locked
+the camera opens*: a flash gives away who holds the phone. Zoom, over all the
+phone says it has, from its widest lens to the end, however much of that is
+only enlarged; the screen says from where on it is. A stop for each lens; the
+phone changes lenses by itself where it can, else they are cameras of their
+own, which the Zoom button opens. That would end a video, so during one only
+the lenses of the open camera are offered. Tap: focus and exposure there. Hold: they stay locked
 until the next tap. Brightness, in the camera's own steps.
 
 **Capture keys.** Same keys, same rules. They use the vault's chosen levels,
@@ -81,7 +84,7 @@ begins and never by trying during one. In this order, the first that goes:
    the screen and the video.
 3. The same two with a photo no larger than the camera's largest video.
 4. The same two with a photo of this video's size.
-5. No photos during this video.
+5. No photos during this video. The button and the tap for it are then gone.
 
 From Android 10 on, the camera is asked (`isSessionConfigurationSupported`).
 Where it can't be asked, only what Android's tables promise is used: photos up
@@ -115,17 +118,50 @@ taken for the next one. While that is possible, a picture only counts if its
 time stamp is the one the camera gave when it took the photo (PhotoMatch.kt;
 for all photos, those of the capture keys too).
 
-**Full storage.** Before the capture keys take a photo, its size at most is
-compared with what the phone has free. A JPEG is counted as large as the same
-picture not packed (1.5 bytes for each point, 64 MB at most). If there is
-less, none is taken: it would be lost. The keys have no screen, but a buzz of
-its own for a photo that failed or was refused: a rattle of six short ticks
-(20 ms each, 20 ms apart). Refused at the press, it comes instead of the
-photo's tick; failed later, after it. With vibration off nothing is felt, and
-only the vault shows, once it is opened, that the photo is missing.
+**Full storage.** Before a photo is taken, its size at most is compared with
+what is free: on the phone, where it can wait, or in the vault. A JPEG is
+counted as large as the same picture not packed (1.5 bytes for each point, 64
+MB at most). If neither has that much, none is taken, and the screen says why.
+Should the phone fill up after that, before the photo is kept, it is lost, and
+that is said. A raw photo that finds no room is left out; its JPEG is taken.
+The capture keys compare with the phone alone, as they can't see the vault.
+They have no screen, but a buzz of its own for a photo that failed or was
+refused: a rattle of six short ticks (20 ms each, 20 ms apart). Refused at the
+press, it comes instead of the photo's tick; failed later, after it. With
+vibration off nothing is felt, and only the vault shows, once it is opened,
+that the photo is missing.
+
+A photo that arrives after its vault has locked is kept encrypted to that
+vault, like a recording, and moves in at its next unlock.
 
 At 60 pictures a second a photo in full size may cost a picture of the video.
 Only a real phone shows that.
+
+### 2.2 The screen
+
+One screen for photos and videos, without modes.
+
+- **Top:** close, how long a video can still be (while recording: how long it
+  has been, and how much is left), the settings. During a video there are no
+  settings: most of them would end it.
+- **Bottom:** Light, Zoom, Dark; under them Photo and Video. While recording,
+  Stop is in Video's place.
+- **A tap on the picture** starts a video, takes a photo or only focuses, as
+  chosen. During a video it takes a photo, or focuses if that was chosen. It
+  never ends one.
+- **Dark:** all black, and the recording goes on. A tap anywhere only brings
+  the picture back.
+- **Record as soon as the camera opens** (off at first): once there is a
+  picture. It asks nothing by itself: without the microphone's permission it
+  doesn't begin, and says so. Only at the first opening, not when the camera
+  is changed.
+- **A buzz** when a video starts and two when it ends, unless switched off.
+- What was chosen is kept inside the vault, for each vault its own. The video
+  level and photo size are also the capture keys'.
+- Where photos were taken is asked for after the first shot, when the screen
+  was left alone for four seconds. That first shot therefore has no place.
+- During a video the phone's screen stays on, and the vault does not lock
+  because nobody touches it. It locks as ever when the app is left.
 
 ## 3. Long recordings
 
@@ -176,12 +212,12 @@ It stops only for the phone's storage.
 | The phone's storage ends it | The phone's storage is full. The video ended here and is kept. | yes |
 | After, all of it is in | Video saved to the vault. / Video saved to the vault, in 3 parts. | yes |
 | After, some of it waits | 1 of 3 parts is in the vault. 2 wait, encrypted, until it has more room: add storage pieces in Settings, or delete something. | yes |
-| In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** | no |
+| In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** | yes, also on the camera before a video |
 
-*Built* means one line on the present camera screen. It moves into the new
-one as it is.
+At the top it is short ("about 34 min", "32 min left"). The whole sentence
+stands under it once there is something to say: storage almost full, or none.
 
-**Make room** (proposed, not built) opens a small sheet, the same in every
+**Make room** opens a small sheet, the same in every
 vault: *Delete something*, the vault's list with the largest first, and *Add
 storage pieces*. The first works everywhere; the second needs Android to
 allow this app to install apps.
@@ -209,9 +245,8 @@ memory until the vault has it. There are no temporary files.
 
 ### 3.2 Touches
 
-Built as a part of its own (`lib/camera/picture_touch.dart`) and tested, but
-**no screen uses it yet**. A tap on the picture takes the photo, so nothing
-that is not a tap may count as one:
+In `lib/camera/picture_touch.dart`. A tap on the picture starts a video or
+takes a photo, so nothing that is not a tap may count as one:
 
 - **One finger, down and up:** a tap, when it lifts. It may slip up to 30
   (about 5 mm). Flutter's own limit is 18, meant for lists, where a drag

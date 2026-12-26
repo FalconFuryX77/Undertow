@@ -84,7 +84,7 @@ void main() {
           };
         case 'startVideo':
           starts++;
-          return {'id': 'v1', 'audio': true};
+          return {'id': 'v1', 'audio': true, 'photo': [1920, 1080]};
         case 'videoStatus':
           return status;
         case 'stopVideo':
@@ -94,7 +94,7 @@ void main() {
       return null;
     });
     messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'),
-        (call) async => {for (final p in call.arguments as List) p: 1});
+        (call) async => call.method == 'requestPermissions' ? {for (final p in call.arguments as List) p: 1} : 1);
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'),
         (call) async => call.method == 'keyPair' ? {'pub': Uint8List(65), 'priv': Uint8List(67)} : null);
     VaultRecorder.debugAvailable = true;
@@ -122,10 +122,16 @@ void main() {
   }
 
   bool there(String text) => find.text(text).evaluate().isNotEmpty;
-  final line = find.byKey(const Key('camera-time-left'));
-  final shutter = find.byKey(const Key('camera-shutter'));
-  String said(WidgetTester t) => t.widget<Text>(line).data!;
-  Color? colour(WidgetTester t) => t.widget<Text>(line).style!.color;
+  // At the top, always; and below it in full, once it is worth saying.
+  final line = find.byKey(const Key('camera-time-left')), more = find.byKey(const Key('camera-room'));
+  final video = find.byKey(const Key('camera-video')), stop = find.byKey(const Key('camera-stop'));
+  String short(WidgetTester t) => t.widget<Text>(line).data!;
+  String? said(WidgetTester t) => more.evaluate().isEmpty ? null : t.widget<Text>(more).data;
+  Color? colour(WidgetTester t) {
+    final c = t.widget<Text>(line).style!.color;
+    if (more.evaluate().isNotEmpty) expect(t.widget<Text>(more).style!.color, c);
+    return c;
+  }
 
   Future<void> show(WidgetTester t) async {
     await t.runAsync(() async {
@@ -143,14 +149,12 @@ void main() {
     ));
     unawaited(pushVaultScreen(const CameraScreen()));
     await until(t, () => find.byType(Texture).evaluate().isNotEmpty);
-    await t.pump(const Duration(seconds: 1));
-    expect(line, findsNothing, reason: 'a photo has no length');
-    await t.tap(find.byKey(const Key('camera-mode-video')));
     await until(t, () => line.evaluate().isNotEmpty);
+    await t.pump(const Duration(seconds: 1));
   }
 
   Future<void> record(WidgetTester t) async {
-    await t.tap(shutter);
+    await t.tap(video);
     await until(t, () => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty);
   }
 
@@ -166,17 +170,19 @@ void main() {
   testWidgets('before and during a video: what the vault can take, as an estimate', (t) async {
     vault.free = 800 * rate;
     await show(t);
-    expect(said(t), 'Room for about 13 min');
-    expect(colour(t), Ui.ink2);
+    expect((short(t), said(t)), ('about 13 min', null));
+    expect(colour(t), Ui.ink);
 
     await record(t);
     status['bytes'] = 20 * rate;
     await t.pump(const Duration(seconds: 1));
-    await until(t, () => line.evaluate().isNotEmpty && said(t) == 'about 13 min left');
+    await until(t, () => line.evaluate().isNotEmpty && short(t) == '13 min left');
+    expect(said(t), isNull);
     // Early enough to act on it, and once more at the end.
     status['bytes'] = 510 * rate;
     await t.pump(const Duration(seconds: 1));
     await until(t, () => said(t) == 'Storage almost full · about 4 min left');
+    expect(short(t), '4 min left');
     expect(colour(t), Ui.signal);
     status['bytes'] = 750 * rate;
     await t.pump(const Duration(seconds: 1));
@@ -193,11 +199,7 @@ void main() {
   testWidgets("or what the phone's storage lasts for, said in the same words", (t) async {
     vault.free = 1 << 40;
     await show(t);
-    expect(said(t), 'Room for about 31 min');
-    await t.tap(find.byKey(const Key('camera-mode-photo')));
-    await until(t, () => line.evaluate().isEmpty);
-    await t.pump(const Duration(seconds: 1));
-    expect(line, findsNothing, reason: 'nor does it stay when photos are chosen again');
+    expect((short(t), said(t)), ('about 31 min', null));
     await done(t);
   });
 
@@ -208,7 +210,7 @@ void main() {
     await show(t);
     expect(said(t), 'Storage almost full · room for about 6 min');
     vault.phone = 300 * 1024 * 1024 + 2 * 9 * rate;
-    await t.tap(shutter);
+    await t.tap(video);
     await until(t, () => said(t) == "The phone's storage is too full for a video.");
     expect(starts, 0);
     vault.phone = 300 * 1024 * 1024 + 2 * 11 * rate;
@@ -244,7 +246,8 @@ void main() {
         ..waits = waits
         ..moved = moved;
       await record(t);
-      await t.tap(shutter);
+      await t.pump(const Duration(milliseconds: 600)); // Stop is deaf at first
+      await t.tap(stop);
       await until(t, () => there(text));
       await until(t, () => find.byKey(const Key('camera-timer')).evaluate().isEmpty);
       await t.pump(const Duration(milliseconds: 200));
