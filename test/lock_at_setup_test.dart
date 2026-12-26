@@ -431,6 +431,28 @@ void main() {
       });
     }
 
+    testWidgets('back while $coming: nothing is left, and the app is not closed', (t) async {
+      if (server == null) return markTestSkipped('python sync server not available');
+      final closed = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
+        if (c.method == 'SystemNavigator.pop') closed.add(c.method);
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      final hold = Completer<void>();
+      final front = await restoreUntil(t, files, hold);
+      await t.binding.handlePopRoute();
+      await settle(t, 5);
+      expect(find.byType(SetupScreen), findsOneWidget);
+      expect(closed, isEmpty, reason: 'the restore would end with the app');
+      hold.complete();
+      await until(t, () => find.byKey(const Key('phones-later')).evaluate().isNotEmpty, 'asked about the old phone');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('phones-later')));
+      await endedOpen(t);
+      await t.runAsync(front.stop);
+    });
+
     for (final leftBefore in [false, true]) {
       testWidgets('a panic lock while $coming${leftBefore ? ', the app left and back before' : ''}: it stops', (t) async {
         if (server == null) return markTestSkipped('python sync server not available');

@@ -44,6 +44,8 @@ Security-relevant changes are marked **security**.
   the inactivity lock. It is now made to the end and then locked at once.
   Coming back to the app, also from a system picker, no longer counts as
   leaving it.
+- "Back" does nothing while a new vault is being made or restored. On a
+  first start it could close the app in the middle of it.
 - A restore from the backup (at setup, "Restore files from the backup", or
   one version of a file) is no longer cut off when the app is left. It goes
   on **under the cover**: leaving the app, the screen going off and the
