@@ -312,7 +312,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     final unlockProvider = context.watch<UnlockProvider>();
 
     // Listen for panic or lock events to auto exit
-    if (unlockProvider.state != AccessState.open) {
+    if (unlockProvider.state != AccessState.open && !unlockProvider.isCovered) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         vaultRoutes.removeAllAboveFirst();

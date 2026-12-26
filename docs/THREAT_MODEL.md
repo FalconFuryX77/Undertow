@@ -48,7 +48,7 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
-| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built |
+| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. **A restore from the backup is the exception:** leaving the app and inactivity then only put the cover over the vault, which needs the PIN as ever, and it locks when the restore ends, or when Android no longer lets the app run on. Until then its keys stay in memory (§3, A3). A hard shake still locks |
 
 **Residual risk:** someone who watches you open the vault, or who knows this
 app, isn't fooled by the cover. That's what the decoy (A2) is for.
@@ -175,7 +175,7 @@ after forcing an unlock of the phone itself, with time and tools.
   only ever given the vault's public key, and carries on. Checked on an
   emulator (`tool/lock_process_test.sh`): the main process is gone within
   seconds of each kind of lock, the recorder's process stays. (That test
-  locks a vault with nothing running; for the rest, see the next point.)
+  locks a vault with nothing running; for the rest, see the next two points.)
   Not checked: whether memory freed by the ended process can still be read
   before Android reuses it, by an attacker able to read the phone's
   physical memory; nobody has tried a memory dump of this app.
@@ -192,6 +192,36 @@ after forcing an unlock of the phone itself, with time and tools.
   phone's own storage: a save, overwriting the place of a deleted file
   (longer the larger the file), rebuilding a storage shell, setting up a
   decoy. Until that ends, the keys stay in memory.
+- **During a restore from the backup, leaving the app is not a lock.** A
+  lock would cut the restore off, so the cover comes over the open vault
+  instead. The person holding the phone sees a locked vault, but its keys
+  stay in the app's memory until the restore ends, and an attacker who can
+  read that memory gets them. A large backup can take hours. A hard shake,
+  also with the app in the background, stops the restore, wipes the keys and
+  ends the process.
+  So that Android doesn't freeze the app meanwhile (a frozen app holds its
+  memory, runs no timer and sees no shake), it runs as a foreground service
+  for as long as the restore does. Refused that, or once Android ends it,
+  the vault locks instead of staying open under the cover. It is asked for,
+  not guaranteed: phone makers add battery savers of their own that can stop
+  or freeze such an app too, and whether the motion sensor reports with the
+  screen off depends on the phone. **This is visible:** somebody looking at
+  the phone during a restore can see that the app is running, in the
+  notification (and by its small icon in the status bar, two arrows) if
+  notifications are allowed for it, and otherwise in the
+  system's list of active apps (Android 13 and later), which shows it as
+  "Pictures" whatever name the launcher shows. Neither says what it is
+  doing. Other apps with notification access see the notification too. If
+  the restore ends under the cover with the app on screen, the vault closes
+  and the keys held as bytes are wiped at once, but the process ends only
+  when the app is left or the screen goes off (ending it at once would make
+  the screen flicker with nobody touching the phone). Until then what Dart
+  can't wipe stays in its memory: the backup and recording keys kept as text
+  in the vault's settings, note text and the PIN as typed. A
+  decoy's PIN on that cover ends the process before the decoy can be
+  opened, so the two vaults are never in one process; it has to be typed a
+  second time. **Somebody who watches that, and knows this app, can tell**
+  that the first PIN was not the one of the vault being restored.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
 - **Storage shells** (Stage 4e), when a vault has grown past its main

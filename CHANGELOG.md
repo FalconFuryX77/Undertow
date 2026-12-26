@@ -28,6 +28,10 @@ Security-relevant changes are marked **security**.
   nothing of the item under way. Cancel while fetching does the same; on a
   dead line it did nothing before. **By their code, a restore in released
   versions has this too: v3.0.0 to v3.2.1.**
+- A file that was just being opened when the vault locked was reported as
+  modified or damaged. Nothing was wrong with it: the lock had wiped its key
+  under the read. It now says that the vault is locked (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a
@@ -50,9 +54,58 @@ Security-relevant changes are marked **security**.
   that could not work. The app now goes to its cover, as after any lock.
 - **security** If the app was left while a new vault or a move in was still
   being made, the vault opened behind the user's back and stayed open until
-  the inactivity lock. It is now made to the end and then locked at once; a
-  restore begun that way runs to its end first. Coming back to the app, also
-  from a system picker, no longer counts as leaving it.
+  the inactivity lock. It is now made to the end and then locked at once.
+  Coming back to the app, also from a system picker, no longer counts as
+  leaving it.
+- "Back" does nothing while a new vault is being made or restored. On a
+  first start it could close the app in the middle of it (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
+- A restore from the backup (at setup, "Restore files from the backup", or
+  one version of a file) is no longer cut off when the app is left. It goes
+  on **under the cover**: leaving the app, the screen going off and the
+  inactivity lock put the cover over the vault instead of locking it, and
+  only the PIN takes it away again. The restore's own progress no longer
+  counts as somebody touching the app. When the restore ends under the
+  cover, the vault locks at once.
+  - **Until then the vault's keys stay in memory**, behind the cover. That
+    is less than a lock gives.
+  - A hard shake stops the restore, wipes the keys and ends the process.
+    Nothing is erased: what is back stays, and "Restore files from the
+    backup" goes on from there.
+  - On the cover a wrong PIN counts toward the lockout and the duress PIN
+    erases everything, as at any lock screen. A decoy's PIN closes the vault,
+    ends the restore and the process, and is asked for **once more** by the
+    new one.
+  - **A notification while it runs.** Left alone, Android cut the app's
+    network about 6 seconds after Home or the screen going off, and froze
+    the app about 70 seconds after Home (measured on an emulator, Android
+    16): no progress, and no shake could reach the keys any more. So while a
+    restore runs, and only then, the app now runs as what Android calls a
+    foreground service, with the notification that needs: the name and icon
+    the launcher shows, "Running in the background", silent, nothing on the
+    lock screen, no progress. The app asks for the lowest importance, but
+    Android raises that by one step for such a service, so a small icon (two
+    arrows, Android's own for syncing) stands in the status bar as well. A
+    tap opens the cover. Measured the same way with it: files kept coming
+    for the more than 5 minutes each run lasted, after Home and with the
+    screen off, there also in Android's deep sleep; a shake ended the
+    process within a second. The app
+    does not ask for the notification permission for this. Without it
+    (Android 13 and later) there is no notification, but the app is in the
+    system's list of active apps, with a Stop button.
+  - Where Android refuses that, or ends it (its limit of 6 hours in the
+    background within 24, from Android 15 on; battery use set to
+    "Restricted"), leaving the app **locks the vault** as at any other time,
+    and a vault already under the cover locks at once. "Stop" in the list of
+    active apps and swiping the app out of the recent apps end the process,
+    and the restore with it. What is back stays.
+  - A restore cut off between storing a file and noting that it is already
+    in the backup sent that file to the server again at the next backup, as
+    a second version in conflict with the first (by their code, in released
+    versions too: v3.0.0 to v3.2.1). The two are now one step.
+    An app killed at any moment of a restore leaves a vault that opens, with
+    every file that was back whole (tested for every write to the vault's
+    file).
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

@@ -723,30 +723,9 @@ class VaultContainer {
     try {
       final keys = await session._derive(pin);
       try {
-        final hit = await session._findPinRecord(keys);
-        // Always looked for, so that every guess costs the same.
-        final duress = await session._findDuressSlot(keys);
-        if (duress != null) CryptoPrimitives.wipe(duress.$2);
+        final hit = await session._lookUp(keys, onNoMatch);
         if (hit == null) {
-          if (duress != null) {
-            keys.wipe();
-            await session.close();
-            throw const DuressPinEntered();
-          }
-          if (onNoMatch != null) {
-            // A stop code set before or after the upgrade: either tag.
-            for (final kek in keys.all) {
-              try {
-                await onNoMatch(await VaultSession.stopTagFor(kek));
-              } catch (_) {}
-            }
-          }
-          keys.wipe();
           await session.close();
-          // Only the pre-3.4 key could be tried: whether this PIN opens a
-          // slot under the current key can't be known. An error, not "no".
-          final unknown = session._hwUnknown;
-          if (unknown != null) throw unknown;
           return null;
         }
         if (hit.rewrite && !crypto.legacyWrites && session._hwUnknown == null) {
@@ -769,6 +748,29 @@ class VaultContainer {
     } catch (_) {
       await session.close();
       rethrow;
+    }
+  }
+
+  /// The record of the vault that [pin] opens; null if it opens none. For
+  /// the cover over a vault that a restore keeps open: nothing is opened or
+  /// written, no vault key is kept, and the open session is not asked (it
+  /// may be in the middle of a write that waits for the server). Otherwise
+  /// like [unlockWithPin]: a guess costs the same, a duress PIN throws
+  /// [DuressPinEntered], and [onNoMatch] gets the stop tag.
+  Future<int?> recordOf(Uint8List pin, {Future<void> Function(Uint8List stopTag)? onNoMatch}) async {
+    final reader = await _openSession(pieces: false);
+    try {
+      final keys = await reader._derive(pin);
+      try {
+        final hit = await reader._lookUp(keys, onNoMatch);
+        if (hit == null) return null;
+        CryptoPrimitives.wipe(hit.vk);
+        return hit.record;
+      } finally {
+        keys.wipe();
+      }
+    } finally {
+      await reader.close();
     }
   }
 
@@ -1299,16 +1301,19 @@ class VaultSession {
   /// decrypted and packed on the fly). [read] is asked for at most the
   /// number of bytes given and returns at least one, in order. Nothing is
   /// written outside the container; a lock stops it like [importFile].
+  /// [extras]: what [putExtras] would keep about the new item, in the same
+  /// commit: the vault never holds the one without the other.
   Future<IndexEntry> importStream(
     int length,
     VaultItem meta,
     Future<Uint8List> Function(int max) read, {
     void Function(double)? onProgress,
+    Map<String, Object?> Function(IndexEntry entry)? extras,
   }) {
     return _locked(() async {
       final (chunks, fileKey) =
           await _writeChunks(meta.id, length, _streamed(length, read), onProgress, abortOnLock: true);
-      return _addEntry(meta, chunks, fileKey, length);
+      return _addEntry(meta, chunks, fileKey, length, extras: extras);
     });
   }
 
@@ -1669,7 +1674,8 @@ class VaultSession {
     await _raf.flush();
   }
 
-  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length) async {
+  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length,
+      {Map<String, Object?> Function(IndexEntry entry)? extras}) async {
     final root = _live;
     final entry = IndexEntry(
       item: meta.copyWith(fileSizeBytes: length),
@@ -1678,10 +1684,12 @@ class VaultSession {
       byteLength: length,
     );
     root.index.entries.insert(0, entry);
+    final undoExtras = _setExtras(root, extras?.call(entry) ?? const {});
     try {
       await _commit(root);
     } catch (_) {
       root.index.entries.remove(entry);
+      undoExtras();
       rethrow;
     }
     return entry;
@@ -1788,7 +1796,14 @@ class VaultSession {
       }
       return out;
     });
-    return _crypto.bulk.openChunks(c.key, sealed, aads);
+    try {
+      return await _crypto.bulk.openChunks(c.key, sealed, aads);
+    } on TamperedDataException {
+      // A lock doesn't wait for a read, and wipes the key under it: that
+      // says nothing about the item.
+      if (_closing) throw StateError(Tx.vaultIsLocked);
+      rethrow;
+    }
   }
 
   /// Decrypts [length] bytes of [entry] starting at [offset], touching only
@@ -1836,29 +1851,35 @@ class VaultSession {
   Future<void> putExtras(Map<String, Object?> values) {
     return _locked(() async {
       final root = _r;
-      final before = <String, (bool, Object?)>{
-        for (final k in values.keys) k: (root.index.extras.containsKey(k), root.index.extras[k]),
-      };
-      values.forEach((key, value) {
-        if (value == null) {
-          root.index.extras.remove(key);
-        } else {
-          root.index.extras[key] = jsonDecode(jsonEncode(value));
-        }
-      });
+      final undo = _setExtras(root, values);
       try {
         await _commit(root);
       } catch (_) {
-        before.forEach((key, was) {
-          if (was.$1) {
-            root.index.extras[key] = was.$2;
-          } else {
-            root.index.extras.remove(key);
-          }
-        });
+        undo();
         rethrow;
       }
     });
+  }
+
+  /// Sets [values] in [root]'s index, for the next commit. Returns what puts
+  /// back the ones before, should that fail.
+  static void Function() _setExtras(_OpenVault root, Map<String, Object?> values) {
+    final extras = root.index.extras;
+    final before = <String, (bool, Object?)>{for (final k in values.keys) k: (extras.containsKey(k), extras[k])};
+    values.forEach((key, value) {
+      if (value == null) {
+        extras.remove(key);
+      } else {
+        extras[key] = jsonDecode(jsonEncode(value));
+      }
+    });
+    return () => before.forEach((key, was) {
+          if (was.$1) {
+            extras[key] = was.$2;
+          } else {
+            extras.remove(key);
+          }
+        });
   }
 
   Future<Uint8List> readAll(IndexEntry entry) async {
@@ -1920,7 +1941,8 @@ class VaultSession {
   }
 
   /// Inserts or replaces item metadata (notes, renames, favourites).
-  Future<void> upsertItem(VaultItem item) {
+  /// [extras]: as for [importStream].
+  Future<void> upsertItem(VaultItem item, {Map<String, Object?> Function(IndexEntry entry)? extras}) {
     return _locked(() async {
       final root = _r;
       final idx = root.index.entries.indexWhere((e) => e.item.id == item.id);
@@ -1931,9 +1953,11 @@ class VaultSession {
       } else {
         root.index.entries.insert(0, IndexEntry(item: item));
       }
+      final undoExtras = _setExtras(root, extras?.call(root.index.entries[idx >= 0 ? idx : 0]) ?? const {});
       try {
         await _commit(root);
       } catch (_) {
+        undoExtras();
         if (previous != null) {
           root.index.entries[idx].item = previous;
         } else {
@@ -2599,6 +2623,30 @@ class VaultSession {
       }
     }
     return hit;
+  }
+
+  /// One guess at the lock screen: [_findPinRecord], and what a PIN that
+  /// opens nothing means instead (see [VaultContainer.unlockWithPin]).
+  Future<_PinHit?> _lookUp(PinKeys keys, Future<void> Function(Uint8List stopTag)? onNoMatch) async {
+    final hit = await _findPinRecord(keys);
+    // Always looked for, so that every guess costs the same.
+    final duress = await _findDuressSlot(keys);
+    if (duress != null) CryptoPrimitives.wipe(duress.$2);
+    if (hit != null) return hit;
+    if (duress != null) throw const DuressPinEntered();
+    if (onNoMatch != null) {
+      // A stop code set before or after the upgrade: either tag.
+      for (final kek in keys.all) {
+        try {
+          await onNoMatch(await VaultSession.stopTagFor(kek));
+        } catch (_) {}
+      }
+    }
+    // Only the pre-3.4 key could be tried: whether this PIN opens a slot
+    // under the current key can't be known. An error, not "no".
+    final unknown = _hwUnknown;
+    if (unknown != null) throw unknown;
+    return null;
   }
 
   /// Writes [record]'s PIN slot without a moment where neither the old nor
