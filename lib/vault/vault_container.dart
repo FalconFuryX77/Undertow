@@ -10,6 +10,7 @@ import 'package:cryptography/cryptography.dart' show Hmac, SecretKeyData, Sha256
 import '../models/vault_item.dart';
 import 'bulk_crypto.dart';
 import 'crypto_primitives.dart';
+import 'phone_full.dart';
 import 'pin_policy.dart';
 import 'platform_keys.dart';
 import 'shells/piece_io.dart';
@@ -17,9 +18,12 @@ import 'shells/piece_sizes.dart';
 import 'shells/piece_store.dart';
 import 'shells/piece_table.dart';
 import 'vault_index.dart';
+import 'vault_room.dart';
 
+export 'phone_full.dart' show PhoneFullException, phoneIsFull;
 export 'pin_policy.dart' show PinTooShortException;
 export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo, MoveSpreadVaultException;
+export 'vault_room.dart' show VaultRoom;
 
 /// On-disk layout of the vault container.
 ///
@@ -187,6 +191,10 @@ class VaultCrypto {
   final ShellHost? shells;
   final PieceSizes pieceSizes;
 
+  /// The phone's free storage, in bytes (null: not known). The container
+  /// doesn't grow without enough of it.
+  final Future<int?> Function()? phoneFree;
+
   VaultCrypto({
     required this.binding,
     BulkCrypto? bulk,
@@ -196,6 +204,7 @@ class VaultCrypto {
     this.maxPinLength = PinPolicy.maxNewLength,
     this.legacyWrites = false,
     this.shells,
+    this.phoneFree,
     PieceSizes? pieceSizes,
   })  : bulk = bulk ?? defaultBulkCrypto(),
         pieceSizes = pieceSizes ?? PieceSizes.production;
@@ -1244,10 +1253,13 @@ class VaultSession {
 
   Future<int> get capacityBytes async => await _raf.length();
 
-  /// How large a file this vault can still take, in bytes: what is free in
-  /// its own space, and what the container may still grow by with the
-  /// pieces it has. The phone's free storage is not looked at.
-  Future<int> roomLeft() => _locked(() async {
+  /// How large a file this vault can still take, in bytes, if the phone
+  /// has the storage for it.
+  Future<int> roomLeft() async => (await room()).total;
+
+  /// What this vault can still take: what is free in its own space, and
+  /// what the container may still grow by with the pieces it has.
+  Future<VaultRoom> room() => _locked(() async {
         final root = _r;
         final len = await _raf.length();
         final total = len ~/ ContainerLayout.chunkSize;
@@ -1258,12 +1270,17 @@ class VaultSession {
         }
         final step = _crypto.growChunks * ContainerLayout.chunkSize;
         final growth = _store?.roomLeft ?? PieceStore.header + _crypto.pieceSizes.fill - len;
-        free += max(0, growth) ~/ step * _crypto.growChunks;
         // An index is written anew, beside the old one, with every change.
         for (final v in root.selfAndDescendants) {
           free -= v.indexExtents.fold(2, (n, e) => n + e.length);
         }
-        return max(0, free) * ContainerLayout.chunkPayload;
+        final store = _store;
+        return VaultRoom(
+          free: free * ContainerLayout.chunkPayload,
+          steps: max(0, growth) ~/ step,
+          stepBytes: _crypto.growChunks * ContainerLayout.chunkPayload,
+          cost: (n) => store?.costOfGrowing(len, n * step) ?? n * step,
+        );
       });
 
   int get usedBytes {
@@ -3019,6 +3036,7 @@ class VaultSession {
       // size of the import that triggered it.
       final step = _crypto.growChunks;
       final grow = max(1, ((n - picked.length) + step - 1) ~/ step) * step;
+      await _checkPhoneHas(grow * ContainerLayout.chunkSize);
       await _fillRandom(
         total * ContainerLayout.chunkSize,
         grow * ContainerLayout.chunkSize,
@@ -3027,6 +3045,14 @@ class VaultSession {
       // The new space is this vault's own (see VaultIndex.grownFrom).
       root.index.grownFrom ??= total;
     }
+  }
+
+  /// Before the container grows by [bytes]: half a step would fill the
+  /// phone and be of no use.
+  Future<void> _checkPhoneHas(int bytes) async {
+    final free = await _crypto.phoneFree?.call();
+    if (free == null) return;
+    if ((_store?.costOfGrowing(await _raf.length(), bytes) ?? bytes) + VaultRoom.spareBytes > free) throw const PhoneFullException();
   }
 
   // ─── Internals: raw IO ──────────────────────────────────────────

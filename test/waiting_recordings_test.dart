@@ -18,6 +18,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/vault/bulk_crypto.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/shells/piece_io.dart';
@@ -43,6 +44,14 @@ class Staged {
   Staged(this.pub, this.data, this.says, {this.photo = false});
 }
 
+/// A phone whose storage turns out to be full when the container grows.
+class FullDisk extends DartBulkCrypto {
+  const FullDisk();
+  @override
+  Future<void> fillRandom(RandomAccessFile raf, File file, int offset, int length, {void Function(double progress)? onProgress}) async =>
+      throw const FileSystemException('write failed', '', OSError('No space left on device', 28));
+}
+
 /// The staging area, which outlives the app.
 class FakeRecorder {
   int pairs = 0;
@@ -57,6 +66,12 @@ class FakeRecorder {
 
   /// The storage can't be read just now.
   bool failOpen = false;
+
+  /// Files whose owner can't be told from outside: of version 2.1.0...
+  final Set<String> old = {};
+
+  /// ...or damaged.
+  final Set<String> damaged = {};
 
   /// Called when a file is looked at.
   Future<void> Function(String id)? onLook;
@@ -76,11 +91,12 @@ class FakeRecorder {
         return list;
       case 'owner':
         await onLook?.call(a['id'] as String);
+        if (old.contains(a['id']) || damaged.contains(a['id'])) return VaultRecorder.ownerUnknown;
         final pubs = (a['pubs'] as List).cast<Uint8List>();
         final i = pubs.indexWhere((p) => listEquals(p, staged[a['id']]!.pub));
         return i < 0 ? VaultRecorder.ownerNone : i;
       case 'open':
-        if (failOpen) throw PlatformException(code: 'bulk');
+        if (failOpen || damaged.contains(a['id'])) throw PlatformException(code: 'bulk');
         final s = staged[a['id']]!;
         if (!mine(s)) return null;
         if (!s.photo) return {'video': true};
@@ -121,12 +137,15 @@ void main() {
   late VaultService vault;
   late VaultProvider provider;
   late FakeRecorder rec;
+  int? phoneFree;
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   /// The app starts: nothing but what is on the storage is left of before.
-  void start() {
+  void start({BulkCrypto? bulk}) {
     vault = VaultService(
       crypto: VaultCrypto(
+        bulk: bulk,
+        phoneFree: () async => phoneFree,
         binding: FixedDeviceBinding(),
         pinParams: KdfParams.testing,
         growChunks: 4,
@@ -143,6 +162,7 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('waiting_recordings');
     host = FolderShellHost(Directory('${tmp.path}/shells'));
     rec = FakeRecorder();
+    phoneFree = null;
     VaultRecorder.debugAvailable = true;
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     start();
@@ -182,10 +202,10 @@ void main() {
     expect(ok(), isTrue, reason: what);
   }
 
-  Future<void> restart() async {
+  Future<void> restart({BulkCrypto? bulk}) async {
     await vault.lock();
     provider.dispose();
-    start();
+    start(bulk: bulk);
     expect(await vault.unlockWithPin(pb(pin)), isNotNull);
   }
 
@@ -221,6 +241,34 @@ void main() {
       await session().attachShells([0, 1, 2]);
       expect(await session().roomLeft(), greaterThan(before + mb));
       await check('with storage pieces');
+    });
+
+    test('growing takes from the phone what it says, storage pieces and their spare copies too', () async {
+      // By an open file: Windows is late to tell how large others have got.
+      int length(File f) {
+        final raf = f.openSync();
+        try {
+          return raf.lengthSync();
+        } finally {
+          raf.closeSync();
+        }
+      }
+
+      int onPhone() => [for (final f in tmp.listSync(recursive: true).whereType<File>()) length(f)].fold(0, (a, b) => a + b);
+      for (var i = 0; i < 4; i++) {
+        host.install(i);
+      }
+      await session().attachShells([0, 1, 2, 3]);
+      final costs = <int>{};
+      const step = 4 * 64 * 1024;
+      for (var i = 0; (await session().room()).steps > 0; i++) {
+        final room = await session().room(), before = onPhone(), size = await session().capacityBytes;
+        await session().importBytes(noise(200000, i), item('f$i'));
+        final grown = (await session().capacityBytes - size) ~/ step;
+        expect(onPhone() - before, room.cost(grown), reason: '$i: $grown steps');
+        if (grown == 1) costs.add(onPhone() - before);
+      }
+      expect(costs, containsAll(<int>[step, 3 * step]), reason: 'in the main piece; in the first storage piece');
     });
 
     test('in a decoy it is the room below the other vault', () async {
@@ -441,6 +489,73 @@ void main() {
     expect(e.item.title, 'Photo 2026-12-24 14.03.09.jpg');
     expect(await session().readAll(e), jpeg);
     expect(await provider.importPhoto(jpeg), isNotNull, reason: 'with room it goes straight in');
+  });
+
+  for (final foundOut in ['beforehand', 'while it grows']) {
+    test('a photo is not lost either when the phone is too full for the vault to grow, found out $foundOut', () async {
+      await restart(bulk: foundOut == 'beforehand' ? null : const FullDisk());
+      phoneFree = foundOut == 'beforehand' ? 20 * mb : null;
+      final size = await session().capacityBytes;
+      final jpeg = noise(700000, 21);
+      expect(await provider.importPhoto(jpeg), isNull);
+      expect(rec.staged.values.single.data, jpeg);
+      expect(waits(), (1, jpeg.length));
+      expect(await session().capacityBytes, size, reason: 'the phone was not filled up for nothing');
+      expect(await provider.importPhoto(noise(50000, 22)), isNotNull, reason: 'this one fits without growing');
+      if (foundOut != 'beforehand') return;
+      // It is tried again with every change, and once the phone has room...
+      expect(rec.staged, hasLength(1));
+      phoneFree = 200 * mb;
+      await put('x', 1000);
+      await until(() => rec.staged.isEmpty, 'the photo moved in');
+    });
+  }
+
+  test('nor is a video opened for nothing while the phone is too full; it waits', () async {
+    for (var i = 0; i < 3; i++) {
+      host.install(i);
+    }
+    await session().attachShells([0, 1, 2]);
+    phoneFree = 20 * mb;
+    final data = noise(2200000, 23);
+    await stage('p1', data);
+    expect(await provider.importRecordings(startedHere: true), 0);
+    expect(waits(), (1, data.length));
+    expect(rec.opened, isEmpty);
+    phoneFree = 200 * mb;
+    await put('x', 1000);
+    await until(() => rec.staged.isEmpty, 'it moved in');
+  });
+
+  test('each vault is told only of its own, though both have something waiting', () async {
+    // The other vault's: from its camera, and from the capture keys, which
+    // seal to the same key while it is locked.
+    await stage('mine1', noise(4 * mb, 30));
+    await stage('mine2', noise(3 * mb, 31), part: 2);
+    await session().createDecoy(pin: pb('73519428'));
+    expect(await provider.importRecordings(startedHere: true), 0);
+    expect(waits(), (2, 7 * mb));
+    expect(provider.waitingOf(['mine1', 'gone']), 1, reason: 'of one video, not of all');
+
+    await vault.lock();
+    expect(await vault.unlockWithPin(pb('73519428')), isNotNull);
+    await key(); // makes the decoy's pair
+    await stage('decoy1', noise(5 * mb, 32));
+    rec.staged['oldOfOther'] = Staged(rec.staged['mine1']!.pub, noise(mb, 33), const {});
+    await stage('damaged', noise(6 * mb, 34));
+    rec.old.add('oldOfOther');
+    rec.damaged.add('damaged');
+    expect(waits(), (0, 0), reason: 'nothing left of the other vault');
+    expect(await provider.importRecordings(startedHere: true), 0);
+    expect(waits(), (1, 5 * mb), reason: 'whose the others are, or that there are any, is not said');
+    expect(provider.waitingOf(['mine1', 'mine2', 'decoy1', 'oldOfOther', 'damaged']), 1);
+
+    await vault.lock();
+    expect(await vault.unlockWithPin(pb(pin)), isNotNull);
+    rec.staged.remove('oldOfOther');
+    expect(await provider.importRecordings(), 0);
+    expect(waits(), (2, 7 * mb), reason: "nor is this one told of the decoy's");
+    expect(provider.waitingOf(['mine1', 'mine2', 'decoy1', 'damaged']), 2);
   });
 
   test('a lock forgets what waited: the next vault is not told', () async {

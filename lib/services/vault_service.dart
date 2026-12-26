@@ -64,7 +64,11 @@ class VaultService {
   VaultService({VaultCrypto? crypto, Future<Directory> Function()? storageDir})
     : crypto =
           crypto ??
-          VaultCrypto(binding: defaultDeviceBinding(), shells: defaultShellHost()),
+          VaultCrypto(
+            binding: defaultDeviceBinding(),
+            shells: defaultShellHost(),
+            phoneFree: SecurityChannelService.usableBytes,
+          ),
       _dirProvider = storageDir ?? getApplicationSupportDirectory;
 
   VaultSession? get session => (_session?.isOpen ?? false) ? _session : null;

@@ -102,7 +102,21 @@ savingTheVideoToTheVault: Saving the video to the vault…
 theVideoWasnTMovedIn: The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.
 videoSavedToTheVault: Video saved to the vault.
 noRoomItWaits: The vault has no room for it. It is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
-noRoomRestWaits: Part of the video is in the vault. The rest is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
+noRoomRestWaits: {0} of {1} parts {2} in the vault. {3}, encrypted, until it has more room: add storage pieces in Settings, or delete something.
+oneWaits: 1 waits
+xWait: {0} wait
+roomForX: Room for {0}
+xLeft: {0} left
+waitsForRoomXLeft: waits for room · {0} left
+noRoomWhatYouRecordWaits: No room in the vault. What you record is kept, encrypted, and moves in when there is room.
+moreThanTenHours: more than 10 h
+aboutXH: about {0} h
+aboutXHXMin: about {0} h {1} min
+aboutXMin: about {0} min
+aboutXS: about {0} s
+lessThanTenSeconds: less than 10 s
+videoSavedInXParts: Video saved to the vault, in {0} parts.
+thePhoneIsFullVideoKept: The phone's storage is full. The video ended here and is kept.
 movingTheVideoIntoTheVault: Moving the video into the vault…
 fromNowOnOnlyThisOrder: From now on only this order on the strip opens the lock screen; three taps on the title do nothing. If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. Only a backup, restored with your recovery code, would bring your files back.
 wayInToThisLockScreen: Way in to this lock screen

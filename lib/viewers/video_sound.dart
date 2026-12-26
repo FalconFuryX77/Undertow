@@ -1,5 +1,9 @@
 import 'package:flutter/services.dart';
 
+import '../vault/phone_full.dart';
+
+export '../vault/phone_full.dart' show PhoneFullException;
+
 /// The sound of a vault video, as an M4A waiting to be moved in ("Save only
 /// the audio"; PreviewMaker.kt). The phone reads the video from the vault's
 /// own loopback stream and stages the sound in a file sealed to a key that
@@ -47,11 +51,6 @@ class VideoSound {
 /// The video has no sound that Android can find.
 class NoSoundException implements Exception {
   const NoSoundException();
-}
-
-/// The phone has no storage left.
-class PhoneFullException implements Exception {
-  const PhoneFullException();
 }
 
 /// Neither copied nor converted: this phone can't read the format.

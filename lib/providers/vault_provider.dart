@@ -249,6 +249,17 @@ class VaultProvider extends ChangeNotifier {
     waitingForRoom.value = WaitingForRoom(waiting.length, waiting.values.fold(0, (a, b) => a + b));
   }
 
+  /// How many of the staged files [ids] wait for room in the open vault.
+  int waitingOf(Iterable<String> ids) => ids.where(_waiting.containsKey).length;
+
+  /// What the open vault can still take, and the phone's free storage (null:
+  /// not known); null if no vault is open.
+  Future<({VaultRoom room, int? phoneFree})?> roomNow() async {
+    final session = _vault.session;
+    if (session == null) return null;
+    return (room: await session.room(), phoneFree: await _vault.crypto.phoneFree?.call());
+  }
+
   /// The vault may have more room now: what waits for it tries again. By
   /// itself after every change in the vault (something was deleted, or is
   /// now only in the backup); called when storage was added.
@@ -322,7 +333,8 @@ class VaultProvider extends ChangeNotifier {
         var needs = const <RecordingKeyPair>[];
         // Opening a video reads all of it, gigabytes: not if it can't fit.
         // (In the vault it may be a little smaller than it is here.)
-        Future<bool> fits() async => p.size - p.size ~/ 16 - (1 << 20) <= await session.roomLeft();
+        Future<bool> fits() async =>
+            (await session.room()).fits(p.size - p.size ~/ 16 - (1 << 20), await _vault.crypto.phoneFree?.call());
         // One bad file must not hold up the rest.
         try {
           if (only != null && !await fits()) {
@@ -409,6 +421,7 @@ class VaultProvider extends ChangeNotifier {
         } on NeedsMoreShellsException {
           waiting[p.id] = p.size;
         } catch (e) {
+          if (phoneIsFull(e)) waiting[p.id] = p.size;
           debugPrint('recording ${p.id} not imported: $e');
         } finally {
           waitingKeys.addAll([for (final k in needs) base64.encode(k.pub)]);
@@ -534,7 +547,10 @@ class VaultProvider extends ChangeNotifier {
     );
     try {
       await _vault.whileBusy(() => session.importBytes(jpeg, item));
-    } on NeedsMoreShellsException {
+    } catch (e) {
+      // The vault is full, or the phone has too little storage for the vault
+      // to grow by a step. The photo alone may still fit there.
+      if (e is! NeedsMoreShellsException && !phoneIsFull(e)) rethrow;
       final id = await VaultRecorder.keepPhoto(await RecordingKeys.publicKey(session), jpeg, now);
       if (identical(_vault.session, session)) {
         _startedHereIn(session)[id] = true;

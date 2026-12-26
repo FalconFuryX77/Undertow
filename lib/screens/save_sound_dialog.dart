@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:io' show FileSystemException;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show PlatformException;
 import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:provider/provider.dart';
 
@@ -100,10 +98,8 @@ class _SaveSoundDialogState extends State<_SaveSoundDialog> {
         SoundUnreadableException() => Tx.soundUnreadable,
         TamperedDataException() => Tx.soundVideoDamaged,
         NeedsMoreShellsException() => Tx.thisVaultNeedsMoreRoomAdd,
-        PhoneFullException() => Tx.soundPhoneFull,
-        // The vault file could not grow (Dart's error, or Android's).
-        FileSystemException(osError: final os) when os?.errorCode == 28 => Tx.soundPhoneFull,
-        PlatformException(message: final m) when m?.contains('ENOSPC') ?? false => Tx.soundPhoneFull,
+        // Also when the vault file could not grow.
+        _ when phoneIsFull(e) => Tx.soundPhoneFull,
         _ => Tx.soundNotSavedX(e),
       };
 

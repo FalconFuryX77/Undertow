@@ -128,6 +128,14 @@ class PieceStore implements RandomAccessFile {
         PieceInfo(table.q, 'Q', _parityLen, _qLost),
       ];
 
+  /// What growing from [length] by [bytes] takes from the phone: the data,
+  /// and what the two parity pieces get longer by.
+  int costOfGrowing(int length, int bytes) {
+    int parity(int length) => [for (var j = 0; j < _shellCount; j++) _lenOf(j, length)].fold(0, max);
+    final to = min(_capacity, length + bytes);
+    return to - length + 2 * (parity(to) - parity(length));
+  }
+
   /// Data shells' capacity left beyond the logical length.
   int get roomLeft => _capacity - table.length;
 
