@@ -2029,6 +2029,36 @@ class VaultSession {
     });
   }
 
+  /// Removes several items as [delete] does, and sets [extras] in the same
+  /// commit: either all of it is saved or nothing.
+  Future<void> deleteAll(Set<String> ids, {Map<String, Object?> extras = const {}}) {
+    return _locked(() async {
+      final root = _r;
+      final undoExtras = _setExtras(root, extras);
+      final entries = root.index.entries;
+      final before = List.of(entries);
+      final gone = before.where((e) => ids.contains(e.item.id)).toList();
+      entries.removeWhere((e) => ids.contains(e.item.id));
+      for (final e in gone) {
+        _holdUntilShredded(e.extents);
+      }
+      try {
+        await _commit(root);
+      } catch (_) {
+        entries
+          ..clear()
+          ..addAll(before);
+        undoExtras();
+        rethrow;
+      }
+      for (final e in gone) {
+        await _shredAfterCommit(e.extents);
+        CryptoPrimitives.wipe(e.fileKey);
+        CryptoPrimitives.wipe(e.released?.previewKey);
+      }
+    });
+  }
+
   // ─── Credentials ────────────────────────────────────────────────
 
   Future<void> changePin(Uint8List newPin) => _locked(() => _setPin(_r, newPin));
