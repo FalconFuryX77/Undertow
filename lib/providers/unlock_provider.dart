@@ -6,6 +6,7 @@ import 'package:vibration/vibration.dart';
 import '../models/vault_state.dart';
 import '../navigation/vault_routes.dart' show clearVaultFromScreen, coverRoutes;
 import '../services/auth_service.dart';
+import '../services/keep_running.dart';
 import '../services/security_channel_service.dart';
 import '../services/shake_detector.dart';
 import '../services/vault_service.dart';
@@ -24,6 +25,7 @@ class UnlockProvider extends ChangeNotifier {
   final ShakeDetector _shake;
   final AuthService _authService;
   final VaultService _vault;
+  final KeepRunning _keep;
 
   /// Run after every lock of an open vault, once it has closed: ends the
   /// app's main process (see [SecurityChannelService.endProcessAfterLock]).
@@ -75,7 +77,9 @@ class UnlockProvider extends ChangeNotifier {
     ShakeDetector? shakeDetector,
     AuthService? authService,
     Future<void> Function()? afterLock,
+    KeepRunning? keepRunning,
   }) : _vault = vaultService,
+       _keep = keepRunning ?? KeepRunning(),
        _afterLock = afterLock ?? SecurityChannelService.endProcessAfterLock,
        _shake = shakeDetector ?? ShakeDetector(),
        _authService = authService ?? AuthService() {
@@ -129,7 +133,7 @@ class UnlockProvider extends ChangeNotifier {
   void onAppPaused() {
     _backgrounded = true;
     if (_endWhenLeft) _endNowLeft();
-    if (_shouldLockInBackground) {
+    if (_shouldLockInBackground || _covered) {
       _lockOrCover();
     } else if (_autoLockOnSwitch && _suppressAutoLock > 0 && state == AccessState.open) {
       // A system screen (file picker, permission prompt) is up. If the user
@@ -158,13 +162,21 @@ class UnlockProvider extends ChangeNotifier {
 
   bool get _restoring => _vault.isStillOpen(_restoringInto);
 
+  /// While a restore runs: Android lets the app go on when it is left
+  /// ([KeepRunning]). True until it says otherwise.
+  bool _keptRunning = false;
+
   /// Runs [op], a restore from the backup into the open vault, to its end.
   /// What would lock the vault meanwhile and cut it off (the app is left,
   /// nobody touches it) puts the cover over it instead. If the cover is
   /// still over it at the end, the vault locks at once. A panic lock stops
-  /// it.
+  /// it, and so does leaving the app where Android would not let it go on.
   Future<T> whileRestoring<T>(Future<T> Function() op) async {
     final into = _restoringInto = _vault.session;
+    _keptRunning = true;
+    unawaited(_keep.start(_notKeptRunning).then((kept) {
+      if (!kept) _notKeptRunning();
+    }));
     try {
       return await _vault.whileBusy(op);
     } finally {
@@ -174,6 +186,22 @@ class UnlockProvider extends ChangeNotifier {
       } else {
         lockIfLeft();
       }
+      // Locked, that is done once the vault has closed (_endAfterLock).
+      if (_vault.isStillOpen(into)) unawaited(_keep.stop());
+    }
+  }
+
+  /// Android refused, or its time limit is reached, or the user has
+  /// restricted the app. Away from the screen it would soon be frozen, with
+  /// the vault's keys in memory and no shake able to reach it: so the vault
+  /// under the cover locks now, or else as soon as the app is left. What is
+  /// back stays, and the restore can be started again.
+  void _notKeptRunning() {
+    _keptRunning = false;
+    if (_covered && _backgrounded) {
+      lockVault();
+    } else {
+      unawaited(_keep.stop());
     }
   }
 
@@ -196,7 +224,7 @@ class UnlockProvider extends ChangeNotifier {
   bool get coverUp => _coverUp;
   bool _coverUp = false;
 
-  void _lockOrCover() => _restoring ? _cover() : lockVault();
+  void _lockOrCover() => _restoring && (_keptRunning || !_backgrounded) ? _cover() : lockVault();
 
   void _cover() {
     if (_covered) return;
@@ -314,10 +342,12 @@ class UnlockProvider extends ChangeNotifier {
     try {
       final VaultSession? session;
       try {
-        final opens = _covered ? await _vault.whatOpens(pin) : null;
-        // The restore may have ended meanwhile, and the vault locked: then
-        // the PIN is tried as at any lock screen.
-        if (opens != null && opens != PinOpens.nothing && !_endWhenLeft) return await _openUnderCover(opens);
+        final opens = _covered || _endWhenLeft ? await _vault.whatOpens(pin) : null;
+        // The restore may have ended, and its vault locked: then that
+        // vault's PIN is tried as at any lock screen.
+        if (opens != null && opens != PinOpens.nothing && !(_endWhenLeft && opens == PinOpens.thisVault)) {
+          return await _openUnderCover(opens);
+        }
         session = opens == PinOpens.nothing ? null : await _vault.unlockWithPin(pin);
       } finally {
         CryptoPrimitives.wipe(pin);
@@ -366,14 +396,19 @@ class UnlockProvider extends ChangeNotifier {
     return false;
   }
 
-  /// A PIN that opens a vault, typed on the cover over a restore.
+  /// A PIN that opens a vault, typed on the cover over a restore, or over
+  /// one that has ended there.
   Future<bool> _openUnderCover(PinOpens opens) async {
-    if (_covered && opens == PinOpens.anotherVault) {
+    if (opens == PinOpens.anotherVault) {
       // A decoy's, say. Two vaults are never in one process: this one closes
       // now, and the restore into it ends. The process does too, with what
       // Dart could not wipe, and the new one asks for the PIN again.
-      await SecurityChannelService.askPinAfterEnd();
-      await _resetLockState();
+      if (_covered) {
+        await _resetLockState(askPin: true);
+      } else if (_endWhenLeft) {
+        _endWhenLeft = false;
+        await _endAfterLock(_vault.lock(), askPin: true);
+      }
     } else if (_covered && !(_backgrounded && _shouldLockInBackground)) {
       await _uncover();
     }
@@ -502,7 +537,7 @@ class UnlockProvider extends ChangeNotifier {
 
   /// Completes once the vault has closed and the end of the process was
   /// asked for ([endProcess]).
-  Future<void> _resetLockState({bool endProcess = true}) async {
+  Future<void> _resetLockState({bool endProcess = true, bool askPin = false}) async {
     shortPinSuggested = false;
     _covered = false;
     _inactivityTimer?.cancel();
@@ -521,16 +556,21 @@ class UnlockProvider extends ChangeNotifier {
     // stopped and cleaned up), the process ends, taking with it whatever of
     // the vault Dart could not wipe. Locking with no vault open (the cover
     // going to the background) leaves the process alone.
-    if (wasOpen && endProcess) return _endAfterLock(locking);
+    if (wasOpen) return _endAfterLock(locking, endProcess: endProcess, askPin: askPin);
   }
 
-  Future<void> _endAfterLock(Future<void> locking) async {
+  /// [askPin]: the app comes back at the PIN screen, not at the cover. Said
+  /// right before the end it belongs to, so that no other lock leads there.
+  Future<void> _endAfterLock(Future<void> locking, {bool endProcess = true, bool askPin = false}) async {
     try {
       await locking;
     } catch (_) {}
+    if (askPin) await SecurityChannelService.askPinAfterEnd();
     try {
-      await _afterLock();
+      if (endProcess) await _afterLock();
     } catch (_) {}
+    // Only now: from here on Android may stop the app at any moment.
+    await _keep.stop();
   }
 
   // ─── Lockout Handling ────────────────────────────────────

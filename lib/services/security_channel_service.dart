@@ -155,9 +155,15 @@ class SecurityChannelService {
     }
   }
 
-  /// Before [endProcessAfterLock]: if the app is on screen, it comes back
-  /// at the PIN screen instead of the cover.
-  static Future<void> askPinAfterEnd() => _tell('comeBackAt');
+  /// Right before [endProcessAfterLock]: if the app is on screen, it comes
+  /// back at the PIN screen instead of the cover.
+  static Future<void> askPinAfterEnd() {
+    pinsAsked++;
+    return _tell('comeBackAt');
+  }
+
+  @visibleForTesting
+  static int pinsAsked = 0;
 
   /// Whether this process is the one [askPinAfterEnd] asked for. True once.
   static Future<bool> startsAtPin() async {

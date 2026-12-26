@@ -194,9 +194,13 @@ class VaultService {
     return s;
   }
 
+  /// The record of the vault this process holds, or was the last to hold.
+  int? _held;
+
   /// What [pin] opens, for the cover over a vault that a restore keeps
-  /// open. That vault stays as it is and nothing else is opened. A PIN that
-  /// opens nothing, and the duress PIN, do what they do in [unlockWithPin].
+  /// open, or has just closed. That vault stays as it is and nothing else is
+  /// opened. A PIN that opens nothing, and the duress PIN, do what they do
+  /// in [unlockWithPin].
   Future<PinOpens> whatOpens(Uint8List pin) async {
     final int? record;
     try {
@@ -213,7 +217,7 @@ class VaultService {
       throw const PhoneErasedException();
     }
     if (record == null) return PinOpens.nothing;
-    return record == session?.recordIndex ? PinOpens.thisVault : PinOpens.anotherVault;
+    return record == (session?.recordIndex ?? _held) ? PinOpens.thisVault : PinOpens.anotherVault;
   }
 
   /// The open session's key for the rollback guard. A lock takes it out
@@ -286,6 +290,7 @@ class VaultService {
   Future<void> lock() async {
     final s = _session;
     final rollbackKey = _rollbackKey;
+    if (s != null) _held = s.recordIndex;
     _session = null;
     _rollbackKey = null;
     _rollbackRecord = null;

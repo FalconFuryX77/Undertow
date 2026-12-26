@@ -221,6 +221,9 @@ class MainActivity : FlutterActivity() {
             exports.clear()
         }
         super.onDestroy()
+        // Dart has ended with this screen, but the service would keep the
+        // process, and what was in its memory.
+        if (SyncService.wanted && !isChangingConfigurations) die()
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -459,6 +462,18 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) {
                         result.error("storage", e.message, null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val run = MethodChannel(messenger, "app.media/run")
+        run.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> SyncService.start(applicationContext, { run.invokeMethod("ended", null) }) { result.success(it) }
+                "stop" -> {
+                    SyncService.stop(applicationContext)
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }

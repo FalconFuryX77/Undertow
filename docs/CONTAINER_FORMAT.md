@@ -502,7 +502,7 @@ into every folder and find it gone):
 | `Movies/Clips` (before Stage 5: `Movies/Video Trimmer`) | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
 | The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
 | The keystore | `rc2`, the waiting receipt's key (an erase by an order only) | Stage 4d | kept by the key step; deleted with `no_backup/tr` |
-| The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |
+| The notification channel "Background tasks" | the recorder's, and that of a restore from the backup | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming or restore; not deleted) |
 
 **A container with no keys that the app did not erase** reads as erased.
 That happens if the phone's keystore loses the app's keys (Android's own

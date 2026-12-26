@@ -62,13 +62,29 @@ Security-relevant changes are marked **security**.
     erases everything, as at any lock screen. A decoy's PIN closes the vault,
     ends the restore and the process, and is asked for **once more** by the
     new one.
-  - **Android pauses it.** Measured on an emulator (Android 16): about 6
-    seconds after Home or the screen going off it cuts the app's network,
-    and about 70 seconds after Home it freezes the app, which then can't
-    react to a shake either. Opened again, the restore goes on by itself.
-    With only the screen off the app was not frozen (watched for 4 1/2
-    minutes). Real phones, whose makers add their own battery savers, have
-    not been measured.
+  - **A notification while it runs.** Left alone, Android cut the app's
+    network about 6 seconds after Home or the screen going off, and froze
+    the app about 70 seconds after Home (measured on an emulator, Android
+    16): no progress, and no shake could reach the keys any more. So while a
+    restore runs, and only then, the app now runs as what Android calls a
+    foreground service, with the notification that needs: the name and icon
+    the launcher shows, "Running in the background", lowest importance,
+    nothing on the lock screen, no progress. A tap opens the cover. The app
+    does not ask for the notification permission for this. Without it
+    (Android 13 and later) there is no notification, but the app is in the
+    system's list of active apps, with a Stop button.
+  - Where Android refuses that, or ends it (its limit of 6 hours in the
+    background within 24, from Android 15 on; battery use set to
+    "Restricted"), leaving the app **locks the vault** as at any other time,
+    and a vault already under the cover locks at once. "Stop" in the list of
+    active apps and swiping the app out of the recent apps end the process,
+    and the restore with it. What is back stays.
+  - A restore cut off between storing a file and noting that it is already
+    in the backup sent that file to the server again at the next backup, as
+    a second version in conflict with the first. The two are now one step.
+    An app killed at any moment of a restore leaves a vault that opens, with
+    every file that was back whole (tested for every write to the vault's
+    file).
 
 ## Hidden recorder (unreleased): sound on the assistant button
 

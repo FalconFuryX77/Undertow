@@ -8,7 +8,6 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +26,7 @@ import 'package:gesture_unlock/screens/backup_screen.dart';
 import 'package:gesture_unlock/screens/lock_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/keep_running.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -59,6 +59,30 @@ class _HeldBinding extends FixedDeviceBinding {
   }
 }
 
+/// Android, asked to keep the app running.
+class _Android extends KeepRunning {
+  /// What it answers. Until then the app has only asked.
+  final answer = Completer<bool>();
+  bool running = false;
+  void Function()? takeBack;
+
+  /// Run when the app no longer needs it.
+  void Function()? onStop;
+
+  @override
+  Future<bool> start(void Function() onEnded) {
+    running = true;
+    takeBack = onEnded;
+    return answer.future;
+  }
+
+  @override
+  Future<void> stop() async {
+    if (running) onStop?.call();
+    running = false;
+  }
+}
+
 void main() {
   late Directory tmp;
   late _HeldBinding keystore;
@@ -66,6 +90,7 @@ void main() {
   late UnlockProvider unlock;
   late StreamController<AccelerometerEvent> motion;
   late int processEnds;
+  late _Android android;
 
   /// Wrong PINs counted by the time the process ended.
   int? countedAtEnd;
@@ -88,11 +113,12 @@ void main() {
       storageDir: () async => tmp,
     )..onWrongPin = (_) async {};
     motion = StreamController.broadcast();
-    processEnds = 0;
+    processEnds = SecurityChannelService.pinsAsked = 0;
     unlock = UnlockProvider(
       vaultService: vault,
       authService: AuthService(),
       shakeDetector: ShakeDetector(accelStream: motion.stream),
+      keepRunning: android = _Android(),
       afterLock: () async {
         processEnds++;
         countedAtEnd = unlock.failedAttempts;
@@ -233,8 +259,6 @@ void main() {
 
     /// The app is left while [pin] is being checked.
     Future<bool> leftWhileChecked(String pin) async {
-      unlock.onAppPaused();
-      unlock.onAppResumed();
       keystore.hold = Completer<void>();
       final checked = unlock.verifyPin(pb(pin));
       while (keystore.waiting == 0) {
@@ -246,6 +270,8 @@ void main() {
     }
 
     test('left while the PIN is checked: the cover stays', () async {
+      unlock.onAppPaused();
+      unlock.onAppResumed();
       expect(await leftWhileChecked(realPin), isFalse);
       expectCovered();
       expect(unlock.state, AccessState.locked);
@@ -256,6 +282,7 @@ void main() {
       unlock.onAppResumed();
       hold.complete();
       await restore;
+      expect(processEnds, 0);
       expect(await leftWhileChecked('00000000'), isFalse);
       await processHasEnded(1);
       expect(countedAtEnd, 1);
@@ -317,12 +344,55 @@ void main() {
       expect(await unlock.verifyPin(pb(decoyPin)), isFalse);
       expect(vault.isUnlocked, isFalse);
       expect(processEnds, 1);
+      expect(SecurityChannelService.pinsAsked, 1, reason: 'the next one asks for it again');
       expect(unlocks, 0);
       expect(unlock.state, AccessState.locked);
       expect(unlock.failedAttempts, 0, reason: 'it is no wrong PIN');
       await sub.cancel();
       // The next process.
       expect(await vault.unlockWithPin(pb(decoyPin)), isNotNull);
+    });
+
+    for (final when in ['before', 'while']) {
+      test('the decoy PIN, the restore over ${when == 'before' ? 'before it is typed' : 'while it is checked'}: '
+          'not in the process that held the other vault either', () async {
+        unlock.onAppPaused();
+        unlock.onAppResumed();
+        Future<bool>? checked;
+        if (when == 'while') {
+          keystore.hold = Completer<void>();
+          checked = unlock.verifyPin(pb(decoyPin));
+          while (keystore.waiting == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+        }
+        hold.complete();
+        await restore;
+        expect(vault.isUnlocked, isFalse);
+        expect(processEnds, 0);
+        keystore.hold?.complete();
+        expect(await (checked ?? unlock.verifyPin(pb(decoyPin))), isFalse);
+        expect(vault.isUnlocked, isFalse);
+        expect(processEnds, 1);
+        expect(SecurityChannelService.pinsAsked, 1);
+      });
+    }
+
+    test('only a PIN of another vault leads back to the PIN screen: a shake while it is checked does not', () async {
+      unlock.onAppPaused();
+      unlock.onAppResumed();
+      keystore.hold = Completer<void>();
+      final checked = unlock.verifyPin(pb(decoyPin));
+      while (keystore.waiting == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      shake();
+      await processHasEnded(1);
+      keystore.hold!.complete();
+      expect(await checked, isFalse);
+      expect(vault.isUnlocked, isFalse);
+      await processHasEnded(1);
+      expect(SecurityChannelService.pinsAsked, 0);
     });
 
     test('the duress PIN: the vault closes, everything is erased', () async {
@@ -343,6 +413,113 @@ void main() {
       unlock.onAppPaused();
       expect(unlock.isCovered, isFalse);
       expect(vault.isUnlocked, isTrue);
+    });
+
+    // ─── Kept running by Android, or not ───────────────────────
+    //
+    // An app that was left is frozen after about a minute, and then no lock
+    // and no shake can reach the keys in its memory. So it is either kept
+    // running, or the vault is locked before that.
+
+    Future<void> androidSays(bool yes) async {
+      android.answer.complete(yes);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+
+    void expectLocked() {
+      expect(vault.isUnlocked, isFalse);
+      expect(unlock.isCovered, isFalse);
+    }
+
+    test('the app is kept running while a restore runs, and no longer', () async {
+      expect(android.running, isTrue);
+      await androidSays(true);
+      unlock.onAppPaused();
+      expectCovered();
+      unlock.onAppResumed();
+      expect(await unlock.verifyPin(pb(realPin)), isTrue);
+      expect(android.running, isTrue);
+      hold.complete();
+      await restore;
+      expect(vault.isUnlocked, isTrue);
+      expect(android.running, isFalse);
+    });
+
+    for (final how in ['its end', 'a hard shake']) {
+      test('$how, with the app away: it is kept running until the vault has closed and the process ends', () async {
+        await androidSays(true);
+        int? ends;
+        android.onStop = () => ends = processEnds;
+        unlock.onAppPaused();
+        if (how == 'its end') {
+          hold.complete();
+        } else {
+          shake();
+        }
+        await processHasEnded(1);
+        expectLocked();
+        expect(ends, 1, reason: 'the screen may be off: let go of before, the phone could sleep over an open vault');
+      });
+    }
+
+    test('it ends under the cover, on screen: no longer kept running, though the process stays', () async {
+      unlock.onAppPaused();
+      unlock.onAppResumed();
+      hold.complete();
+      await restore;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(processEnds, 0);
+      expect(android.running, isFalse);
+    });
+
+    test('Android refuses: leaving the app locks the vault, as without a restore', () async {
+      await androidSays(false);
+      expect(vault.isUnlocked, isTrue, reason: 'on screen it goes on');
+      unlock.onAppPaused();
+      expectLocked();
+      await processHasEnded(1);
+    });
+
+    test('Android refuses, the app left before it says so: the vault locks then', () async {
+      unlock.onAppPaused();
+      expectCovered();
+      await androidSays(false);
+      expectLocked();
+      await processHasEnded(1);
+    });
+
+    test('Android refuses: the cover that came because nobody touched the app locks once it is left', () async {
+      // Even in a vault that is not to lock when the app is left.
+      await AuthService().setAutoLockOnSwitch(false);
+      await AuthService().setInactivityTimeout(1);
+      await unlock.reloadSettings();
+      await androidSays(false);
+      unlock.onUserActivity();
+      await Future<void>.delayed(const Duration(milliseconds: 1300));
+      expectCovered();
+      unlock.onAppPaused();
+      expectLocked();
+      await processHasEnded(1);
+    });
+
+    test('Android no longer keeps it running, the app away: the vault locks at once', () async {
+      await androidSays(true);
+      unlock.onAppPaused();
+      expectCovered();
+      android.takeBack!();
+      expectLocked();
+      await processHasEnded(1);
+      expect(android.running, isFalse, reason: 'which says that the vault is seen to');
+    });
+
+    test('Android no longer keeps it running, the app on screen: the restore goes on until it is left', () async {
+      await androidSays(true);
+      android.takeBack!();
+      expect(android.running, isFalse, reason: 'or the process would be ended');
+      expect(vault.isUnlocked, isTrue);
+      unlock.onAppPaused();
+      expectLocked();
+      await processHasEnded(1);
     });
   });
 
