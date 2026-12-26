@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
+import 'cover/cover_layer.dart';
 import 'navigation/vault_routes.dart';
 import 'theme/ui.dart';
 import 'package:provider/provider.dart';
@@ -11,8 +12,10 @@ import 'sync/auto_backup.dart';
 import 'services/vault_service.dart';
 import 'cover/cover_settings.dart';
 import 'cover/gallery_home_screen.dart';
+import 'screens/lock_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/picked_copies.dart';
+import 'services/security_channel_service.dart';
 
 
 void main() async {
@@ -33,16 +36,30 @@ void main() async {
   await CoverSettings.instance.load(persist: installState != InstallState.cleared);
 
   runApp(SecretVaultApp(isSetupComplete: isSetup, vaultService: vaultService));
+
+  // A PIN that opens another vault than the one a restore was running into
+  // ended the last process: it is asked for once more.
+  if (installState == InstallState.setUp && await SecurityChannelService.startsAtPin()) {
+    unawaited(rootNavigatorKey.currentState?.push(PageRouteBuilder<void>(
+      settings: RouteSettings(name: '${vaultRoutePrefix}lock'),
+      transitionDuration: Duration.zero,
+      pageBuilder: (_, _, _) => const LockScreen(),
+    )));
+  }
 }
 
 class SecretVaultApp extends StatelessWidget {
   final bool isSetupComplete;
   final VaultService vaultService;
 
+  /// Tests: its own, instead of a new one.
+  final UnlockProvider? unlock;
+
   const SecretVaultApp({
     super.key,
     required this.isSetupComplete,
     required this.vaultService,
+    this.unlock,
   });
 
   @override
@@ -52,7 +69,7 @@ class SecretVaultApp extends StatelessWidget {
         Provider<VaultService>.value(value: vaultService),
         Provider<AutoBackup>(create: (_) => AutoBackup(vaults: vaultService), dispose: (_, a) => a.dispose(), lazy: false),
         ChangeNotifierProvider(
-          create: (_) => UnlockProvider(vaultService: vaultService),
+          create: (_) => unlock ?? UnlockProvider(vaultService: vaultService),
         ),
         ChangeNotifierProvider(
           create: (_) => VaultProvider(vaultService: vaultService),
@@ -60,9 +77,11 @@ class SecretVaultApp extends StatelessWidget {
       ],
       child: Builder(
         builder: (context) {
-          return ListenableBuilder(
+          return CoverBack(
+            builder: (onNavigation) => ListenableBuilder(
             listenable: CoverSettings.instance,
             builder: (context, _) => MaterialApp(
+            onNavigationNotification: onNavigation,
             navigatorKey: rootNavigatorKey,
             scaffoldMessengerKey: rootMessengerKey,
             navigatorObservers: [vaultRoutes],
@@ -77,13 +96,14 @@ class SecretVaultApp extends StatelessWidget {
                   onPointerDown: (_) {
                     ctx.read<UnlockProvider>().onUserActivity();
                   },
-                  child: child ?? const SizedBox(),
+                  child: CoverLayer(child: child ?? const SizedBox()),
                 ),
               );
             },
             home: isSetupComplete
                 ? const GalleryHomeScreen()
                 : const SetupScreen(),
+            ),
             ),
           );
         },
@@ -105,6 +125,8 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
     with WidgetsBindingObserver {
   StreamSubscription<void>? _lockSub;
   AppLifecycleState? _last;
+  late final UnlockProvider _unlock = context.read<UnlockProvider>();
+  bool _covered = false;
 
   @override
   void initState() {
@@ -120,10 +142,19 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
       PaintingBinding.instance.imageCache.clearLiveImages();
       unawaited(VaultClipboard.clear());
     });
+    _unlock.addListener(_onUnlock);
+  }
+
+  /// The cover came over a restore: what was copied in the vault goes, as at
+  /// a lock. The vault's screens stay, under the cover (CoverLayer).
+  void _onUnlock() {
+    if (_unlock.isCovered && !_covered) unawaited(VaultClipboard.clear());
+    _covered = _unlock.isCovered;
   }
 
   @override
   void dispose() {
+    _unlock.removeListener(_onUnlock);
     _lockSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -131,7 +162,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final unlock = context.read<UnlockProvider>();
+    final unlock = _unlock;
     // `hidden` also comes on the way back from `paused`. That is not leaving:
     // a vault still open then (a system picker, a restore) stays open.
     final comingBack = state == AppLifecycleState.hidden && _last == AppLifecycleState.paused;
@@ -146,8 +177,9 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
       unlock.onAppPaused();
       // A lock screen left open would greet whoever wakes the phone with
       // "enter your PIN" inside the cover app. The cover app's own screens
-      // stay, as a real app's would.
-      if (unlock.state != AccessState.open) vaultRoutes.removeVaultScreens();
+      // stay, as a real app's would, and so does a restore under the cover.
+      if (unlock.state != AccessState.open && !unlock.isCovered) vaultRoutes.removeVaultScreens();
+      coverRoutes.removeVaultScreens();
     } else if (state == AppLifecycleState.resumed) {
       unlock.onAppResumed();
     }

@@ -12,6 +12,7 @@ import '../vault/shells/android_shells.dart';
 import '../vault/shells/piece_sizes.dart';
 import '../vault/shells/shell_apps.dart';
 import '../vault/vault_container.dart';
+import 'settings_visit.dart';
 
 /// Storage pieces (Stage 4e, docs/SHELLS_DESIGN.md): a large vault is
 /// spread over small add-on apps, none over 4 GB, any two of which can go
@@ -106,6 +107,7 @@ class _StorageScreenState extends State<StorageScreen> {
   }
 
   Future<void> _add() => _run(() async {
+        if (!await mayChangeSetting(context) || !mounted) return;
         final s = _s;
         final provider = context.read<VaultProvider?>();
         if (s == null || !await _mayInstall()) return;
@@ -220,6 +222,7 @@ class _StorageScreenState extends State<StorageScreen> {
                 onChanged: _busy || s == null
                     ? null
                     : (v) async {
+                        if (!await mayChangeSetting(context)) return;
                         await s.setPieceFill(v);
                         await _refresh();
                       },

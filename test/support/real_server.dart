@@ -142,16 +142,21 @@ class HeldServerFront {
         (await req.response.detachSocket(writeHeaders: false)).destroy();
         return;
       }
-      final out = await s._client.openUrl(req.method, target.resolve(req.uri.toString()));
-      req.headers.forEach((k, v) {
-        if (k != 'host') out.headers.set(k, v);
-      });
-      out.add(body);
-      final res = await out.close();
-      req.response.statusCode = res.statusCode;
-      req.response.headers.contentType = res.headers.contentType;
-      await req.response.addStream(res);
-      await req.response.close();
+      try {
+        final out = await s._client.openUrl(req.method, target.resolve(req.uri.toString()));
+        req.headers.forEach((k, v) {
+          if (k != 'host') out.headers.set(k, v);
+        });
+        out.add(body);
+        final res = await out.close();
+        req.response.statusCode = res.statusCode;
+        req.response.headers.contentType = res.headers.contentType;
+        await req.response.addStream(res);
+        await req.response.close();
+      } on IOException {
+        // The app has hung up (a lock ends what it was fetching), or the
+        // test is over ([stop]).
+      }
     });
     return s;
   }

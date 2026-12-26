@@ -53,6 +53,17 @@ class ProcessLayoutTest {
     }
 
     @Test
+    fun `what keeps a restore running keeps the vault's process, and hears of the app being swiped away`() {
+        val s = components[".SyncService"]!!
+        assertNull("it keeps the process it runs in", process(".SyncService"))
+        assertEquals("dataSync", s.getAttributeNS(android, "foregroundServiceType"))
+        assertEquals("false", s.getAttributeNS(android, "exported"))
+        // With stopWithTask, Android ends it without onTaskRemoved, and the
+        // process stays.
+        assertEquals("", s.getAttributeNS(android, "stopWithTask"))
+    }
+
+    @Test
     fun `the recorder's state is not open to other apps`() {
         assertEquals("false", components[".RecorderState"]!!.getAttributeNS(android, "exported"))
         assertEquals("false", components[".RecorderService"]!!.getAttributeNS(android, "exported"))

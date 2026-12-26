@@ -47,11 +47,30 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | Launcher name and icon can be one of 42 skins, chosen inside the vault: plain names that fit a gallery with a camera and a trimmer, so there is no single icon to look for | Built (Stage 5). Helps against a person looking at the phone, not a tool that scans it: the package, the signing certificate (the same on every phone) and the internal names are unchanged, the whole list of skins can be read in the app's file (forty-two launcher entries in one app are themselves unusual), Android's Settings and permission prompts show the fixed name "Pictures", and a debug build shows a second icon |
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
+| Someone who takes the phone with the vault open can look at its settings, but not change those about getting in, locking, or what happens to the data: each needs the PIN of the vault that is open, whether it makes things stricter or looser. That is: both lock settings; the way in from the cover; connecting, disconnecting, starting over, how and when the backup runs, what is kept, the stop code, sealed mode, remote erase, revoking a phone; adding or sizing storage pieces; whether an export asks for the PIN; and putting away a backup alarm, or the warning that an older copy of the vault was put back (anyone may read them). It is asked once for each visit to Settings (for that warning, which comes at the unlock, each time), and again after the vault locks, the app is left or the phone's screen goes off, or two minutes pass without a touch. Changing the PIN, the decoy, the duress PIN, erasing and moving out ask every time. A wrong PIN changes nothing and counts (next row). The same in every vault | Built (unreleased). A test reads the code for a setting that doesn't ask, and for one nobody has decided about |
+| PINs can't be guessed at inside an open vault: one that is refused there (not this vault's, or a new one that is taken) counts together with the wrong ones at the lock screen. The fifth locks the vault, as any lock does, and starts the lockout | Built (unreleased). In v2.1.0 to v3.2.1 the fifth started the lockout but left the vault open, where guessing could go on |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
-| Vault locks when the app is backgrounded, on inactivity, and on a hard shake. **Not on inactivity while the vault's camera films and the app is in front:** the screen then stays on and the vault open, though nobody touches the phone (see "A phone put down while it films" in [section 6](#6-known-gaps-and-open-decisions)). Nor, also only in front, while a video or sound from the vault plays, unless it repeats, or while the recorder's screen is open during a recording of its own. An import, export or backup that is running is not cut off by the idle time, in front or not | Built |
+| Vault locks when the app is backgrounded, on inactivity, and on a hard shake. **Not on inactivity while the vault's camera films and the app is in front:** the screen then stays on and the vault open, though nobody touches the phone (see "A phone put down while it films" in [section 6](#6-known-gaps-and-open-decisions)). Nor, also only in front, while a video or sound from the vault plays, unless it repeats, or while the recorder's screen is open during a recording of its own. An import, export or backup that is running is not cut off by the idle time, in front or not | Built. **A restore from the backup is another exception:** leaving the app and inactivity then only put the cover over the vault, which needs the PIN as ever, and it locks when the restore ends, or when Android no longer lets the app run on. Until then its keys stay in memory (§3, A3). A hard shake still locks |
 
 **Residual risk:** someone who watches you open the vault, or who knows this
 app, isn't fooled by the cover. That's what the decoy (A2) is for.
+
+**An open vault in someone else's hands** is still an open vault. The PIN
+in Settings doesn't stop them from:
+- reading, adding, deleting and exporting files, backing up, restoring,
+  switching the capture keys, or changing the launcher name and icon;
+- changing settings while the PIN is remembered, if the phone is taken with
+  Settings open just after the user typed it (but not what asks every
+  time);
+- trying PINs, up to four (fewer if wrong ones were typed in the last 24
+  hours: the right PIN doesn't start the count again);
+- locking the vault by typing five wrong ones, which also cuts off what is
+  running in it (an export, a restore).
+
+The two lock settings and the way in belong to the phone, not to one
+vault, so the PIN of any vault on it, a decoy's too, is enough to change
+them. Asking for the real vault's PIN there would show which vault is the
+decoy.
 
 ### A2. Coercer
 Forces you to "open the vault" or hand over the PIN, under threat.
@@ -182,9 +201,9 @@ after forcing an unlock of the phone itself, with time and tools.
   it.** What protects then is the lock: shaking the phone, leaving the app,
   the time limit. With "Ask for the PIN when exporting" (Settings, off at
   first, each vault's own) they need the vault's PIN as well, for one file or
-  several, and to switch it off. It does not protect what is on the screen of
-  the open vault from a second camera, nor "Copy to phone" in a note, nor the
-  copies already exported. Moving the whole vault out always needs the PIN.
+  several, and to switch it on or off. It does not protect what is on the
+  screen of the open vault from a second camera, nor "Copy to phone" in a
+  note, nor the copies already exported. Moving the whole vault out always needs the PIN.
 - **Several items exported at once** go into one folder the user picks.
   Each copy is listed before its first byte is written, and read back
   when it is complete: one whose size or SHA-256 is not what was handed
@@ -215,7 +234,7 @@ after forcing an unlock of the phone itself, with time and tools.
   only ever given the vault's public key, and carries on. Checked on an
   emulator (`tool/lock_process_test.sh`): the main process is gone within
   seconds of each kind of lock, the recorder's process stays. (That test
-  locks a vault with nothing running; for the rest, see the next point.)
+  locks a vault with nothing running; for the rest, see the next two points.)
   Not checked: whether memory freed by the ended process can still be read
   before Android reuses it, by an attacker able to read the phone's
   physical memory; nobody has tried a memory dump of this app.
@@ -232,6 +251,36 @@ after forcing an unlock of the phone itself, with time and tools.
   phone's own storage: a save, overwriting the place of a deleted file
   (longer the larger the file), rebuilding a storage shell, setting up a
   decoy. Until that ends, the keys stay in memory.
+- **During a restore from the backup, leaving the app is not a lock.** A
+  lock would cut the restore off, so the cover comes over the open vault
+  instead. The person holding the phone sees a locked vault, but its keys
+  stay in the app's memory until the restore ends, and an attacker who can
+  read that memory gets them. A large backup can take hours. A hard shake,
+  also with the app in the background, stops the restore, wipes the keys and
+  ends the process.
+  So that Android doesn't freeze the app meanwhile (a frozen app holds its
+  memory, runs no timer and sees no shake), it runs as a foreground service
+  for as long as the restore does. Refused that, or once Android ends it,
+  the vault locks instead of staying open under the cover. It is asked for,
+  not guaranteed: phone makers add battery savers of their own that can stop
+  or freeze such an app too, and whether the motion sensor reports with the
+  screen off depends on the phone. **This is visible:** somebody looking at
+  the phone during a restore can see that the app is running, in the
+  notification (and by its small icon in the status bar, two arrows) if
+  notifications are allowed for it, and otherwise in the
+  system's list of active apps (Android 13 and later), which shows it as
+  "Pictures" whatever name the launcher shows. Neither says what it is
+  doing. Other apps with notification access see the notification too. If
+  the restore ends under the cover with the app on screen, the vault closes
+  and the keys held as bytes are wiped at once, but the process ends only
+  when the app is left or the screen goes off (ending it at once would make
+  the screen flicker with nobody touching the phone). Until then what Dart
+  can't wipe stays in its memory: the backup and recording keys kept as text
+  in the vault's settings, note text and the PIN as typed. A
+  decoy's PIN on that cover ends the process before the decoy can be
+  opened, so the two vaults are never in one process; it has to be typed a
+  second time. **Somebody who watches that, and knows this app, can tell**
+  that the first PIN was not the one of the vault being restored.
 - On flash storage, overwriting is best effort at the physical level. The
   security of deleted data rests on its keys being gone, not on the overwrite.
 - **Storage shells** (Stage 4e), when a vault has grown past its main

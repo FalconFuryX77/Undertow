@@ -360,6 +360,8 @@ void main() {
       expect(find.textContaining(words), findsOneWidget, reason: words);
     }
     await t.tap(find.byKey(const Key('keep-confirm')));
+    await t.pumpAndSettle();
+    await answerPin(t, '12345678');
     await settle(t, rounds: 10);
     expect(VaultSync.keepSettings(s).mode, KeepMode.previewsOnly);
     expect(find.text('Previews only'), findsOneWidget);

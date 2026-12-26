@@ -155,6 +155,38 @@ class SecurityChannelService {
     }
   }
 
+  /// Right before [endProcessAfterLock]: if the app is on screen, it comes
+  /// back at the PIN screen instead of the cover.
+  static Future<void> askPinAfterEnd() {
+    pinsAsked++;
+    return _tell('comeBackAt');
+  }
+
+  @visibleForTesting
+  static int pinsAsked = 0;
+
+  /// Whether this process is the one [askPinAfterEnd] asked for. True once.
+  static Future<bool> startsAtPin() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('cameBackAt') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Leaves the app as Home does, without closing it.
+  static Future<void> leaveApp() => _tell('leave');
+
+  static Future<void> _tell(String method) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod(method);
+    } catch (e) {
+      debugPrint('SecurityChannelService error: $e');
+    }
+  }
+
   /// Asks Android (13 and later) to allow this app's notifications: for
   /// the opt-in notice about erase orders. Nothing to ask elsewhere.
   static Future<void> askNotifications() async {

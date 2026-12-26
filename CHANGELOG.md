@@ -143,9 +143,9 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 - Settings, "Ask for the PIN when exporting": off at first, so an export asks
   for no PIN, one file or several. Switched on, both ask for it before the
   place is chosen, and a wrong one counts towards the lockout. Switching it
-  off needs the PIN. Each vault has its own switch, kept inside it; it is not
-  part of the backup. Moving the whole vault out always asks. "Copy to phone"
-  in a note never does.
+  on or off needs the PIN, as other settings do (below). Each vault has its
+  own switch, kept inside it; it is not part of the backup. Moving the whole
+  vault out always asks. "Copy to phone" in a note never does.
 - Each copy is read back when it is complete. One whose size or SHA-256
   differs is deleted, and the report names it.
 - Nothing is overwritten: a name that is taken gets " (2)" and so on.
@@ -157,6 +157,42 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 - Checked on an emulator with Android 16, through its folder picker
   (`tool/export_several_test.sh`). Not tried: an SD card, or a folder that
   a cloud app offers.
+
+## Settings ask for the PIN (unreleased)
+
+- **security** Changing a setting about getting into the vault, locking it,
+  or what happens to its data now asks for the PIN of the vault that is
+  open. Before, whoever held the phone with the vault open could turn the
+  locks off, set another way in, disconnect the backup or turn off being
+  erased remotely, with a tap. It asks for: "Lock when I leave the app"
+  and "Lock when idle"; the way in from the cover; on the Backup screen
+  connecting, disconnecting, starting over, automatic backup, uploading
+  while locked, previews first, full size only on Wi-Fi, Tor, what this
+  phone keeps, how long old versions are kept, the stop code, sealed mode,
+  and revoking a phone; remote erase; adding storage pieces and their
+  size; and "Ask for the PIN when exporting".
+- **security** The fifth PIN refused inside an open vault now locks it. That
+  is a wrong one where the app asks for the PIN, or a new PIN that is
+  already taken. They count together with the wrong ones at the lock
+  screen, and the same lockout runs. In v2.1.0 to v3.2.1 the fifth started
+  the lockout, but the vault stayed open, and whoever held the phone could
+  go on trying which PINs are taken. What is running is cut off, as by any
+  lock: an export, a move, a restore. As at the lock screen, wrong PINs are
+  remembered for 24 hours after the last one, and the right PIN doesn't
+  start the count again.
+- **security** Putting away a backup alarm, or the warning that an older
+  copy of the vault file was put back ("I have read this"), asks for the
+  PIN too, so that nobody else can hide it from you. Anyone who has the
+  vault open can still read them. "Later" closes the warning until the next
+  unlock.
+- It asks once for each visit to Settings, and again after the vault locks,
+  the app is left or the phone's screen goes off, or two minutes pass
+  without a touch. Changing the PIN, the decoy, the duress PIN, erasing and
+  moving out ask every time, as before.
+- A cancelled or wrong PIN leaves the setting as it was. It is the same in
+  every vault.
+- Not asked for: looking at settings, the launcher name and icon, the
+  capture keys, backing up now, fetching and restoring.
 
 ## A lock while something is still running (unreleased)
 
@@ -171,7 +207,7 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 - **security** The warning that an older copy of the vault file was put
   back could be lost: it was given once, even if the app was left while the
   PIN was being checked, or the vault locked before it was read. It is now
-  given at each unlock of that vault until it has been closed there, and
+  given at each unlock of that vault until it has been put away there, and
   nothing outside that vault shows that it is due. **In released versions
   too: v3.0.0 to v3.2.1.**
 - **security** A lock waited for the backup server. While an item's full
@@ -183,6 +219,10 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   nothing of the item under way. Cancel while fetching does the same; on a
   dead line it did nothing before. **By their code, a restore in released
   versions has this too: v3.0.0 to v3.2.1.**
+- A file that was just being opened when the vault locked was reported as
+  modified or damaged. Nothing was wrong with it: the lock had wiped its key
+  under the read. It now says that the vault is locked (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a
@@ -205,9 +245,58 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   that could not work. The app now goes to its cover, as after any lock.
 - **security** If the app was left while a new vault or a move in was still
   being made, the vault opened behind the user's back and stayed open until
-  the inactivity lock. It is now made to the end and then locked at once; a
-  restore begun that way runs to its end first. Coming back to the app, also
-  from a system picker, no longer counts as leaving it.
+  the inactivity lock. It is now made to the end and then locked at once.
+  Coming back to the app, also from a system picker, no longer counts as
+  leaving it.
+- "Back" does nothing while a new vault is being made or restored. On a
+  first start it could close the app in the middle of it (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
+- A restore from the backup (at setup, "Restore files from the backup", or
+  one version of a file) is no longer cut off when the app is left. It goes
+  on **under the cover**: leaving the app, the screen going off and the
+  inactivity lock put the cover over the vault instead of locking it, and
+  only the PIN takes it away again. The restore's own progress no longer
+  counts as somebody touching the app. When the restore ends under the
+  cover, the vault locks at once.
+  - **Until then the vault's keys stay in memory**, behind the cover. That
+    is less than a lock gives.
+  - A hard shake stops the restore, wipes the keys and ends the process.
+    Nothing is erased: what is back stays, and "Restore files from the
+    backup" goes on from there.
+  - On the cover a wrong PIN counts toward the lockout and the duress PIN
+    erases everything, as at any lock screen. A decoy's PIN closes the vault,
+    ends the restore and the process, and is asked for **once more** by the
+    new one.
+  - **A notification while it runs.** Left alone, Android cut the app's
+    network about 6 seconds after Home or the screen going off, and froze
+    the app about 70 seconds after Home (measured on an emulator, Android
+    16): no progress, and no shake could reach the keys any more. So while a
+    restore runs, and only then, the app now runs as what Android calls a
+    foreground service, with the notification that needs: the name and icon
+    the launcher shows, "Running in the background", silent, nothing on the
+    lock screen, no progress. The app asks for the lowest importance, but
+    Android raises that by one step for such a service, so a small icon (two
+    arrows, Android's own for syncing) stands in the status bar as well. A
+    tap opens the cover. Measured the same way with it: files kept coming
+    for the more than 5 minutes each run lasted, after Home and with the
+    screen off, there also in Android's deep sleep; a shake ended the
+    process within a second. The app
+    does not ask for the notification permission for this. Without it
+    (Android 13 and later) there is no notification, but the app is in the
+    system's list of active apps, with a Stop button.
+  - Where Android refuses that, or ends it (its limit of 6 hours in the
+    background within 24, from Android 15 on; battery use set to
+    "Restricted"), leaving the app **locks the vault** as at any other time,
+    and a vault already under the cover locks at once. "Stop" in the list of
+    active apps and swiping the app out of the recent apps end the process,
+    and the restore with it. What is back stays.
+  - A restore cut off between storing a file and noting that it is already
+    in the backup sent that file to the server again at the next backup, as
+    a second version in conflict with the first (by their code, in released
+    versions too: v3.0.0 to v3.2.1). The two are now one step.
+    An app killed at any moment of a restore leaves a vault that opens, with
+    every file that was back whole (tested for every write to the vault's
+    file).
 
 ## Hidden recorder (unreleased): sound on the assistant button
 
@@ -361,6 +450,10 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   sooner and each growth shows that more was stored.
 - Debug builds keep a launcher entry on MainActivity (the Flutter tool
   needs one), so they show two icons; release builds show only the skin.
+- The gallery says "No photos or videos yet" only once it knows there are
+  none. At a start it could say so for a moment before the pictures came.
+  If the pictures can't be read again, on coming back to the app for
+  example, the ones already shown stay.
 
 ## Stage 4e (unreleased): storage shells for large vaults
 

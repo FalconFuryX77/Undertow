@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 /// The app's root navigator.
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
+/// The navigator of the cover over a restore (CoverLayer).
+final GlobalKey<NavigatorState> coverNavigatorKey = GlobalKey<NavigatorState>();
+
 /// The app's one messenger: snack bars shown from vault screens live here,
 /// above every route, so removing the routes does not remove them.
 final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -12,13 +15,19 @@ final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMes
 /// vault itself). Everything the vault pushes sits above one of these.
 final String vaultRoutePrefix = Tx.vault;
 
-/// Tracks the root navigator's routes, so locking can remove every vault
-/// screen at once, without a transition.
+/// Tracks a navigator's routes, so locking can remove every vault screen at
+/// once, without a transition.
 class VaultRouteObserver extends NavigatorObserver {
   final List<Route<dynamic>> stack = [];
 
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.add(route);
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    // The first of a new navigator (the cover's comes and goes): nothing is
+    // told of the last one's end.
+    if (previousRoute == null) stack.clear();
+    stack.add(route);
+  }
+
   @override
   void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.remove(route);
   @override
@@ -46,15 +55,18 @@ class VaultRouteObserver extends NavigatorObserver {
   }
 
   void _removeFrom(int index) {
-    final nav = rootNavigatorKey.currentState;
-    if (nav == null || index >= stack.length) return;
+    if (index >= stack.length) return;
     for (final r in stack.sublist(index).reversed) {
-      if (r.navigator != null) nav.removeRoute(r);
+      r.navigator?.removeRoute(r);
     }
   }
 }
 
 final VaultRouteObserver vaultRoutes = VaultRouteObserver();
+
+/// The routes of [coverNavigatorKey]: the cover's own screens, and the lock
+/// screen over them.
+final VaultRouteObserver coverRoutes = VaultRouteObserver();
 
 // ─── Opening, closing and saying something in the vault ─────────────────
 //

@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
+import '../models/vault_state.dart' show AccessState;
 import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
@@ -168,13 +169,11 @@ class _SetupScreenState extends State<SetupScreen> {
         CryptoPrimitives.wipe(pin);
       }
 
-      await unlock.onSetupComplete(restoring: _restore);
-      if (!mounted) return;
-      if (_restore) {
+      if (_restore && mounted) {
         _restoreInto = session;
-        await _runRestore(session);
-        return;
+        return await _runRestore(session);
       }
+      await unlock.onSetupComplete();
       _open(session);
     } catch (e) {
       if (mounted) {
@@ -187,8 +186,9 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  /// Brings the backed-up files into [session]. Can be repeated after a
-  /// failure; files already restored aren't fetched again.
+  /// Completes setup, and brings the backed-up files into [session]. Goes on
+  /// under the cover if the app is left meanwhile. Can be repeated after a failure; files
+  /// already restored aren't fetched again.
   Future<void> _runRestore(VaultSession session) async {
     final vault = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
@@ -201,7 +201,6 @@ class _SetupScreenState extends State<SetupScreen> {
       _progressText = Tx.findingYourBackup;
     });
     void progress(int done, int total, String title) {
-      unlock.onUserActivity();
       if (!mounted) return;
       setState(() {
         _progress = total == 0 ? 1 : done / total;
@@ -210,14 +209,12 @@ class _SetupScreenState extends State<SetupScreen> {
     }
 
     try {
-      final RestoreSummary r;
-      try {
-        r = await vault.whileBusy(() => sync.status(session).isConnected
+      final r = await unlock.whileRestoring(() async {
+        if (unlock.state != AccessState.open) await unlock.onSetupComplete();
+        return sync.status(session).isConnected
             ? sync.restoreMissing(session, onProgress: progress)
-            : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress));
-      } finally {
-        unlock.lockIfLeft();
-      }
+            : sync.recoverInto(session, server: _server.text, recoverySecret: secret, tor: _tor, onProgress: progress);
+      });
       _code.clear();
       if (!mounted) return;
       if (!vault.isStillOpen(session)) return _open(session);
@@ -306,151 +303,156 @@ class _SetupScreenState extends State<SetupScreen> {
   @override
   Widget build(BuildContext context) {
     final title = _restore ? Tx.restoreFromABackup : Tx.setYourVaultPin;
-    return Scaffold(
-      appBar: AppBar(),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(Ui.gutter, 8, Ui.gutter, 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(children: [
-                Icon(_restore ? Icons.cloud_download_outlined : Icons.lock_outline_rounded, size: 20, color: Ui.ink2),
-                const SizedBox(width: 8),
-                Text(_restore ? 'Restore' : Tx.newVault, style: Ui.label()),
-              ]),
-              const SizedBox(height: 14),
-              Text(title, style: Ui.title()),
-              const SizedBox(height: 10),
-              Text(
-                _restore
-                    ? Tx.enterTheBackupServerAndYour
-                    : Tx.thisPinEncryptsYourFilesSo(_minPinLen, PinPolicy.maxNewLength),
-                style: Ui.body(color: Ui.ink2, size: 15),
-              ),
-              const SizedBox(height: 28),
-              if (_restore) ...[
-                _plainField(_server, 'Server address (https://…)', 'restore-server', TextInputType.url),
-                const SizedBox(height: 12),
-                _plainField(_code, Tx.recoveryCode, 'restore-code', TextInputType.visiblePassword, lines: 2),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _tor,
-                  onChanged: _busy ? null : (v) => setState(() => _tor = v),
-                  title: Text(Tx.connectThroughTorOrbot, style: Ui.body(size: 15)),
-                ),
-                const SizedBox(height: 8),
-              ],
-              if (_restoreInto == null) ...[
-                PinField(
-                  key: const Key('setup-pin'),
-                  buffer: _pin,
-                  hint: '$_minPinLen to ${PinPolicy.maxNewLength} characters',
-                  active: !_typingConfirm,
-                  onTap: () => _typeInto(confirm: false),
-                ),
-                const SizedBox(height: 12),
-                PinField(
-                  key: const Key('setup-pin-confirm'),
-                  buffer: _pinConfirm,
-                  hint: 'Confirm PIN',
-                  active: _typingConfirm,
-                  onTap: () => _typeInto(confirm: true),
-                ),
-                const SizedBox(height: 14),
-                PinPad(
-                  key: const Key('setup-pad'),
-                  buffer: _typingConfirm ? _pinConfirm : _pin,
-                  enabled: !_busy,
-                ),
-              ],
-              if (_restoreInto == null) ...[
-                const SizedBox(height: 18),
-                Text('Starting size', style: Ui.label()),
-                const SizedBox(height: 8),
-                Wrap(spacing: 8, runSpacing: 8, children: [
-                  for (final mb in vaultSizes)
-                    ChoiceChip(
-                      key: Key('setup-size-$mb'),
-                      label: Text(mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB'),
-                      selected: _sizeMb == mb,
-                      onSelected: _busy ? null : (_) => setState(() => _sizeMb = mb),
-                    ),
+    // On a first start this is the app's only screen: "back" would close it,
+    // with the vault half made or the files still coming.
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        appBar: AppBar(),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(Ui.gutter, 8, Ui.gutter, 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Icon(_restore ? Icons.cloud_download_outlined : Icons.lock_outline_rounded, size: 20, color: Ui.ink2),
+                  const SizedBox(width: 8),
+                  Text(_restore ? 'Restore' : Tx.newVault, style: Ui.label()),
                 ]),
-                const SizedBox(height: 8),
+                const SizedBox(height: 14),
+                Text(title, style: Ui.title()),
+                const SizedBox(height: 10),
                 Text(
-                  Tx.theVaultTakesThisSpaceAt,
-                  key: const Key('setup-size-note'),
+                  _restore
+                      ? Tx.enterTheBackupServerAndYour
+                      : Tx.thisPinEncryptsYourFilesSo(_minPinLen, PinPolicy.maxNewLength),
+                  style: Ui.body(color: Ui.ink2, size: 15),
+                ),
+                const SizedBox(height: 28),
+                if (_restore) ...[
+                  _plainField(_server, 'Server address (https://…)', 'restore-server', TextInputType.url),
+                  const SizedBox(height: 12),
+                  _plainField(_code, Tx.recoveryCode, 'restore-code', TextInputType.visiblePassword, lines: 2),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _tor,
+                    onChanged: _busy ? null : (v) => setState(() => _tor = v),
+                    title: Text(Tx.connectThroughTorOrbot, style: Ui.body(size: 15)),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (_restoreInto == null) ...[
+                  PinField(
+                    key: const Key('setup-pin'),
+                    buffer: _pin,
+                    hint: '$_minPinLen to ${PinPolicy.maxNewLength} characters',
+                    active: !_typingConfirm,
+                    onTap: () => _typeInto(confirm: false),
+                  ),
+                  const SizedBox(height: 12),
+                  PinField(
+                    key: const Key('setup-pin-confirm'),
+                    buffer: _pinConfirm,
+                    hint: 'Confirm PIN',
+                    active: _typingConfirm,
+                    onTap: () => _typeInto(confirm: true),
+                  ),
+                  const SizedBox(height: 14),
+                  PinPad(
+                    key: const Key('setup-pad'),
+                    buffer: _typingConfirm ? _pinConfirm : _pin,
+                    enabled: !_busy,
+                  ),
+                ],
+                if (_restoreInto == null) ...[
+                  const SizedBox(height: 18),
+                  Text('Starting size', style: Ui.label()),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final mb in vaultSizes)
+                      ChoiceChip(
+                        key: Key('setup-size-$mb'),
+                        label: Text(mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB'),
+                        selected: _sizeMb == mb,
+                        onSelected: _busy ? null : (_) => setState(() => _sizeMb = mb),
+                      ),
+                  ]),
+                  const SizedBox(height: 8),
+                  Text(
+                    Tx.theVaultTakesThisSpaceAt,
+                    key: const Key('setup-size-note'),
+                    style: Ui.detail(color: Ui.ink3),
+                  ),
+                ],
+                if (_busy) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(value: _progress, minHeight: 3),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _progressText,
+                    key: const Key('setup-progress'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Ui.data(),
+                  ),
+                ],
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: 12),
+                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: Icon(Icons.error_outline_rounded, color: Ui.alert, size: 18),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_errorMessage!, style: Ui.detail(color: Ui.alert))),
+                  ]),
+                ],
+                const SizedBox(height: 20),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: _busy ? null : _submit,
+                    child: Text(
+                      _restoreInto != null
+                          ? 'Try again'
+                          : (!_typingConfirm ? 'Next' : (_restore ? Tx.restoreVault : Tx.createVault)),
+                      key: const Key('setup-submit'),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                if (_restoreInto != null)
+                  _link(Icons.lock_open_outlined, Tx.openTheVaultAndRestoreLater, () => _open(_restoreInto!))
+                else
+                  _link(
+                    _restore ? Icons.add_rounded : Icons.cloud_download_outlined,
+                    _restore ? Tx.startAnEmptyVaultInstead : Tx.restoreFromABackupInstead,
+                    () => setState(() {
+                      _restore = !_restore;
+                      _errorMessage = null;
+                    }),
+                    key: const Key('setup-restore-toggle'),
+                  ),
+                if (_restoreInto == null && !_restore)
+                  _link(
+                    Icons.drive_file_move_outline,
+                    Tx.moveAVaultHereFromAnother,
+                    () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const MoveInScreen())),
+                    key: const Key('setup-move-in'),
+                  ),
+                const SizedBox(height: 18),
+                Text(
+                  Tx.laterInSettingsDecoyPinOpens,
+                  key: const Key('setup-pins-note'),
                   style: Ui.detail(color: Ui.ink3),
                 ),
               ],
-              if (_busy) ...[
-                const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(2),
-                  child: LinearProgressIndicator(value: _progress, minHeight: 3),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  _progressText,
-                  key: const Key('setup-progress'),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Ui.data(),
-                ),
-              ],
-              if (_errorMessage != null) ...[
-                const SizedBox(height: 12),
-                Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  const Padding(
-                    padding: EdgeInsets.only(top: 1),
-                    child: Icon(Icons.error_outline_rounded, color: Ui.alert, size: 18),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(child: Text(_errorMessage!, style: Ui.detail(color: Ui.alert))),
-                ]),
-              ],
-              const SizedBox(height: 20),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _busy ? null : _submit,
-                  child: Text(
-                    _restoreInto != null
-                        ? 'Try again'
-                        : (!_typingConfirm ? 'Next' : (_restore ? Tx.restoreVault : Tx.createVault)),
-                    key: const Key('setup-submit'),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              if (_restoreInto != null)
-                _link(Icons.lock_open_outlined, Tx.openTheVaultAndRestoreLater, () => _open(_restoreInto!))
-              else
-                _link(
-                  _restore ? Icons.add_rounded : Icons.cloud_download_outlined,
-                  _restore ? Tx.startAnEmptyVaultInstead : Tx.restoreFromABackupInstead,
-                  () => setState(() {
-                    _restore = !_restore;
-                    _errorMessage = null;
-                  }),
-                  key: const Key('setup-restore-toggle'),
-                ),
-              if (_restoreInto == null && !_restore)
-                _link(
-                  Icons.drive_file_move_outline,
-                  Tx.moveAVaultHereFromAnother,
-                  () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const MoveInScreen())),
-                  key: const Key('setup-move-in'),
-                ),
-              const SizedBox(height: 18),
-              Text(
-                Tx.laterInSettingsDecoyPinOpens,
-                key: const Key('setup-pins-note'),
-                style: Ui.detail(color: Ui.ink3),
-              ),
-            ],
+            ),
           ),
         ),
       ),

@@ -10,6 +10,7 @@ import '../cover/skins.dart';
 import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
+import 'settings_visit.dart';
 
 /// Inside the vault: the cover app's name and icon in the launcher, and
 /// its way in to this lock screen. The same for every vault on the phone.
@@ -65,11 +66,13 @@ class _CoverChoicesScreenState extends State<CoverChoicesScreen> {
   }
 
   Future<void> _useTitle() async {
+    if (!await mayChangeSetting(context)) return;
     await _settings.setDoor(null);
     if (mounted) setState(() {});
   }
 
   Future<void> _useStrip() async {
+    if (!await mayChangeSetting(context) || !mounted) return;
     final order = await pushVaultRoute<List<int>>(
       context,
       MaterialPageRoute(builder: (_) => const DoorSetupScreen()),

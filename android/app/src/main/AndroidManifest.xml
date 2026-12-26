@@ -16,6 +16,8 @@
     <uses-feature android:name="android.hardware.location.gps" android:required="false"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <!-- Files coming back from the backup go on when the app is left. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     <!-- The hidden recorder's capture keys take photos and video with the
          screen off (Android 14+ asks for this by name). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
@@ -631,6 +633,13 @@
             android:process=":media"
             android:exported="false"
             android:foregroundServiceType="microphone|camera" />
+        <!-- Keeps this process running while files come back from the backup
+             and the app has been left. See SyncService.kt. In the main
+             process: that is the one to keep. -->
+        <service
+            android:name=".SyncService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <!-- The recorder's state, for the main process (RecorderState.kt). -->
         <provider
             android:name=".RecorderState"

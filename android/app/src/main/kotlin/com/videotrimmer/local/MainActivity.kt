@@ -192,6 +192,20 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** Dart asked for the PIN screen, not the cover, once the app is back. */
+    private var comeBackAt = false
+
+    /** This process is the one that was asked for. */
+    private var cameBackAt = false
+
+    override fun onSaveInstanceState(outState: android.os.Bundle) {
+        super.onSaveInstanceState(outState)
+        // Kept by the system in memory, not on disk. The time: only for the
+        // start that follows at once, not one hours later (left with Home
+        // while ReopenActivity was showing).
+        if (ending && comeBackAt) outState.putLong("at", android.os.SystemClock.elapsedRealtime())
+    }
+
     private fun die() {
         android.os.Process.killProcess(android.os.Process.myPid())
     }
@@ -207,6 +221,9 @@ class MainActivity : FlutterActivity() {
             exports.clear()
         }
         super.onDestroy()
+        // Dart has ended with this screen, but the service would keep the
+        // process, and what was in its memory.
+        if (SyncService.wanted && !isChangingConfigurations) SyncService.endProcess(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -245,6 +262,8 @@ class MainActivity : FlutterActivity() {
         // A locked-upload job stored before the classes moved package.
         Thread { Outbox.refreshJob(applicationContext) }.start()
         super.onCreate(savedInstanceState)
+        val at = savedInstanceState?.getLong("at", 0L) ?: 0L
+        cameBackAt = at > 0 && android.os.SystemClock.elapsedRealtime() - at in 0..10_000
         alive = true
         if (jobAfterFinish) finish()
     }
@@ -405,6 +424,15 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "comeBackAt" -> {
+                    comeBackAt = true
+                    result.success(null)
+                }
+                "cameBackAt" -> {
+                    result.success(cameBackAt)
+                    cameBackAt = false
+                }
+                "leave" -> result.success(moveTaskToBack(true))
                 "endProcess" -> {
                     result.success(true)
                     // After the reply has gone out, so Dart isn't left waiting.
@@ -434,6 +462,18 @@ class MainActivity : FlutterActivity() {
                     } catch (e: Exception) {
                         result.error("storage", e.message, null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val run = MethodChannel(messenger, "app.media/run")
+        run.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> SyncService.start(applicationContext, { run.invokeMethod("ended", null) }) { result.success(it) }
+                "stop" -> {
+                    SyncService.stop(applicationContext)
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }

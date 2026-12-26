@@ -2,6 +2,7 @@
 // own "I have read this": a newer alarm of another kind never hides an
 // older one (Stage 4c; before, there was one slot).
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -47,7 +48,7 @@ void main() {
   tearDown(() async {
     auto.dispose();
     unlock.dispose();
-    await vault.lock();
+    if (vault.isUnlocked) await vault.lock();
     await tmp.delete(recursive: true);
   });
 
@@ -87,18 +88,9 @@ void main() {
     expect(find.textContaining('older or changed history'), findsOneWidget);
     expect(find.textContaining('certificate the phone does not accept'), findsOneWidget);
 
-    // The screen writes the vault, then rebuilds (setState after the write).
-    // Waits (real time, bounded) until the write has landed; the pump after
-    // it then shows the rebuilt screen.
-    Future<void> untilAlarms(List<String> kinds) async {
-      final end = DateTime.now().add(const Duration(seconds: 10));
-      while (DateTime.now().isBefore(end)) {
-        if (listEquals(VaultSync.alarms(vault.session!).map((a) => a.kind).toList(), kinds)) break;
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      }
-    }
+    List<String> kinds() => VaultSync.alarms(vault.session!).map((a) => a.kind).toList();
 
-    // Then waits for the screen itself: a short real delay (for the write and
+    // Waits for the screen itself: a short real delay (for the write and
     // the setState after it) and a frame, until [gone] is off it (10 s at most).
     Future<void> untilGone(Finder gone) async {
       final end = DateTime.now().add(const Duration(seconds: 10));
@@ -109,26 +101,41 @@ void main() {
     }
 
     final readCert = find.descendant(of: cert, matching: find.byKey(const Key('backup-alarm-dismiss')));
-    await t.runAsync(() async {
-      await t.tap(readCert);
-      await untilAlarms(['rollback']);
-    });
+    // Each asks for the PIN here: Settings, which would remember it, is not
+    // under this screen.
+    Future<void> read(Finder button, List<String> left) async {
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await answerPin(t, '12345678');
+      // The PIN is checked and the vault written in the test's own zone:
+      // both clocks have to go on for that.
+      for (var i = 0; i < 300 && !listEquals(kinds(), left); i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    await read(readCert, ['rollback']);
     await untilGone(cert);
     expect(cert, findsNothing);
     expect(rollback, findsOneWidget, reason: 'reading one alarm leaves the other');
     expect(VaultSync.alarms(vault.session!).map((a) => a.kind), ['rollback']);
 
     final readRollback = find.descendant(of: rollback, matching: find.byKey(const Key('backup-alarm-dismiss')));
-    await t.runAsync(() async {
-      await t.tap(readRollback);
-      await untilAlarms([]);
-    });
+    await read(readRollback, []);
     await untilGone(find.byKey(const Key('backup-alarm')));
     expect(find.byKey(const Key('backup-alarm')), findsNothing);
     expect(VaultSync.alarms(vault.session!), isEmpty);
 
-    await t.runAsync(() => vault.lock());
-    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(const SizedBox()); // no lock takes the screen away here
+    // Closed in the test's own zone, where the vault was written last.
+    var closed = false;
+    unawaited(vault.lock().then((_) => closed = true));
+    for (var i = 0; i < 300 && !closed; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(const Duration(milliseconds: 20));
+    }
+    expect(closed, isTrue);
     await t.pump(const Duration(seconds: 1));
   });
 

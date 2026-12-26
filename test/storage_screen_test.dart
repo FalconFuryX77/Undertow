@@ -100,7 +100,7 @@ void main() {
   Future<void> settle(WidgetTester t, [int rounds = 20]) async {
     for (var i = 0; i < rounds; i++) {
       await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
-      await t.pump();
+      await t.pump(const Duration(milliseconds: 30));
     }
   }
 
@@ -147,15 +147,25 @@ void main() {
     await settle(t);
   }
 
+  /// The PIN is asked for each time: Settings, which would remember it, is
+  /// not under this screen here.
+  Future<void> addPieces(WidgetTester t) async {
+    await t.runAsync(() => t.tap(find.byKey(const Key('storage-add'))));
+    await settle(t);
+    await typePin(t, '48291377');
+    await t.runAsync(() => t.tap(find.byKey(const Key('confirm-pin-ok'))));
+    await settle(t);
+  }
+
   testWidgets('storage added: what waits for room is told', (t) async {
     phone(t);
-    await t.runAsync(() => vault.create(pin: pb('48291357'), initialChunks: 8));
+    await t.runAsync(() => vault.create(pin: pb('48291377'), initialChunks: 8));
     final provider = _Waiting(vault);
     addTearDown(provider.dispose);
     await t.pumpWidget(ChangeNotifierProvider<VaultProvider>.value(value: provider, child: app()));
     await settle(t);
     expect(provider.told, 0);
-    await tapRow(t, 'storage-add');
+    await addPieces(t);
     await until(t, () => vault.session!.hasShells);
     await settle(t);
     expect(provider.told, 1);
@@ -171,14 +181,20 @@ void main() {
     expect(find.byKey(const Key('piece-main--1')), findsNothing, reason: 'no pieces yet');
 
     installer.allowed = false;
-    await tapRow(t, 'storage-add');
+    await t.tap(find.byKey(const Key('storage-add')));
+    await t.pumpAndSettle();
+    await t.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await settle(t);
+    expect(installer.allowAsked, 0, reason: 'without the PIN nothing is done');
+
+    await addPieces(t);
     expect(installer.allowAsked, 1, reason: "Android's switch is opened");
     expect(installer.asked, isEmpty, reason: 'nothing installed without it');
     expect(find.textContaining('Allow this app to install apps'), findsOneWidget);
     expect(vault.session!.hasShells, isFalse);
 
     installer.allowed = true;
-    await tapRow(t, 'storage-add');
+    await addPieces(t);
     await until(t, () => find.text('Storage added.').evaluate().isNotEmpty);
     expect(installer.asked, [0, 1, 2], reason: 'three, one install each');
     expect(vault.session!.hasShells, isTrue);
@@ -196,11 +212,11 @@ void main() {
     await t.pumpWidget(app());
     await settle(t, 5);
     installer.answers[1] = 'cancelled';
-    await tapRow(t, 'storage-add');
+    await addPieces(t);
     expect(installer.asked, [0, 1], reason: 'stops at the cancelled one');
     expect(find.text('Not installed.'), findsOneWidget);
     expect(vault.session!.hasShells, isFalse, reason: 'not two for parity yet: nothing taken in');
-    await tapRow(t, 'storage-add');
+    await addPieces(t);
     await until(t, () => vault.session!.hasShells);
     expect(installer.asked, [0, 1, 1, 2], reason: 'shell 0, already installed, is not asked for again');
     expect(vault.session!.hasShells, isTrue);
@@ -268,7 +284,10 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('1 GB'), findsNothing, reason: 'over this cap');
     await t.tap(find.text('6 MB').hitTestable().last);
-    await t.pumpAndSettle(); // the menu closes, then the choice is made
+    await t.pumpAndSettle(); // the menu closes, then the PIN is asked for
+    expect(vault.session!.pieceFillSetting, isNull);
+    await answerPin(t, '48291377');
+    await t.pumpAndSettle();
     await until(t, () => vault.session!.pieceFillSetting != null);
     expect(vault.session!.pieceFillSetting, 6 * mb);
     await until(t, () => find.text('6 MB').evaluate().isNotEmpty);
@@ -286,7 +305,7 @@ void main() {
     for (final c in ['2 GB', '1 GB', '500 MB', '8 MB']) {
       expect(find.text(c), findsNothing, reason: c);
     }
-    await t.tap(find.text('Auto').hitTestable().last);
+    await t.tapAt(const Offset(1, 1)); // closes the menu
     await t.pumpAndSettle();
     await done(t);
   });

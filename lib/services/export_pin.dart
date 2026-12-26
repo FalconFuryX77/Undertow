@@ -23,8 +23,8 @@ class ExportPin {
     }
   }
 
-  /// Turning it off is for whoever knows the PIN: the caller asks for it.
-  static Future<void> set(VaultSession s, bool on) => s.putExtra(key, on ? true : null);
+  /// Changing it is for whoever knows the PIN: the caller asks for it.
+  static Future<void> setAsks(VaultSession s, bool on) => s.putExtra(key, on ? true : null);
 
   /// Leave for one export out of [s]: [typed] asks for the PIN, if this
   /// vault wants that. Null if it wasn't typed.

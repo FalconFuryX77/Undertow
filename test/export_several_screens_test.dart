@@ -147,7 +147,7 @@ void main() {
         ),
         macKey: macKey,
       );
-      if (pin) await ExportPin.set(s, true);
+      if (pin) await ExportPin.setAsks(s, true);
       await vault.lock();
       for (var i = 0; i < 50 && !unlock.stateKnown; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -190,7 +190,7 @@ void main() {
 
   /// As [go], with the switch on that asks for the PIN.
   Future<void> toThePin(WidgetTester t) async {
-    await t.runAsync(() => ExportPin.set(vault.session!, true));
+    await t.runAsync(() => ExportPin.setAsks(vault.session!, true));
     await go(t);
     expect(key('confirm-pin-ok'), findsOneWidget, reason: 'the PIN is asked for');
   }
@@ -480,33 +480,23 @@ void main() {
       await settle(t);
     }
 
-    testWidgets('goes on with a tap, and off only with the PIN', (t) async {
+    // That it needs the PIN, both ways: test/settings_pin_test.dart.
+    testWidgets('is off at first, and the PIN typed for it does for the visit', (t) async {
       await home(t);
       await settings(t);
       expect(on(t), isFalse, reason: 'off at first');
       await t.tap(toggle);
-      await until(t, () => on(t), 'on');
-      expect(pinAsked, findsNothing);
-      expect(ExportPin.asks(vault.session!), isTrue);
-
-      await t.tap(toggle);
       await settle(t);
       expect(pinAsked, findsOneWidget);
-      await t.tap(find.text('Cancel').last); // (the card under it has one too)
-      await settle(t);
-      expect(on(t), isTrue);
-
-      await t.tap(toggle);
-      await settle(t);
-      await ownPin(t, '11112222');
-      await until(t, () => find.text('Not recognised.').evaluate().isNotEmpty, 'it is refused');
-      expect(on(t), isTrue);
-      expect(ExportPin.asks(vault.session!), isTrue);
-
-      await t.tap(toggle);
-      await settle(t);
       await ownPin(t);
+      await until(t, () => on(t), 'on');
+      expect(ExportPin.asks(vault.session!), isTrue);
+      await settle(t);
+      expect(pinAsked, findsNothing);
+
+      await t.tap(toggle);
       await until(t, () => !on(t), 'off');
+      expect(pinAsked, findsNothing);
       expect(ExportPin.asks(vault.session!), isFalse);
       await done(t);
     });
@@ -516,12 +506,12 @@ void main() {
       await t.runAsync(() async {
         final real = vault.session!;
         await real.createDecoy(pin: pb('groceries'));
-        await ExportPin.set(real, true);
+        await ExportPin.setAsks(real, true);
         await vault.lock();
         final decoy = (await vault.unlockWithPin(pb('groceries')))!;
         expect(ExportPin.asks(decoy), isFalse, reason: 'and nothing in it says that another one asks');
-        await ExportPin.set(decoy, true);
-        await ExportPin.set(decoy, false);
+        await ExportPin.setAsks(decoy, true);
+        await ExportPin.setAsks(decoy, false);
         await vault.lock();
         expect(ExportPin.asks((await vault.unlockWithPin(pb(realPin)))!), isTrue);
       });

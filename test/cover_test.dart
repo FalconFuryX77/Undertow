@@ -2,6 +2,7 @@
 // show nothing, right or wrong; the strip door's rule; themes that only
 // restyle; the skins in the manifest and their switch; the vault's starting
 // size at setup. On a phone: integration_test/cover_device_test.dart.
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -31,6 +32,7 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:provider/provider.dart';
 import 'package:xml/xml.dart';
 
+import 'support/away.dart' show leaveApp, returnToApp;
 import 'support/pins.dart';
 
 /// The phone's pictures, without a phone.
@@ -38,6 +40,15 @@ class FakeGallery implements GallerySource {
   final List<MediaItem> items;
   MediaAccess granted;
   int asked = 0;
+
+  /// The answer at Android's prompt, if not [granted] as it was.
+  MediaAccess? atPrompt;
+
+  /// Holds back the lists asked for from now on, until completed.
+  Completer<void>? held;
+
+  /// Lists asked for from now on can't be read.
+  bool failing = false;
   FakeGallery(int n, {this.granted = MediaAccess.all})
       : items = [
           for (var i = 0; i < n; i++)
@@ -57,13 +68,18 @@ class FakeGallery implements GallerySource {
   @override
   Future<MediaAccess> askAccess() async {
     asked++;
-    return granted;
+    return granted = atPrompt ?? granted;
   }
 
   @override
   Future<void> openSettings() async {}
   @override
-  Future<List<MediaItem>> page(int offset, int limit) async => items.skip(offset).take(limit).toList();
+  Future<List<MediaItem>> page(int offset, int limit) async {
+    if (failing) throw PlatformException(code: 'page');
+    await held?.future;
+    return items.skip(offset).take(limit).toList();
+  }
+
   @override
   Future<Uint8List?> thumbnail(MediaItem item, int size) async => null;
   @override
@@ -201,7 +217,7 @@ void main() {
       await tmp.delete(recursive: true);
     });
 
-    Future<void> start(WidgetTester t, {bool setUp = true}) async {
+    Future<void> start(WidgetTester t, {bool setUp = true, bool firstFrameOnly = false}) async {
       t.view.physicalSize = const Size(1080, 2340);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
@@ -229,8 +245,10 @@ void main() {
         ],
         child: MaterialApp(navigatorObservers: [pushes], home: const RepaintBoundary(child: GalleryHomeScreen())),
       ));
-      await t.pump();
-      await t.pump(const Duration(seconds: 1));
+      if (!firstFrameOnly) {
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+      }
       pushes.pushed.clear();
     }
 
@@ -259,6 +277,44 @@ void main() {
 
     bool lockScreenShown() => find.text('Unlock').evaluate().isNotEmpty;
 
+    bool saysNone() => find.text('No photos or videos yet').evaluate().isNotEmpty;
+
+    /// The next frames, one by one, look like [blank]: the very first one,
+    /// drawn before anything is known, with the strip and nothing else.
+    Future<void> staysBlank(WidgetTester t, Uint8List blank) async {
+      for (var i = 1; i <= 8; i++) {
+        await t.pump();
+        expect(saysNone(), isFalse, reason: 'frame $i');
+        expect(await picture(t), blank, reason: 'frame $i');
+      }
+    }
+
+    /// Frame by frame to the pictures; the strip stays where it is.
+    Future<void> picturesCome(WidgetTester t) async {
+      final strip = t.getRect(find.byKey(const Key('cover-strip')));
+      for (var i = 1; i <= 8; i++) {
+        await t.pump();
+        expect(saysNone(), isFalse, reason: 'frame $i');
+        expect(t.getRect(find.byKey(const Key('cover-strip'))), strip, reason: 'frame $i');
+      }
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byKey(const Key('cover-item-0')), findsOneWidget);
+    }
+
+    Future<void> staysNone(WidgetTester t) async {
+      for (var i = 1; i <= 8; i++) {
+        await t.pump();
+        expect(saysNone(), isTrue, reason: 'frame $i');
+      }
+      await t.pump(const Duration(seconds: 1));
+      expect(saysNone(), isTrue);
+    }
+
+    void leaveAndReturn(WidgetTester t) {
+      leaveApp(t);
+      returnToApp(t);
+    }
+
     testWidgets('lists the pictures by day, with the strip of ten on top; access asked only if missing', (t) async {
       await start(t);
       expect(find.text('Today'), findsOneWidget);
@@ -268,6 +324,114 @@ void main() {
       }
       expect(gallery.asked, 0, reason: 'already allowed: no prompt');
     });
+
+    for (final prompt in [false, true]) {
+      testWidgets(
+          'until the list is read the strip and nothing else, then the pictures'
+          '${prompt ? '; also with access just given at Android\'s prompt' : ''}', (t) async {
+        if (prompt) {
+          gallery
+            ..granted = MediaAccess.none
+            ..atPrompt = MediaAccess.all;
+        }
+        gallery.held = Completer();
+        await start(t, firstFrameOnly: true);
+        expect(saysNone(), isFalse);
+        await staysBlank(t, await picture(t));
+        expect(gallery.asked, prompt ? 1 : 0);
+        gallery.held!.complete();
+        await picturesCome(t);
+      });
+    }
+
+    testWidgets('a phone without pictures: says so once the empty list is read, not before', (t) async {
+      gallery.items.clear();
+      gallery.held = Completer();
+      await start(t, firstFrameOnly: true);
+      expect(saysNone(), isFalse);
+      await staysBlank(t, await picture(t));
+      final strip = t.getRect(find.byKey(const Key('cover-strip')));
+      gallery.held!.complete();
+      await t.pump();
+      await staysNone(t);
+      expect(t.getRect(find.byKey(const Key('cover-strip'))), strip);
+    });
+
+    testWidgets('a list that can\'t be read is not "none": nothing is said, and pictures already there stay', (t) async {
+      gallery.failing = true;
+      await start(t, firstFrameOnly: true);
+      expect(saysNone(), isFalse);
+      await staysBlank(t, await picture(t));
+      gallery.failing = false;
+      leaveAndReturn(t);
+      await picturesCome(t);
+      gallery.failing = true;
+      leaveAndReturn(t);
+      await picturesCome(t);
+    });
+
+    testWidgets('known to have none: still says so while it reads again, until there is a picture', (t) async {
+      gallery.items.clear();
+      await start(t);
+      expect(saysNone(), isTrue);
+      gallery.failing = true;
+      leaveAndReturn(t);
+      await staysNone(t);
+      gallery.failing = false;
+      for (final taken in [0, 1]) {
+        gallery.held = Completer();
+        leaveAndReturn(t);
+        await staysNone(t);
+        gallery.items.addAll(FakeGallery(taken).items);
+        gallery.held!.complete();
+        await t.pump();
+        if (taken == 0) await staysNone(t);
+      }
+      await picturesCome(t);
+    });
+
+    testWidgets('access taken away and given again: what was known before no longer counts', (t) async {
+      gallery.items.clear();
+      await start(t, firstFrameOnly: true);
+      final blank = await picture(t);
+      await t.pump();
+      await staysNone(t);
+      gallery.granted = MediaAccess.none;
+      leaveAndReturn(t);
+      await t.pump();
+      expect(find.byKey(const Key('cover-allow')), findsOneWidget);
+      gallery
+        ..granted = MediaAccess.all
+        ..held = Completer()
+        ..items.addAll(FakeGallery(30).items);
+      await t.tap(find.byKey(const Key('cover-allow')));
+      await staysBlank(t, blank);
+      gallery.held!.complete();
+      await picturesCome(t);
+    });
+
+    for (final (state, make) in <(String, void Function())>[
+      ('is not read yet', () => gallery.held = Completer()),
+      ('can\'t be read', () => gallery.failing = true),
+      ('is empty', () => gallery.items.clear()),
+    ]) {
+      testWidgets('both ways in work while the list $state', (t) async {
+        make();
+        await start(t);
+        await tapTitle(t);
+        await t.pump(const Duration(seconds: 1));
+        expect(lockScreenShown(), isTrue);
+        t.state<NavigatorState>(find.byType(Navigator)).pop();
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        expect(lockScreenShown(), isFalse);
+        await CoverSettings.instance.setDoor(order);
+        await t.pump();
+        await tapStrip(t, order);
+        await t.pump(const Duration(seconds: 1));
+        expect(lockScreenShown(), isTrue);
+      });
+    }
 
     testWidgets('no access: Android\'s prompt at first open, and the strip is still there', (t) async {
       gallery = FakeGallery(0, granted: MediaAccess.none);
@@ -372,10 +536,48 @@ void main() {
   });
 
   group('choosing the way in, inside the vault', () {
+    late Directory tmp;
+    late VaultService vault;
+
     setUp(() async {
       CoverSettings.instance = CoverSettings(MemoryCoverStore());
       await CoverSettings.instance.load(askSkin: false);
+      tmp = await Directory.systemTemp.createTemp('cover_choices');
+      vault = VaultService(
+        crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
+        storageDir: () async => tmp,
+      );
+      await vault.create(pin: pb('48291357'), initialChunks: 16);
     });
+
+    tearDown(() => tmp.delete(recursive: true));
+
+    Widget choices() =>
+        Provider<VaultService>.value(value: vault, child: const MaterialApp(home: CoverChoicesScreen()));
+
+    /// The PIN, asked for each time here: Settings, which would remember
+    /// it, is not under this screen.
+    Future<void> ownPin(WidgetTester t) async {
+      await answerPin(t, '48291357');
+      for (var i = 0; i < 15; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    /// Locks on the test's clock, where the PIN was checked, until the
+    /// vault's file is closed.
+    Future<void> done(WidgetTester t) async {
+      var closed = false;
+      vault.lock().whenComplete(() => closed = true).ignore();
+      for (var i = 0; i < 300 && !closed; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await t.pump();
+      }
+      expect(closed, isTrue);
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+    }
 
     Future<void> setOrder(WidgetTester t, List<int> places) async {
       for (final p in places) {
@@ -388,10 +590,11 @@ void main() {
       t.view.physicalSize = const Size(1080, 4000);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
-      await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+      await t.pumpWidget(choices());
       await t.pump();
       await t.tap(find.byKey(const Key('door-strip')));
       await t.pumpAndSettle();
+      await ownPin(t);
       // A different second order: start again.
       await setOrder(t, order);
       await setOrder(t, [order[1], order[0], ...order.skip(2)]);
@@ -408,23 +611,28 @@ void main() {
       // And back to the title.
       await t.tap(find.byKey(const Key('door-title')));
       await t.pumpAndSettle();
+      expect(CoverSettings.instance.stripDoor, isTrue, reason: 'not before the PIN');
+      await ownPin(t);
       expect(CoverSettings.instance.stripDoor, isFalse);
+      await done(t);
     });
 
     testWidgets('cancelling the warning keeps the title', (t) async {
       t.view.physicalSize = const Size(1080, 4000);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
-      await t.pumpWidget(const MaterialApp(home: CoverChoicesScreen()));
+      await t.pumpWidget(choices());
       await t.pump();
       await t.tap(find.byKey(const Key('door-strip')));
       await t.pumpAndSettle();
+      await ownPin(t);
       await setOrder(t, order);
       await setOrder(t, order);
       await t.pumpAndSettle();
       await t.tap(find.text('Cancel'));
       await t.pumpAndSettle();
       expect(CoverSettings.instance.stripDoor, isFalse);
+      await done(t);
     });
   });
 
