@@ -91,48 +91,83 @@ levels, no raw, and no word that a gallery's camera would not have.
   and names a lower level. The app doesn't stop: every second is already
   stored, and if Android takes the camera away the file is finished and kept.
 
-### 3.1 The true time left (a proposal: the wording is the user's to decide)
+### 3.1 The true time left
+
+Decided on 26 December 2026: shown in every vault, a decoy too.
 
 **One number, the smaller of two:** until the phone's storage is too full to
-go on, and until the vault can't take what is being recorded. The vault's own
-room is what is free in it plus what it may still grow by, storage pieces
-included. The number never promises time that would end up outside the vault.
+go on, and until the vault can't take all of what is being recorded. The
+vault's own room is what is free in it plus what it may still grow by,
+storage pieces included, as far as the phone has the storage for that growth
+(a new piece's spare copies grow with it). It is an estimate and reads as
+one: rounded down, at the rate the encoder is told to keep to. A quiet scene
+takes less.
 
 A recording **does not stop** when the vault is full. Losing what is
 happening is worse than letting it wait, encrypted, in the app's storage.
 It stops only for the phone's storage.
 
-| When | The screen says |
-|---|---|
-| Before, for each level | Room for 3 min |
-| Before, under a minute | Room for 40 s (amber) |
-| Before, the vault is full | No room in the vault. What you record is kept, encrypted, and moves in when there is room. **[Make room]** |
-| During | 02:14 · 1:06 left (amber for the last two minutes) |
-| During, once the vault can't take it | 03:31 · waits for room · 31 min left |
-| The phone's storage ends it | The phone's storage is full. The video ended here and is kept. |
-| After, all of it is in | Video saved to the vault. / Video saved to the vault, in 3 parts. |
-| After, some of it waits | 1 of 3 parts is in the vault. 2 wait, encrypted, until it has more room. **[Make room]** |
-| In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** |
+| When | The screen says | Built |
+|---|---|---|
+| Before | Room for about 3 min (amber under a minute) | yes, for the level in use |
+| Before, the vault is full | No room in the vault. What you record is kept, encrypted, and moves in when there is room. | yes |
+| During | about 1 min left (amber for the last two minutes) | yes |
+| During, once the vault can't take it | waits for room · about 31 min left | yes |
+| The phone's storage ends it | The phone's storage is full. The video ended here and is kept. | yes |
+| After, all of it is in | Video saved to the vault. / Video saved to the vault, in 3 parts. | yes |
+| After, some of it waits | 1 of 3 parts is in the vault. 2 wait, encrypted, until it has more room: add storage pieces in Settings, or delete something. | yes |
+| In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** | no |
 
-*Make room* opens Storage pieces. What waits moves in by itself: when a
-piece is added, when something is deleted, at the next unlock. A photo that
-finds no room waits in the same way. This much is built, with two plain
-sentences on the present camera screen; the numbers and the rest of the
-table are not.
+*Built* means one line on the present camera screen. It moves into the new
+one as it is.
+
+**Make room** (proposed, not built) opens a small sheet, the same in every
+vault: *Delete something*, the vault's list with the largest first, and *Add
+storage pieces*. The first works everywhere; the second needs Android to
+allow this app to install apps.
+
+What waits moves in by itself: when a piece is added, when something is
+deleted, at the next unlock. A photo that finds no room waits in the same way.
+
+**Only the open vault's own is counted.** A waiting file's header is hidden
+under its vault's public key, so the open vault can tell its own by its
+public keys. Two kinds can't be told that way: files of version 2.1.0, which
+are tried with the vault's private key, and damaged ones, which are not
+counted. That there are files that aren't its own is said nowhere.
 
 **In a decoy the number says something.** A decoy that holds little and yet
-has "room for 40 s" shows that something else takes the space. The screen
-therefore gives the number without saying whether the phone or the vault is
-the limit, and names the vault only once it is full. That does not hide it
-from somebody who compares it with the phone's free space. Settings, Storage
-pieces, already shows the file's full size in every vault, and an import that
-doesn't fit already says so. The other way: no number before a recording,
-only the sentence once the vault is full. That gives away less, and the user
-learns of the limit only when it is reached.
+has "room for about 40 s" shows that something else takes the space. The
+screen therefore gives the number without saying whether the phone or the
+vault is the limit, and names the vault only once it is full. That does not
+hide it from somebody who compares it with the phone's free space. Settings,
+Storage pieces, already shows the file's full size in every vault, and an
+import that doesn't fit already says so.
 
 **Nothing readable reaches the storage.** Video, sound and DNG go from memory
 into the waiting file, sealed to the vault's public key; a JPEG stays in
 memory until the vault has it. There are no temporary files.
+
+### 3.2 Touches
+
+Built as a part of its own (`lib/camera/picture_touch.dart`) and tested, but
+**no screen uses it yet**. A tap on the picture takes the photo, so nothing
+that is not a tap may count as one:
+
+- **One finger, down and up:** a tap, when it lifts. It may slip up to 30
+  (about 5 mm). Flutter's own limit is 18, meant for lists, where a drag
+  scrolls; here a drag means nothing, and the hand is in a hurry.
+- **It stays for half a second:** it focuses there, and lifting it is no tap.
+- **It moves further:** nothing, even if it comes back.
+- **A second finger touches,** early, late or during a hold: from then on
+  nothing counts, on the picture or on a button, until every finger is off
+  the screen. Two fingers zoom if at least one is on the picture.
+- **Stop is a plain tap.** For half a second after it appears, a touch that
+  begins there does nothing: it takes the place of the button that started
+  the video, and a double tap would end what it has just begun. A tap on the
+  picture never stops a recording.
+
+The price: a finger of the hand that holds the phone, resting on the picture,
+keeps the buttons from working until it is lifted, Stop too.
 
 ## 4. What a file gives away
 

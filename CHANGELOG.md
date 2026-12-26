@@ -26,7 +26,18 @@ What changes now:
 - Its key is kept as long as it waits. Before, a recording that waited for
   more than about a week could never be opened again.
 - A photo that finds no room waits in the same way. Before, it was lost, with
-  an error message.
+  an error message. In the released versions (3.0.0 to 3.2.1) a vault is
+  never full by itself, but a photo was lost, with the same message, when the
+  phone had too little storage for the vault to grow (256 MB at a time).
+- The vault no longer begins to grow when the phone has too little storage
+  for it. Before, it filled up the phone first and then failed.
+- The camera says how long a video can still be, before and during it, as an
+  estimate ("Room for about 3 min"): until the phone's storage is full, or
+  until the vault can't take all of it, whichever comes first. Once the vault
+  is full it says that what is recorded waits.
+- A video that ends by itself (the phone's storage is full, the camera was
+  taken away) is moved in at once, and the screen says why it ended. Before,
+  the screen went on counting.
 - Something that came while the vault was locked, and found no room then,
   keeps "(while locked)" in its name when it moves in later.
 - A video recorded while others were still moving in is moved in right after
