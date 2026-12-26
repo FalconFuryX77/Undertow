@@ -223,7 +223,7 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
         // Dart has ended with this screen, but the service would keep the
         // process, and what was in its memory.
-        if (SyncService.wanted && !isChangingConfigurations) die()
+        if (SyncService.wanted && !isChangingConfigurations) SyncService.endProcess(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {

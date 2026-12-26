@@ -88,6 +88,17 @@ class SyncService : Service() {
             reply(false)
         }
 
+        /**
+         * Ends the process because its screen is gone. The service is
+         * stopped first: Android calls it about that ([onTaskRemoved]), and
+         * if the process dies before the call has returned, takes it for a
+         * crash and starts the app again, by itself.
+         */
+        fun endProcess(ctx: Context) {
+            ctx.stopService(Intent(ctx, SyncService::class.java))
+            Process.killProcess(Process.myPid())
+        }
+
         private fun reply(kept: Boolean) {
             val a = answer
             answer = null
@@ -160,7 +171,7 @@ class SyncService : Service() {
     }
 
     /** Swiped out of the recent apps: Dart ends with the screen, but not this process. */
-    override fun onTaskRemoved(rootIntent: Intent?) = die.run()
+    override fun onTaskRemoved(rootIntent: Intent?) = endProcess(applicationContext)
 
     override fun onDestroy() {
         main.removeCallbacks(look)
