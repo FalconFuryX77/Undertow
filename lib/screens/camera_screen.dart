@@ -11,6 +11,7 @@ import '../camera/camera_choices.dart';
 import '../camera/camera_quality.dart';
 import '../camera/camera_zoom.dart';
 import '../camera/picture_touch.dart';
+import '../camera/same_frame.dart';
 import '../camera/time_left.dart';
 import '../camera/vault_camera.dart';
 import '../navigation/vault_routes.dart';
@@ -108,6 +109,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _dark = false;
   bool _darkHint = false;
   Timer? _darkHintFor;
+  bool _barsHidden = false;
+  StreamSubscription<void>? _lockSub;
   bool _blink = false;
 
   /// The opening of the camera going on now, if any; and whether something
@@ -151,6 +154,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
     WidgetsBinding.instance.addObserver(this);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    // Not only when this screen goes: the cover is drawn before that.
+    _lockSub = context.read<VaultService>().onLocked.listen((_) => _hideBars(false));
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
@@ -168,6 +173,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     for (final t in [_beforeCheck, _tick, _quiet, _focusedFor, _darkHintFor, _messageFor]) {
       t?.cancel();
     }
+    _lockSub?.cancel();
+    _hideBars(false);
     final wasRecording = _recording || _starting;
     // Stops a video in progress (it's kept, encrypted) and frees the camera.
     VaultCamera.close().then((_) {
@@ -698,12 +705,27 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
   }
 
-  void _goDark() {
+  void _setDark(bool on) {
     _darkHintFor?.cancel();
-    _darkHintFor = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => _darkHint = false);
-    });
-    setState(() => _dark = _darkHint = true);
+    if (on) {
+      _darkHintFor = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => _darkHint = false);
+      });
+    }
+    setState(() => _dark = _darkHint = on);
+    _hideBars(on);
+  }
+
+  /// The phone's own bars would stay lit in the dark. They come back as they
+  /// are when the app starts, for the cover too: "edge to edge" would look
+  /// different on phones before Android 15.
+  void _hideBars(bool hide) {
+    if (hide == _barsHidden) return;
+    _barsHidden = hide;
+    unawaited((hide
+            ? SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
+            : SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: SystemUiOverlay.values))
+        .catchError((Object _) {}));
   }
 
   // ─── Settings ────────────────────────────────────────────────────
@@ -816,41 +838,94 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         LeftTone.last => Ui.alert,
       };
 
+  /// As high with everything in it as with nothing.
   Widget _top() {
     final left = _left;
-    return Row(children: [
-      _round('camera-close', Icons.close_rounded, 'Close camera', () => popVaultRoute(context)),
-      Expanded(
-        child: Center(
-          child: !_recording && left == null && !_before.on
-              ? const SizedBox.shrink()
-              : Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(color: _glass, borderRadius: BorderRadius.circular(20)),
-                  // Smaller rather than cut off, with large letters.
-                  child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    if (_recording) ...[
-                      Container(width: 9, height: 9, decoration: const BoxDecoration(color: Ui.alert, shape: BoxShape.circle)),
-                      const SizedBox(width: 8),
-                      Text(_elapsed, key: const Key('camera-timer'), style: Ui.data(color: Ui.ink, size: 14)),
-                      if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
-                    ],
-                    if (_before.on && !_recording) ...[
-                      const Icon(Icons.history_rounded, size: 15, color: Ui.signal),
-                      const SizedBox(width: 4),
-                      Text(Tx.xSBefore(_before.keeps.inSeconds), key: const Key('camera-before-on'), style: Ui.data(color: Ui.signal, size: 14)),
-                      if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
-                    ],
-                    if (left != null)
-                      Text(left.short(recording: _recording), key: const Key('camera-time-left'), style: Ui.data(color: _toneOf(left), size: 14)),
-                  ])),
-                ),
+    return SizedBox(
+      height: 52,
+      child: Row(children: [
+        _round('camera-close', Icons.close_rounded, 'Close camera', () => popVaultRoute(context)),
+        Expanded(
+          child: Center(
+            child: !_recording && left == null && !_before.on
+                ? const SizedBox.shrink()
+                : Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                    decoration: BoxDecoration(color: _glass, borderRadius: BorderRadius.circular(20)),
+                    // Smaller rather than cut off, with large letters.
+                    child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (_recording) ...[
+                        Container(width: 9, height: 9, decoration: const BoxDecoration(color: Ui.alert, shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Text(_elapsed, key: const Key('camera-timer'), style: Ui.data(color: Ui.ink, size: 14)),
+                        if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
+                      ],
+                      if (_before.on && !_recording) ...[
+                        const Icon(Icons.history_rounded, size: 15, color: Ui.signal),
+                        const SizedBox(width: 4),
+                        Text(Tx.xSBefore(_before.keeps.inSeconds), key: const Key('camera-before-on'), style: Ui.data(color: Ui.signal, size: 14)),
+                        if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
+                      ],
+                      if (left != null)
+                        Text(left.short(recording: _recording), key: const Key('camera-time-left'), style: Ui.data(color: _toneOf(left), size: 14)),
+                    ])),
+                  ),
+          ),
+        ),
+        if (_recording || _camera == null)
+          const SizedBox(width: 52)
+        else
+          _round('camera-settings', Icons.settings_rounded, 'Camera settings', _openPanel),
+      ]),
+    );
+  }
+
+  /// Between the top row and the buttons, over the picture: the zoom, and
+  /// what comes and goes. That takes no room, so nothing a thumb may be on
+  /// moves for it. It ends beside the zoom, however long it is.
+  Widget _over(CameraInfo? c) {
+    final zoom = c == null ? null : CameraZoom(c.offers), slides = zoom?.canZoom ?? false;
+    final beside = slides ? ZoomSlider.width + 8 : 0.0;
+    return Stack(children: [
+      if (zoom != null && slides)
+        Align(alignment: Alignment.centerRight, child: ZoomSlider(zoom: zoom, at: _zoom ?? 1, onZoom: _zoomTo)),
+      Positioned.fill(
+        right: beside,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ValueListenableBuilder<double?>(
+                valueListenable: _vault.videoProgress,
+                builder: (context, progress, _) => progress == null
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: LinearProgressIndicator(key: const Key('camera-moving'), value: progress, color: Ui.ink2, minHeight: 3),
+                      ),
+              ),
+              ValueListenableBuilder(valueListenable: _vault.waitingForRoom, builder: (context, waiting, _) => _notices(waiting)),
+            ]),
+          ),
         ),
       ),
-      if (_recording || _camera == null)
-        const SizedBox(width: 52)
-      else
-        _round('camera-settings', Icons.settings_rounded, 'Camera settings', _openPanel),
+      if (_held != null)
+        Positioned.fill(
+          right: beside,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: CameraButton(
+              key: const Key('camera-held'),
+              label: Tx.focusHeld,
+              onPressed: _letGo,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+                decoration: BoxDecoration(color: _glass, borderRadius: BorderRadius.circular(24)),
+                child: Text(Tx.focusHeld, style: Ui.button(color: Ui.signal)),
+              ),
+            ),
+          ),
+        ),
     ]);
   }
 
@@ -940,25 +1015,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final zoom = c == null ? null : CameraZoom(c.offers);
     final lens = zoom?.next(_zoom ?? 1, recording: _recording);
     return Column(mainAxisSize: MainAxisSize.min, children: [
-      if (_held != null)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: CameraButton(
-            key: const Key('camera-held'),
-            label: Tx.focusHeld,
-            onPressed: _letGo,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-              decoration: BoxDecoration(color: _glass, borderRadius: BorderRadius.circular(24)),
-              child: Text(Tx.focusHeld, style: Ui.button(color: Ui.signal)),
-            ),
-          ),
-        ),
       Row(children: [
         if (c?.hasFlash == true)
           _small('camera-light', _light ? Icons.flashlight_on_rounded : Icons.flashlight_off_rounded, 'Light', _toggleLight, on: _light),
-        if (lens != null) _small('camera-zoom', Icons.zoom_in_rounded, 'Zoom', _nextLens),
-        _small('camera-dark', Icons.dark_mode_outlined, Tx.dark, _goDark),
+        // Its place stays, when there is no lens to go to just now: Light and
+        // Dark would move otherwise.
+        if (zoom?.hasLenses ?? false)
+          lens == null ? const Spacer() : _small('camera-zoom', Icons.zoom_in_rounded, 'Zoom', _nextLens),
+        _small('camera-dark', Icons.dark_mode_outlined, Tx.dark, () => _setDark(true)),
       ]),
       const SizedBox(height: 10),
       Row(children: [
@@ -985,7 +1049,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             : _messageIsError
                 ? _message
                 : null;
-    void back() => setState(() => _dark = false);
+    void back() => _setDark(false);
     return PictureTouch(
       key: const Key('camera-darkness'),
       onTap: (_) => back(),
@@ -1009,7 +1073,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     return PopScope(
       canPop: !_panel && !_dark,
       onPopInvokedWithResult: (popped, _) {
-        if (!popped) setState(() => _panel = _dark = false);
+        if (popped) return;
+        setState(() => _panel = false);
+        if (_dark) _setDark(false);
       },
       child: Scaffold(
         backgroundColor: Colors.black,
@@ -1022,80 +1088,68 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             onZoom: (by) {
               if (!_dark && !_panel) _zoomTo(_zoomFrom * by);
             },
-            child: Stack(children: [
-              Positioned.fill(
-                child: SafeArea(
-                  bottom: false,
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: c != null
-                        ? _preview(c)
-                        : _message == null
-                            ? const Center(child: CircularProgressIndicator(color: Ui.ink2))
-                            : null,
-                  ),
-                ),
-              ),
-              SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
-                  child: Column(children: [
-                    _top(),
-                    ValueListenableBuilder<double?>(
-                      valueListenable: _vault.videoProgress,
-                      builder: (context, progress, _) => progress == null
-                          ? const SizedBox.shrink()
-                          : Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: LinearProgressIndicator(key: const Key('camera-moving'), value: progress, color: Ui.ink2, minHeight: 3),
-                            ),
+            child: Stack(fit: StackFit.expand, children: [
+              SameFrame(
+                hidden: _dark,
+                child: Stack(children: [
+                  Positioned.fill(
+                    child: SafeArea(
+                      bottom: false,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: c != null
+                            ? _preview(c)
+                            : _message == null
+                                ? const Center(child: CircularProgressIndicator(color: Ui.ink2))
+                                : null,
+                      ),
                     ),
-                    ValueListenableBuilder(valueListenable: _vault.waitingForRoom, builder: (context, waiting, _) => _notices(waiting)),
-                    Expanded(
-                      child: c != null && CameraZoom(c.offers).canZoom
-                          ? Align(
-                              alignment: Alignment.centerRight,
-                              child: ZoomSlider(zoom: CameraZoom(c.offers), at: _zoom ?? 1, onZoom: _zoomTo),
-                            )
-                          : const SizedBox.shrink(),
+                  ),
+                  SafeArea(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
+                      child: Column(children: [
+                        _top(),
+                        Expanded(child: _over(c)),
+                        const SizedBox(height: 10),
+                        _buttons(c),
+                      ]),
                     ),
-                    const SizedBox(height: 10),
-                    _buttons(c),
-                  ]),
-                ),
+                  ),
+                  if (_panel && c != null) ...[
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _panel = false),
+                      ),
+                    ),
+                    Align(
+                      alignment: Alignment.bottomCenter,
+                      child: CameraPanel(
+                        camera: c,
+                        quality: _quality,
+                        choices: _choices,
+                        left: _lefts,
+                        photos: _photoSizes,
+                        flash: _flash,
+                        brightness: _brightness,
+                        onQuality: _setQuality,
+                        onChoices: _setChoices,
+                        onSwitch: _switchCamera,
+                        onFlash: (mode) async {
+                          final set = await VaultCamera.flash(mode).catchError((Object _) => 'off');
+                          if (mounted) setState(() => _flash = set);
+                        },
+                        onBrightness: (steps) {
+                          setState(() => _brightness = steps);
+                          unawaited(VaultCamera.brightness(steps).catchError((Object _) => 0));
+                        },
+                        onDone: () => setState(() => _panel = false),
+                      ),
+                    ),
+                  ],
+                ]),
               ),
-              if (_panel && c != null) ...[
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() => _panel = false),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: CameraPanel(
-                    camera: c,
-                    quality: _quality,
-                    choices: _choices,
-                    left: _lefts,
-                    photos: _photoSizes,
-                    flash: _flash,
-                    brightness: _brightness,
-                    onQuality: _setQuality,
-                    onChoices: _setChoices,
-                    onSwitch: _switchCamera,
-                    onFlash: (mode) async {
-                      final set = await VaultCamera.flash(mode).catchError((Object _) => 'off');
-                      if (mounted) setState(() => _flash = set);
-                    },
-                    onBrightness: (steps) {
-                      setState(() => _brightness = steps);
-                      unawaited(VaultCamera.brightness(steps).catchError((Object _) => 0));
-                    },
-                    onDone: () => setState(() => _panel = false),
-                  ),
-                ),
-              ],
               if (_dark) Positioned.fill(child: _darkness()),
             ]),
           ),
@@ -1111,6 +1165,7 @@ class ZoomSlider extends StatefulWidget {
   final CameraZoom zoom;
   final double at;
   final ValueChanged<double> onZoom;
+  static const double width = 64;
   const ZoomSlider({super.key, required this.zoom, required this.at, required this.onZoom});
 
   @override
@@ -1136,7 +1191,7 @@ class _ZoomSliderState extends State<ZoomSlider> {
           onStart: () => _from = z.place(widget.at),
           onSlide: (up) => widget.onZoom(z.at(_from + up / way)),
           child: SizedBox(
-            width: 64,
+            width: ZoomSlider.width,
             child: Stack(clipBehavior: Clip.none, children: [
               Positioned(
                 right: 6,

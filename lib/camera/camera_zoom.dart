@@ -46,6 +46,9 @@ class CameraZoom {
     return next == null || (next.lens == null && (next.zoom - zoom).abs() < 0.01) ? null : next;
   }
 
+  /// There is more than one lens, of this camera or beside it.
+  bool get hasLenses => stops.length + offers.lenses.length > 1;
+
   /// "0.6", "1", "2.2", "34".
   static String label(double zoom) {
     if (zoom >= 9.95) return '${zoom.round()}';

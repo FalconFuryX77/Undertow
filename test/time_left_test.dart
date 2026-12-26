@@ -136,7 +136,7 @@ void main() {
       expect(s(10 * 3600), 'more than 10 h');
       expect(const TimeLeft(Duration(minutes: 34)).text(recording: false), 'Room for about 34 min');
       expect(const TimeLeft(Duration(minutes: 32)).text(recording: true), 'about 32 min left');
-      expect(const TimeLeft(Duration(minutes: 34)).short(recording: false), 'about 34 min');
+      expect(const TimeLeft(Duration(minutes: 34)).short(recording: false), 'about 34 min left');
       expect(const TimeLeft(Duration(minutes: 32)).short(recording: true), '32 min left');
       expect(const TimeLeft(Duration(seconds: 5)).short(recording: true), 'less than 10 s left');
     });

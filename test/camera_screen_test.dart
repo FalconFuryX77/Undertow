@@ -12,6 +12,7 @@ import 'package:gesture_unlock/camera/camera_choices.dart';
 import 'package:gesture_unlock/camera/camera_quality.dart';
 import 'package:gesture_unlock/camera/picture_touch.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
@@ -117,6 +118,9 @@ void main() {
   late Set<int> missing;
   late List<int> asked;
   late List<List<int>> buzzes;
+
+  /// What was asked of the phone's own bars.
+  late List<MethodCall> bars;
   const microphone = 7, place = 5;
 
   int count(String method) => calls.where((c) => c.method == method).length;
@@ -148,6 +152,11 @@ void main() {
     missing = {};
     asked = [];
     buzzes = [];
+    bars = [];
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method.startsWith('SystemChrome.setEnabledSystemUI')) bars.add(call);
+      return null;
+    });
     Map<String, Object?> level(int w, int h, int fps, int rate) =>
         {'width': w, 'height': h, 'fps': fps, 'bitRate': rate * 8, 'rate': rate, 'secondsLeft': 36000};
     offers = {
@@ -226,6 +235,7 @@ void main() {
 
   tearDown(() async {
     VaultRecorder.debugAvailable = null;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
     for (final c in ['app.media/camera', 'app.media/rec', 'flutter.baseflow.com/permissions/methods']) {
       messenger.setMockMethodCallHandler(MethodChannel(c), null);
     }
@@ -575,7 +585,206 @@ void main() {
     await t.pump(const Duration(seconds: 1));
   });
 
+  // ─── Nothing moves ───────────────────────────────────────────────
+
+  /// Where everything is that a thumb may be on.
+  Map<String, Rect> places(WidgetTester t) => {
+        for (final k in ['camera-close', 'camera-zoom-slider', 'camera-light', 'camera-zoom', 'camera-dark', 'camera-photo', 'camera-stop', 'camera-video'])
+          if (there(k)) k: t.getRect(key(k)),
+      };
+
+  for (final letters in [1.0, 2.0]) {
+    testWidgets('nothing a thumb may be on moves for what is said, with letters $letters times as large', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = letters;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await show(t);
+      await record(t);
+      final before = places(t);
+      expect(before.keys, containsAll(['camera-zoom-slider', 'camera-light', 'camera-zoom', 'camera-dark', 'camera-photo', 'camera-stop']));
+      final zoom = before['camera-zoom-slider']!;
+      void same(String when) {
+        expect(places(t), before, reason: when);
+        expect(t.takeException(), isNull, reason: when);
+      }
+
+      Rect said() => t.getRect(find.ancestor(of: key('camera-status'), matching: find.byType(Container)).first);
+
+      await t.tap(key('camera-photo'));
+      await until(t, () => find.text(Tx.photoSavedVideoGoesOn).evaluate().isNotEmpty, 'the photo is said to be saved');
+      same('a short message');
+      final short = said();
+      expect(short.right, lessThan(zoom.left));
+
+      photoFails = 'the camera took too long to answer and was asked to begin again, which it did not do either. ' * 2;
+      await t.tap(key('camera-photo'));
+      await until(t, () => said().height > short.height * 2, 'a long message');
+      same('a long message');
+      expect(said().right, lessThan(zoom.left), reason: 'however long: beside the zoom, never over it');
+
+      vault.videoProgress.value = .4;
+      await t.pump();
+      expect(there('camera-moving'), isTrue);
+      same('something moves in');
+      vault.videoProgress.value = null;
+
+      // A touch on the message is not one on the picture, and an error stays
+      // until something else is said.
+      photoFails = null;
+      await t.tap(key('camera-photo'));
+      await until(t, () => find.text(Tx.photoSavedVideoGoesOn).evaluate().isNotEmpty);
+      await t.pump(const Duration(seconds: 7));
+      await settle(t);
+      expect(there('camera-status'), isFalse);
+      same('the message is gone');
+      final hand = await t.startGesture(t.getRect(pictureOn).center + const Offset(-60, 40));
+      await t.pump(const Duration(seconds: 1));
+      await hand.up();
+      await settle(t);
+      expect(there('camera-held'), isTrue);
+      expect(t.getRect(key('camera-held')).right, lessThan(zoom.left));
+      same('the focus is held');
+      await done(t);
+    });
+  }
+
+  testWidgets('nor do Light and Dark when a video begins and the other lenses are out of reach', (t) async {
+    offers
+      ..['zoomMin'] = 1.0
+      ..['zoomMax'] = 8.0
+      ..['zoomStops'] = [1.0]
+      ..['lenses'] = [
+        {'id': '2', 'zoom': .6},
+      ];
+    await show(t);
+    Map<String, Rect> small() => {for (final MapEntry(:key, :value) in places(t).entries) if ({'camera-light', 'camera-dark', 'camera-zoom-slider'}.contains(key)) key: value};
+    final before = small();
+    await record(t);
+    expect(there('camera-zoom'), isFalse);
+    expect(small(), before);
+    // Zoomed in, there is a way back: in the same place.
+    await t.drag(key('camera-zoom-slider'), const Offset(0, -60));
+    await settle(t);
+    expect(there('camera-zoom'), isTrue);
+    expect(small(), before);
+    await done(t);
+  });
+
+  testWidgets('nor on a phone with one lens, when it is zoomed', (t) async {
+    offers
+      ..['zoomMin'] = 1.0
+      ..['zoomMax'] = 8.0
+      ..['zoomStops'] = [1.0];
+    await show(t);
+    await record(t);
+    final before = places(t);
+    await t.drag(key('camera-zoom-slider'), const Offset(0, -60));
+    await settle(t);
+    expect(last('zoom')['ratio'], greaterThan(1.1));
+    expect(places(t), before);
+    await done(t);
+  });
+
   group('Dark', () {
+    const hidden = 'SystemUiMode.immersiveSticky', back = ['SystemUiOverlay.top', 'SystemUiOverlay.bottom'];
+    List<Object?> asked() => [for (final b in bars) b.arguments];
+
+    testWidgets("hides the phone's bars too, and a tap or Back brings them back as they were", (t) async {
+      await show(t);
+      await record(t);
+      expect(bars, isEmpty);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      expect(asked(), [hidden]);
+      await t.pump(const Duration(seconds: 4));
+      await t.tapAt(middle(t));
+      await settle(t);
+      expect(asked(), [hidden, back]);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      await t.binding.handlePopRoute();
+      await settle(t);
+      expect(asked(), [hidden, back, hidden, back]);
+      await done(t);
+      expect(bars, hasLength(4), reason: 'nothing more to bring back');
+    });
+
+    testWidgets('and leaving the camera does', (t) async {
+      await show(t);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      rootNavigatorKey.currentState!.pop();
+      await settle(t);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byType(CameraScreen), findsNothing);
+      expect(asked(), [hidden, back]);
+      await done(t);
+    });
+
+    testWidgets('and a lock does, on screen', (t) async {
+      await show(t);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      await locked(t);
+      expect(asked(), [hidden, back]);
+      await t.pump();
+      expect(find.text('cover'), findsOneWidget);
+      expect(bars, hasLength(2));
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('and a lock does in the background, where the screen itself stays until the app is back', (t) async {
+      await show(t);
+      await t.tap(key('camera-dark'));
+      await t.pump();
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      await lockInBackground(t, unlock);
+      expect(find.byType(CameraScreen, skipOffstage: false), findsOneWidget);
+      expect(asked(), [hidden, back]);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(find.byType(CameraScreen, skipOffstage: false), findsNothing);
+      expect(bars, hasLength(2));
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    });
+
+    // A newer phone draws the app under its bars: hiding them, the edges to
+    // keep free are gone. On an older one the window grows by them.
+    for (final older in [false, true]) {
+      testWidgets('nothing moves for the bars ${older ? 'on an older phone' : 'on a newer phone'}', (t) async {
+        await show(t);
+        const dpr = 2.75;
+        void barsThere(bool there) {
+          t.view.physicalSize = Size(1080, older && there ? 2340 - 126 : 2340);
+          t.view.padding = there ? FakeViewPadding(top: 66, bottom: older ? 0 : 126) : FakeViewPadding.zero;
+          t.view.viewPadding = t.view.padding;
+        }
+
+        barsThere(true);
+        await t.pump();
+        await record(t);
+        final before = places(t), picture = t.getRect(pictureOn);
+        expect(before['camera-stop']!.bottom, lessThan((2340 - 126) / dpr));
+        await t.tap(key('camera-dark'));
+        await t.pump();
+        barsThere(false);
+        await t.pump();
+        expect(t.getRect(key('camera-darkness')), Offset.zero & const Size(1080, 2340) / dpr, reason: 'all of the screen, where the bars were too');
+        await t.tapAt(middle(t));
+        await t.pump();
+        expect(places(t), before, reason: 'the bars are not back yet');
+        expect(t.getRect(pictureOn), picture);
+        await t.pump(const Duration(milliseconds: 300));
+        barsThere(true);
+        await t.pump();
+        expect(places(t), before);
+        await t.pump(const Duration(seconds: 1));
+        expect(places(t), before);
+        await done(t);
+      });
+    }
+
     testWidgets('is black, the video goes on, and a tap only brings the picture back', (t) async {
       await show(t);
       await record(t);

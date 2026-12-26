@@ -149,8 +149,18 @@ One screen for photos and videos, without modes.
 - **A tap on the picture** starts a video, takes a photo or only focuses, as
   chosen. During a video it takes a photo, or focuses if that was chosen. It
   never ends one.
+- **Nothing a thumb may be on moves.** What is said, a progress bar and
+  "Focus held" lie over the picture and take no room; a long message ends
+  beside the zoom, not over it. The Zoom button keeps its place when there is
+  no lens to go to. On a phone with one lens there is no such button.
 - **Dark:** all black, and the recording goes on. A tap anywhere only brings
-  the picture back.
+  the picture back. The phone's status bar and navigation bar are hidden
+  meanwhile. They come back with the picture, when the camera is left, and at
+  a lock. What stays lit is Android's own green dot for a camera or microphone
+  in use (Android 12 and later), in the upper right corner: no app can hide it,
+  and the text in the dark says so for its first three seconds. The very first
+  time an app hides the navigation bar on a phone, Android may put its own hint
+  about it over the screen.
 - **Record as soon as the camera opens** (off at first): once there is a
   picture. It asks nothing by itself: without the microphone's permission it
   doesn't begin, and says so. Only at the first opening, not when the camera
@@ -160,6 +170,9 @@ One screen for photos and videos, without modes.
   level and photo size are also the capture keys'.
 - Where photos were taken is asked for after the first shot, when the screen
   was left alone for four seconds. That first shot therefore has no place.
+  Once it is allowed, the phone's location service is asked from the camera's
+  opening until it closes, every second, and Android may show its location
+  icon meanwhile. Without the permission it isn't asked.
 - During a video the phone's screen stays on, and the vault does not lock
   because nobody touches it. It locks as ever when the app is left.
 
@@ -214,7 +227,7 @@ It stops only for the phone's storage.
 | After, some of it waits | 1 of 3 parts is in the vault. 2 wait, encrypted, until it has more room: add storage pieces in Settings, or delete something. | yes |
 | In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** | yes, also on the camera before a video |
 
-At the top it is short ("about 34 min", "32 min left"). The whole sentence
+At the top it is short ("about 34 min left", "32 min left"). The whole sentence
 stands under it once there is something to say: storage almost full, or none.
 
 **Make room** opens a small sheet, the same in every

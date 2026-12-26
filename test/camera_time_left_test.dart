@@ -170,7 +170,7 @@ void main() {
   testWidgets('before and during a video: what the vault can take, as an estimate', (t) async {
     vault.free = 800 * rate;
     await show(t);
-    expect((short(t), said(t)), ('about 13 min', null));
+    expect((short(t), said(t)), ('about 13 min left', null));
     expect(colour(t), Ui.ink);
 
     await record(t);
@@ -199,7 +199,7 @@ void main() {
   testWidgets("or what the phone's storage lasts for, said in the same words", (t) async {
     vault.free = 1 << 40;
     await show(t);
-    expect((short(t), said(t)), ('about 31 min', null));
+    expect((short(t), said(t)), ('about 31 min left', null));
     await done(t);
   });
 
