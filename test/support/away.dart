@@ -7,7 +7,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gesture_unlock/navigation/cover_layer.dart';
+import 'package:gesture_unlock/cover/cover_layer.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';

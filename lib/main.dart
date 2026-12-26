@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'dart:async';
-import 'navigation/cover_layer.dart';
+import 'cover/cover_layer.dart';
 import 'navigation/vault_routes.dart';
 import 'theme/ui.dart';
 import 'package:provider/provider.dart';

@@ -37,10 +37,7 @@ DateTime Function() coverClock = DateTime.now;
 /// The strip is the same in both cases, and its taps never show anything:
 /// no ripple, no sound, no vibration, no change on screen.
 class GalleryHomeScreen extends StatefulWidget {
-  /// Drawn over a vault that a restore keeps open (CoverLayer). An unlock
-  /// takes it away, and the app's own cover opens what was unlocked.
-  final bool overVault;
-  const GalleryHomeScreen({super.key, this.overVault = false});
+  const GalleryHomeScreen({super.key});
 
   @override
   State<GalleryHomeScreen> createState() => _GalleryHomeScreenState();
@@ -70,7 +67,7 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
     _settings.addListener(_onSettings);
     if (!_settings.loaded) unawaited(_settings.load());
     _unlockSub = context.read<UnlockProvider>().onVaultUnlocked.listen((_) {
-      if (!mounted || widget.overVault) return;
+      if (!mounted) return;
       final nav = Navigator.of(context);
       nav.popUntil((route) => route.isFirst);
       openVaultHome(nav, open: context.read<VaultService>().isUnlocked);

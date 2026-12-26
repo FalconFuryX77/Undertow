@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../cover/gallery_home_screen.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/security_channel_service.dart';
-import 'vault_routes.dart';
+import 'gallery_home_screen.dart';
 
 /// Draws the cover over the app's own screens ([child]) while a restore
 /// keeps the vault open under it ([UnlockProvider.coverUp]).
@@ -36,7 +36,7 @@ class CoverLayer extends StatelessWidget {
                   observers: [coverRoutes],
                   onGenerateRoute: (settings) => MaterialPageRoute<void>(
                     settings: settings,
-                    builder: (_) => const GalleryHomeScreen(overVault: true),
+                    builder: (_) => const GalleryHomeScreen(),
                   ),
                 ),
               ),
