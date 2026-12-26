@@ -80,10 +80,9 @@ levels, no raw, and no word that a gallery's camera would not have.
 - **Free space.** Moving a part in needs its size a second time. Recording
   stops by itself, and is kept, when what is free falls below the largest
   part plus 300 MB. Until now a whole recording was needed twice.
-- **Room in the vault.** Without storage pieces the vault holds 3 GB: about 3
-  minutes of Best. A part that doesn't fit is not lost; it waits, encrypted,
-  and the app says that the vault needs more room. While parts wait, Android
-  shows the app larger than the 4 GB it otherwise stays under.
+- **Room in the vault.** Without storage pieces the vault holds 3 GB: at most
+  3 minutes of Best, 15 of High, 47 of Standard, less what is in it. A part
+  that doesn't fit is not lost; it waits, encrypted. See section 3.1.
 - **Write speed.** Best is 15 MB a second, encrypted and flushed to the flash
   four times a second. Writing gets its own thread and a queue of at most
   64 MB, so that one slow flush costs no pictures. If the queue is full,
@@ -91,8 +90,43 @@ levels, no raw, and no word that a gallery's camera would not have.
 - **Heat.** From Android's "severe" the screen says the phone is getting hot
   and names a lower level. The app doesn't stop: every second is already
   stored, and if Android takes the camera away the file is finished and kept.
-- **The screen shows** time recorded, time left at this level (from free
-  space), and a warning for the last two minutes.
+
+### 3.1 The true time left (a proposal: the wording is the user's to decide)
+
+**One number, the smaller of two:** until the phone's storage is too full to
+go on, and until the vault can't take what is being recorded. The vault's own
+room is what is free in it plus what it may still grow by, storage pieces
+included. The number never promises time that would end up outside the vault.
+
+A recording **does not stop** when the vault is full. Losing what is
+happening is worse than letting it wait, encrypted, in the app's storage.
+It stops only for the phone's storage.
+
+| When | The screen says |
+|---|---|
+| Before, for each level | Room for 3 min |
+| Before, under a minute | Room for 40 s (amber) |
+| Before, the vault is full | No room in the vault. What you record is kept, encrypted, and moves in when there is room. **[Make room]** |
+| During | 02:14 · 1:06 left (amber for the last two minutes) |
+| During, once the vault can't take it | 03:31 · waits for room · 31 min left |
+| The phone's storage ends it | The phone's storage is full. The video ended here and is kept. |
+| After, all of it is in | Video saved to the vault. / Video saved to the vault, in 3 parts. |
+| After, some of it waits | 1 of 3 parts is in the vault. 2 wait, encrypted, until it has more room. **[Make room]** |
+| In the vault, while something waits | 2 recordings wait for room (3.4 GB). **[Make room]** |
+
+*Make room* opens Storage pieces. What waits moves in by itself: when a
+piece is added, when something is deleted, at the next unlock. A photo that
+finds no room waits in the same way.
+
+**In a decoy the number says something.** A decoy that holds little and yet
+has "room for 40 s" shows that something else takes the space. The screen
+therefore gives the number without saying whether the phone or the vault is
+the limit, and names the vault only once it is full. That does not hide it
+from somebody who compares it with the phone's free space. Settings, Storage
+pieces, already shows the file's full size in every vault, and an import that
+doesn't fit already says so. The other way: no number before a recording,
+only the sentence once the vault is full. That gives away less, and the user
+learns of the limit only when it is reached.
 
 **Nothing readable reaches the storage.** Video, sound and DNG go from memory
 into the waiting file, sealed to the vault's public key; a JPEG stays in
