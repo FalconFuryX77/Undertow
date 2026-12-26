@@ -19,10 +19,7 @@ void openVaultHome(NavigatorState nav, {required bool open}) {
 /// Setup, a restore or a move in has ended: the cover takes the place of
 /// everything on [nav], with the vault over it if it is still open.
 void openAfterSetup(NavigatorState nav, {required bool open}) {
-  nav.pushAndRemoveUntil(
-    MaterialPageRoute<void>(builder: (_) => const GalleryHomeScreen()),
-    (_) => false,
-  );
+  nav.pushAndRemoveUntil(_CoverAtOnce(), (_) => false);
   openVaultHome(nav, open: open);
 }
 
@@ -31,4 +28,13 @@ void openAfterSetup(NavigatorState nav, {required bool open}) {
 void coverAfterSetup() {
   final nav = rootNavigatorKey.currentState;
   if (nav != null) openAfterSetup(nav, open: false);
+}
+
+/// The cover, there without a transition. While it slid in, what it takes the
+/// place of would still be on screen under it, also after a lock.
+class _CoverAtOnce extends MaterialPageRoute<void> {
+  _CoverAtOnce() : super(builder: (_) => const GalleryHomeScreen());
+
+  @override
+  Duration get transitionDuration => Duration.zero;
 }

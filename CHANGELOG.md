@@ -26,6 +26,15 @@ Security-relevant changes are marked **security**.
   A restore still gets the cover instead of a lock.
 - A message of the vault that was on screen at a lock slid out over the
   cover. It now goes at once.
+- **security** If the vault locked just after a sheet, a dialog or a screen
+  of it was closed, the vault stayed on screen until that had finished
+  closing: up to half a second. If it locked while it was opening, its
+  "Add" button stayed on the cover. Right after setup or a move in, the
+  screen of that was seen under the cover sliding in. Now a lock ends all of
+  that at once, and the next thing drawn is the cover. (By their code,
+  released versions have this too: v2.1.0 to v3.2.1, the button since
+  v3.0.0.) One case is left: a lock while setup is still waiting for a
+  server. Setup then stays on screen until the app's process has ended.
 - Tried on an emulator (Android 16): coming back after Home, after the
   screen was off, from the file picker and from a permission question, and
   after Android had frozen the app. An emulator doesn't really sleep; a
