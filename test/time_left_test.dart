@@ -138,12 +138,49 @@ void main() {
       expect(const TimeLeft(Duration(seconds: 70)).text(recording: true), 'about 1 min left');
     });
 
-    test('stands out when it is short', () {
-      const t = TimeLeft(Duration(seconds: 90));
-      expect(t.soon(recording: true), isTrue);
-      expect(t.soon(recording: false), isFalse);
-      expect(const TimeLeft(Duration(seconds: 59)).soon(recording: false), isTrue);
-      expect(const TimeLeft(Duration(hours: 1), vaultFull: true).soon(recording: false), isTrue);
+    test('warns early enough to make room, and once more at the end', () {
+      LeftTone tone(int seconds, bool recording, {bool vaultFull = false}) =>
+          TimeLeft(Duration(seconds: seconds), vaultFull: vaultFull).tone(recording: recording);
+      expect([tone(600, false), tone(599, false), tone(60, false), tone(59, false)],
+          [LeftTone.plenty, LeftTone.soon, LeftTone.soon, LeftTone.last]);
+      expect([tone(300, true), tone(299, true), tone(60, true), tone(59, true)],
+          [LeftTone.plenty, LeftTone.soon, LeftTone.soon, LeftTone.last]);
+      expect(tone(3600, false, vaultFull: true), LeftTone.soon);
+      expect(tone(3600, true, vaultFull: true), LeftTone.soon);
+
+      String s(int seconds, bool recording, {bool vaultFull = false}) =>
+          TimeLeft(Duration(seconds: seconds), vaultFull: vaultFull).text(recording: recording);
+      expect(s(599, false), 'Storage almost full · room for about 9 min');
+      expect(s(299, true), 'Storage almost full · about 4 min left');
+      expect(s(300, true), 'about 5 min left');
+      expect(s(299, true, vaultFull: true), 'Storage almost full · waits for room · about 4 min left');
+      expect(s(9, false), "The phone's storage is too full for a video.");
+    });
+
+    test('says the same whether it is the phone or the vault that is almost full', () {
+      final vault = of(free: 200 * mb), phone = of(free: 9 * gb, phone: 200);
+      for (final recording in [true, false]) {
+        expect(vault.text(recording: recording), startsWith('Storage almost full'));
+        expect(phone.text(recording: recording), vault.text(recording: recording));
+        expect(phone.tone(recording: recording), vault.tone(recording: recording));
+      }
+    });
+
+    test('a video is not begun with no storage for it, whatever the vault has', () {
+      expect(of(free: 9 * gb, phone: 10).canRecord, isTrue);
+      expect(of(free: 9 * gb, phone: 9).canRecord, isFalse);
+      expect(of(free: 5 * mb, phone: 3600).canRecord, isTrue, reason: 'it goes on outside the vault');
+      expect(of(free: 0, phone: 9).canRecord, isFalse);
+    });
+
+    // The same numbers as in CameraPlanTest.kt: both sides count alike.
+    test("how long the phone's storage lasts", () {
+      int s(int free, int rate) => TimeLeft.phoneLasts(free: free, rate: rate).inSeconds;
+      expect(s(300 * mb, 1000000), 0);
+      expect(s(300 * mb + 200000000, 1000000), 100, reason: 'twice: to move it in');
+      expect(s(300 * mb + 4000000000, 1000000), 2000);
+      expect(s(300 * mb + 9000000000, 1000000), 7000, reason: 'in parts, only the largest is needed twice');
+      expect(s(9 * gb, 0), 0);
     });
   });
 }

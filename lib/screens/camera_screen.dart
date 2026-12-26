@@ -162,7 +162,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     try {
       final now = await _vault.roomNow();
       if (!mounted || now == null || _recording || !_video || !identical(_camera, c)) return;
-      setState(() => _left = TimeLeft.of(rate: v.rate, phone: v.left, room: now.room, phoneFree: now.phoneFree));
+      final free = now.phoneFree;
+      // (What the camera said of it was true when it was opened.)
+      final phone = free == null ? v.left : TimeLeft.phoneLasts(free: free, rate: v.rate);
+      setState(() => _left = TimeLeft.of(rate: v.rate, phone: phone, room: now.room, phoneFree: free));
     } catch (e) {
       debugPrint('no time left to show: $e');
     }
@@ -238,7 +241,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       // (The bytes arrive read-only from the platform channel, so they
       // can't be wiped here; the vault copy is encrypted at once.)
       if (await _vault.importPhoto(p.data) == null) {
-        _say(Tx.noRoomItWaits, error: true);
+        _say(_vault.waitingForRoom.value.forPhone ? Tx.phoneFullItWaits : Tx.noRoomItWaits, error: true);
         return;
       }
       _saved++;
@@ -257,6 +260,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (session == null) return;
     setState(() => _busy = true);
     try {
+      final rate = _camera?.offers.videoLevels[CameraQuality.standard.video]?.rate, free = await _vault.phoneFree();
+      if (rate != null && free != null) {
+        final phone = TimeLeft.phoneLasts(free: free, rate: rate);
+        if (!TimeLeft(phone).canRecord) {
+          if (mounted) setState(() => _left = TimeLeft(phone)); // says so
+          return;
+        }
+      }
       final mic = await ensurePermission(context, Permission.microphone);
       final pub = await RecordingKeys.publicKey(session);
       final started = await VaultCamera.startVideo(pub, audio: mic);
@@ -297,7 +308,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       // Of this video only: others may wait as well.
       final parts = r?.ids.length ?? 1, waits = _vault.waitingOf(r?.ids ?? const []);
       if (waits > 0 && waits == parts) {
-        _say(Tx.noRoomItWaits, error: true);
+        _say(_vault.waitingForRoom.value.forPhone ? Tx.phoneFullItWaits : Tx.noRoomItWaits, error: true);
         return;
       }
       if (moved == 0) {
@@ -307,7 +318,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _saved++;
       if (waits > 0) {
         final there = parts - waits;
-        _say(Tx.noRoomRestWaits(there, parts, there == 1 ? 'is' : 'are', waits == 1 ? Tx.oneWaits : Tx.xWait(waits)), error: true);
+        final rest = _vault.waitingForRoom.value.forPhone ? Tx.phoneFullRestWaits : Tx.noRoomRestWaits;
+        _say(rest(there, parts, there == 1 ? 'is' : 'are', waits == 1 ? Tx.oneWaits : Tx.xWait(waits)), error: true);
         return;
       }
       _say(
@@ -470,7 +482,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                     left.text(recording: _recording),
                     key: const Key('camera-time-left'),
                     textAlign: TextAlign.center,
-                    style: AppFonts.ui(fontSize: 12, color: left.soon(recording: _recording) ? Ui.signal : Ui.ink2),
+                    style: AppFonts.ui(
+                      fontSize: 12,
+                      color: switch (left.tone(recording: _recording)) {
+                        LeftTone.plenty => Ui.ink2,
+                        LeftTone.soon => Ui.signal,
+                        LeftTone.last => Ui.alert,
+                      },
+                    ),
                   ),
                 ),
               Row(

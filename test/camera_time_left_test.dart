@@ -17,6 +17,7 @@ import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
+import 'package:gesture_unlock/theme/ui.dart';
 import 'package:provider/provider.dart';
 
 import 'support/away.dart';
@@ -26,12 +27,15 @@ import 'support/pins.dart';
 class Vault extends VaultProvider {
   Vault({required super.vaultService});
   int free = 0;
+  int? phone;
   int moved = 1;
   Set<String> waits = {};
 
   @override
   Future<({VaultRoom room, int? phoneFree})?> roomNow() async =>
-      (room: VaultRoom(free: free, steps: 0, stepBytes: 1, cost: (n) => n), phoneFree: 1 << 40);
+      (room: VaultRoom(free: free, steps: 0, stepBytes: 1, cost: (n) => n), phoneFree: phone);
+  @override
+  Future<int?> phoneFree() async => phone;
   @override
   Future<int> importRecordings({bool startedHere = false}) async => moved;
   @override
@@ -47,7 +51,7 @@ void main() {
   late Vault vault;
   late Map<String, Object?> status;
   late Map<String, Object?> result;
-  var stops = 0;
+  var stops = 0, starts = 0;
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   setUp(() async {
@@ -64,7 +68,7 @@ void main() {
       afterLock: () async {},
     );
     vault = Vault(vaultService: service);
-    stops = 0;
+    stops = starts = 0;
     status = {'recording': true, 'secondsLeft': 1860, 'bytes': 0, 'rate': rate, 'part': 1};
     result = {'id': 'v1', 'ids': ['v1'], 'durationMs': 5000};
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'), (call) async {
@@ -79,6 +83,7 @@ void main() {
             },
           };
         case 'startVideo':
+          starts++;
           return {'id': 'v1', 'audio': true};
         case 'videoStatus':
           return status;
@@ -120,6 +125,7 @@ void main() {
   final line = find.byKey(const Key('camera-time-left'));
   final shutter = find.byKey(const Key('camera-shutter'));
   String said(WidgetTester t) => t.widget<Text>(line).data!;
+  Color? colour(WidgetTester t) => t.widget<Text>(line).style!.color;
 
   Future<void> show(WidgetTester t) async {
     await t.runAsync(() async {
@@ -158,19 +164,26 @@ void main() {
   }
 
   testWidgets('before and during a video: what the vault can take, as an estimate', (t) async {
-    vault.free = 200 * rate;
+    vault.free = 800 * rate;
     await show(t);
-    expect(said(t), 'Room for about 3 min');
+    expect(said(t), 'Room for about 13 min');
+    expect(colour(t), Ui.ink2);
 
     await record(t);
     status['bytes'] = 20 * rate;
     await t.pump(const Duration(seconds: 1));
-    await until(t, () => line.evaluate().isNotEmpty && said(t) == 'about 3 min left');
-    status['bytes'] = 110 * rate;
+    await until(t, () => line.evaluate().isNotEmpty && said(t) == 'about 13 min left');
+    // Early enough to act on it, and once more at the end.
+    status['bytes'] = 510 * rate;
     await t.pump(const Duration(seconds: 1));
-    await until(t, () => said(t) == 'about 1 min left');
+    await until(t, () => said(t) == 'Storage almost full · about 4 min left');
+    expect(colour(t), Ui.signal);
+    status['bytes'] = 750 * rate;
+    await t.pump(const Duration(seconds: 1));
+    await until(t, () => said(t) == 'Storage almost full · about 50 s left');
+    expect(colour(t), Ui.alert);
     // Full: it goes on, and says so.
-    status['bytes'] = 210 * rate;
+    status['bytes'] = 810 * rate;
     await t.pump(const Duration(seconds: 1));
     await until(t, () => said(t) == 'waits for room · about 31 min left');
     expect(stops, 0);
@@ -185,6 +198,22 @@ void main() {
     await until(t, () => line.evaluate().isEmpty);
     await t.pump(const Duration(seconds: 1));
     expect(line, findsNothing, reason: 'nor does it stay when photos are chosen again');
+    await done(t);
+  });
+
+  testWidgets('with the phone too full for a video, it warns before, and begins none', (t) async {
+    vault
+      ..free = 1 << 40
+      ..phone = 300 * 1024 * 1024 + 2 * 400 * rate;
+    await show(t);
+    expect(said(t), 'Storage almost full · room for about 6 min');
+    vault.phone = 300 * 1024 * 1024 + 2 * 9 * rate;
+    await t.tap(shutter);
+    await until(t, () => said(t) == "The phone's storage is too full for a video.");
+    expect(starts, 0);
+    vault.phone = 300 * 1024 * 1024 + 2 * 11 * rate;
+    await record(t);
+    expect(starts, 1);
     await done(t);
   });
 

@@ -1,8 +1,8 @@
 import 'dart:math';
 
 /// What a vault can still take, at one moment: what is free in its own
-/// space, and what the container may still grow by, in whole steps, with
-/// the storage pieces it has. Growing also takes storage from the phone.
+/// space, and what the container may still grow by, in the smallest steps,
+/// with the storage pieces it has. Growing also takes storage from the phone.
 class VaultRoom {
   /// Bytes of files that fit without growing.
   final int free;

@@ -29,7 +29,11 @@ class PreviewTooLargeException implements Exception {
 class WaitingForRoom {
   final int count;
   final int bytes;
-  const WaitingForRoom(this.count, this.bytes);
+
+  /// The phone's storage is what they (or one of them) lack: more storage
+  /// pieces would not help.
+  final bool forPhone;
+  const WaitingForRoom(this.count, this.bytes, {this.forPhone = false});
   static const none = WaitingForRoom(0, 0);
 }
 
@@ -230,6 +234,9 @@ class VaultProvider extends ChangeNotifier {
   final ValueNotifier<WaitingForRoom> waitingForRoom = ValueNotifier(WaitingForRoom.none);
   Map<String, int> _waiting = const {};
 
+  /// Those of them that would fit if the phone had more storage free.
+  final Set<String> _forPhone = {};
+
   /// Every staged file seen since the vault was opened: whether the open
   /// vault recorded it. One that arrived while it was locked still did so
   /// when it moves in later, for want of room now.
@@ -247,7 +254,9 @@ class VaultProvider extends ChangeNotifier {
 
   void _setWaiting(Map<String, int> waiting) {
     _waiting = waiting;
-    waitingForRoom.value = WaitingForRoom(waiting.length, waiting.values.fold(0, (a, b) => a + b));
+    _forPhone.retainWhere(waiting.containsKey);
+    waitingForRoom.value =
+        WaitingForRoom(waiting.length, waiting.values.fold(0, (a, b) => a + b), forPhone: _forPhone.isNotEmpty);
   }
 
   /// How many of the staged files [ids] wait for room in the open vault.
@@ -258,8 +267,11 @@ class VaultProvider extends ChangeNotifier {
   Future<({VaultRoom room, int? phoneFree})?> roomNow() async {
     final session = _vault.session;
     if (session == null) return null;
-    return (room: await session.room(), phoneFree: await _vault.crypto.phoneFree?.call());
+    return (room: await session.room(), phoneFree: await phoneFree());
   }
+
+  /// The phone's free storage, in bytes (null: not known).
+  Future<int?> phoneFree() async => _vault.crypto.phoneFree?.call();
 
   /// The vault may have more room now: what waits for it tries again. By
   /// itself after every change in the vault (something was deleted, or is
@@ -334,8 +346,14 @@ class VaultProvider extends ChangeNotifier {
         var needs = const <RecordingKeyPair>[];
         // Opening a video reads all of it, gigabytes: not if it can't fit.
         // (In the vault it may be a little smaller than it is here.)
-        Future<bool> fits() async =>
-            (await session.room()).fits(p.size - p.size ~/ 16 - (1 << 20), await _vault.crypto.phoneFree?.call());
+        Future<bool> fits() async {
+          final room = await session.room(), atLeast = p.size - p.size ~/ 16 - (1 << 20);
+          if (room.fits(atLeast, await phoneFree())) return true;
+          if (room.fits(atLeast, null)) _forPhone.add(p.id);
+          return false;
+        }
+
+        _forPhone.remove(p.id);
         // One bad file must not hold up the rest.
         try {
           if (only != null && !await fits()) {
@@ -422,7 +440,10 @@ class VaultProvider extends ChangeNotifier {
         } on NeedsMoreShellsException {
           waiting[p.id] = p.size;
         } catch (e) {
-          if (phoneIsFull(e)) waiting[p.id] = p.size;
+          if (phoneIsFull(e)) {
+            waiting[p.id] = p.size;
+            _forPhone.add(p.id);
+          }
           debugPrint('recording ${p.id} not imported: $e');
         } finally {
           waitingKeys.addAll([for (final k in needs) base64.encode(k.pub)]);
@@ -555,6 +576,7 @@ class VaultProvider extends ChangeNotifier {
       final id = await VaultRecorder.keepPhoto(await RecordingKeys.publicKey(session), jpeg, now);
       if (identical(_vault.session, session)) {
         _startedHereIn(session)[id] = true;
+        if (phoneIsFull(e)) _forPhone.add(id);
         _setWaiting({..._waiting, id: jpeg.length});
       }
       return null;

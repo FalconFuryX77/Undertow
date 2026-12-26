@@ -109,9 +109,12 @@ It stops only for the phone's storage.
 
 | When | The screen says | Built |
 |---|---|---|
-| Before | Room for about 3 min (amber under a minute) | yes, for the level in use |
+| Before | Room for about 34 min | yes, for the level in use |
+| Before, under 10 minutes | Storage almost full · room for about 8 min (amber; red under one minute) | yes |
+| Before, under 10 seconds on the phone | The phone's storage is too full for a video. (None is begun.) | yes |
 | Before, the vault is full | No room in the vault. What you record is kept, encrypted, and moves in when there is room. | yes |
-| During | about 1 min left (amber for the last two minutes) | yes |
+| During | about 32 min left | yes |
+| During, under 5 minutes | Storage almost full · about 4 min left (amber; red under one minute) | yes |
 | During, once the vault can't take it | waits for room · about 31 min left | yes |
 | The phone's storage ends it | The phone's storage is full. The video ended here and is kept. | yes |
 | After, all of it is in | Video saved to the vault. / Video saved to the vault, in 3 parts. | yes |

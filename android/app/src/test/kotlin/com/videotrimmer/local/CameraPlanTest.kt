@@ -117,6 +117,10 @@ class CameraPlanTest {
         assertTrue(RecordingRoom.mustStop(999 + spare, 1000))
         assertEquals(0, RecordingRoom.secondsLeft(spare, 0, 0, 10))
         assertEquals(Long.MAX_VALUE, RecordingRoom.secondsLeft(spare, 0, 0, 0))
+        // The same numbers as in time_left_test.dart: both sides count alike.
+        assertEquals(100, RecordingRoom.secondsLeft(spare + 200_000_000, 0, 0, 1_000_000))
+        assertEquals(2000, RecordingRoom.secondsLeft(spare + 4_000_000_000, 0, 0, 1_000_000))
+        assertEquals(7000, RecordingRoom.secondsLeft(spare + 9_000_000_000, 0, 0, 1_000_000))
 
         // Against writing it out, second by second.
         for (part in listOf(400L, 1000L)) for (free in listOf(0L, 100L, 999L, 5000L, 40_000L)) {

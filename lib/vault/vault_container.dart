@@ -165,7 +165,15 @@ class KeptCopy {
 class VaultCrypto {
   final DeviceBinding binding;
   final KdfParams pinParams;
+
+  /// The container grows by whole steps of so many chunks, so that its size
+  /// says nothing about the import behind it.
   final int growChunks;
+
+  /// Where the phone, or the storage pieces, have too little for that: by
+  /// half steps, quarter steps, and so on, down to this. A file isn't
+  /// refused while there is room for it.
+  int get leastGrowChunks => max(1, growChunks ~/ 16);
 
   /// Batched chunk sealing/opening and random fill (native on Android).
   final BulkCrypto bulk;
@@ -1268,8 +1276,7 @@ class VaultSession {
         for (var c = 1; c < total; c++) {
           if (allowed(c)) free++;
         }
-        final step = _crypto.growChunks * ContainerLayout.chunkSize;
-        final growth = _store?.roomLeft ?? PieceStore.header + _crypto.pieceSizes.fill - len;
+        final step = _crypto.leastGrowChunks * ContainerLayout.chunkSize;
         // An index is written anew, beside the old one, with every change.
         for (final v in root.selfAndDescendants) {
           free -= v.indexExtents.fold(2, (n, e) => n + e.length);
@@ -1277,8 +1284,8 @@ class VaultSession {
         final store = _store;
         return VaultRoom(
           free: free * ContainerLayout.chunkPayload,
-          steps: max(0, growth) ~/ step,
-          stepBytes: _crypto.growChunks * ContainerLayout.chunkPayload,
+          steps: _growthLeft(len) ~/ step,
+          stepBytes: _crypto.leastGrowChunks * ContainerLayout.chunkPayload,
           cost: (n) => store?.costOfGrowing(len, n * step) ?? n * step,
         );
       });
@@ -2319,10 +2326,7 @@ class VaultSession {
         if (mayUse(c)) desired.add(c);
       }
       if (desired.length < own.length) {
-        final step = _crypto.growChunks;
-        final grow = max(1, ((own.length - desired.length) + step - 1) ~/ step) * step;
-        await _fillRandom(total * ContainerLayout.chunkSize, grow * ContainerLayout.chunkSize);
-        await _raf.flush();
+        await _grow(total, own.length - desired.length);
         v.index.grownFrom ??= total;
         continue;
       }
@@ -3032,27 +3036,37 @@ class VaultSession {
         return picked;
       }
 
-      // Always grow by whole steps, so the file size says nothing about the
-      // size of the import that triggered it.
-      final step = _crypto.growChunks;
-      final grow = max(1, ((n - picked.length) + step - 1) ~/ step) * step;
-      await _checkPhoneHas(grow * ContainerLayout.chunkSize);
-      await _fillRandom(
-        total * ContainerLayout.chunkSize,
-        grow * ContainerLayout.chunkSize,
-      );
-      await _raf.flush();
+      await _grow(total, n - picked.length);
       // The new space is this vault's own (see VaultIndex.grownFrom).
       root.index.grownFrom ??= total;
     }
   }
 
-  /// Before the container grows by [bytes]: half a step would fill the
-  /// phone and be of no use.
-  Future<void> _checkPhoneHas(int bytes) async {
+  /// What the container may still grow by, in bytes, with the pieces it has.
+  int _growthLeft(int length) => max(0, _store?.roomLeft ?? PieceStore.header + _crypto.pieceSizes.fill - length);
+
+  /// Grows the container, of [total] chunks now, by [needed] chunks at
+  /// least: by whole steps ([VaultCrypto.growChunks]), or where there isn't
+  /// that much, by the largest part of a step there is room for. Looked at
+  /// beforehand: a step half written would fill the phone and be of no use.
+  Future<void> _grow(int total, int needed) async {
+    final length = total * ContainerLayout.chunkSize;
     final free = await _crypto.phoneFree?.call();
-    if (free == null) return;
-    if ((_store?.costOfGrowing(await _raf.length(), bytes) ?? bytes) + VaultRoom.spareBytes > free) throw const PhoneFullException();
+    final left = _growthLeft(length), least = _crypto.leastGrowChunks;
+    var step = _crypto.growChunks;
+    while (true) {
+      final bytes = max(1, (needed + step - 1) ~/ step) * step * ContainerLayout.chunkSize;
+      final phoneHasIt = free == null || (_store?.costOfGrowing(length, bytes) ?? bytes) + VaultRoom.spareBytes <= free;
+      // Too large for the pieces, even so: refused there, with how many more
+      // it takes.
+      if ((phoneHasIt && bytes <= left) || (step <= least && bytes > left)) {
+        await _fillRandom(length, bytes);
+        await _raf.flush();
+        return;
+      }
+      if (step <= least) throw const PhoneFullException();
+      step = max(least, step ~/ 2);
+    }
   }
 
   // ─── Internals: raw IO ──────────────────────────────────────────

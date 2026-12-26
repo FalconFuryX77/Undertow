@@ -260,13 +260,13 @@ void main() {
       }
       await session().attachShells([0, 1, 2, 3]);
       final costs = <int>{};
-      const step = 4 * 64 * 1024;
+      const chunk = 64 * 1024, step = 4 * chunk;
       for (var i = 0; (await session().room()).steps > 0; i++) {
         final room = await session().room(), before = onPhone(), size = await session().capacityBytes;
         await session().importBytes(noise(200000, i), item('f$i'));
-        final grown = (await session().capacityBytes - size) ~/ step;
-        expect(onPhone() - before, room.cost(grown), reason: '$i: $grown steps');
-        if (grown == 1) costs.add(onPhone() - before);
+        final grown = (await session().capacityBytes - size) ~/ chunk;
+        expect(onPhone() - before, room.cost(grown), reason: '$i: $grown chunks');
+        if (grown == 4) costs.add(onPhone() - before);
       }
       expect(costs, containsAll(<int>[step, 3 * step]), reason: 'in the main piece; in the first storage piece');
     });
@@ -294,6 +294,7 @@ void main() {
     expect(titles(), ['$video (part 3).mp4', '$video.mp4']);
     expect(rec.staged.keys, ['p2', 'other']);
     expect(waits(), (1, 4 * mb), reason: 'another vault\'s is not counted');
+    expect(provider.waitingForRoom.value.forPhone, isFalse, reason: 'the vault itself is full');
     expect(rec.opened, isNot(contains('p2')), reason: 'all of it would be read for nothing');
   });
 
@@ -500,6 +501,7 @@ void main() {
       expect(await provider.importPhoto(jpeg), isNull);
       expect(rec.staged.values.single.data, jpeg);
       expect(waits(), (1, jpeg.length));
+      expect(provider.waitingForRoom.value.forPhone, isTrue, reason: 'more storage pieces would not help');
       expect(await session().capacityBytes, size, reason: 'the phone was not filled up for nothing');
       expect(await provider.importPhoto(noise(50000, 22)), isNotNull, reason: 'this one fits without growing');
       if (foundOut != 'beforehand') return;
@@ -510,6 +512,26 @@ void main() {
       await until(() => rec.staged.isEmpty, 'the photo moved in');
     });
   }
+
+  test('where the phone is too full for a whole step, the vault grows by the largest part of one that fits', () async {
+    const chunk = 64 * 1024;
+    await put('a', (await session().room()).free);
+    for (final (has, grows) in [(3, 2), (1, 1), (0, 0), (200, 4)]) {
+      phoneFree = VaultRoom.spareBytes + has * chunk;
+      final before = await session().capacityBytes;
+      final photo = noise(10000, has);
+      final item = await provider.importPhoto(photo);
+      expect((await session().capacityBytes - before) ~/ chunk, grows, reason: 'with $has free');
+      if (grows == 0) {
+        expect(item, isNull);
+        expect(rec.staged.values.single.data, photo, reason: 'kept');
+        rec.staged.clear();
+      } else {
+        expect(await session().readAll(session().entryById(item!.id)!), photo);
+      }
+      await put('fill$has', (await session().room()).free);
+    }
+  });
 
   test('nor is a video opened for nothing while the phone is too full; it waits', () async {
     for (var i = 0; i < 3; i++) {
@@ -522,6 +544,7 @@ void main() {
     expect(await provider.importRecordings(startedHere: true), 0);
     expect(waits(), (1, data.length));
     expect(rec.opened, isEmpty);
+    expect(provider.waitingForRoom.value.forPhone, isTrue);
     phoneFree = 200 * mb;
     await put('x', 1000);
     await until(() => rec.staged.isEmpty, 'it moved in');

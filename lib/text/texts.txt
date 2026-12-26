@@ -103,9 +103,14 @@ theVideoWasnTMovedIn: The video wasn't moved in yet; it's kept, encrypted, and m
 videoSavedToTheVault: Video saved to the vault.
 noRoomItWaits: The vault has no room for it. It is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
 noRoomRestWaits: {0} of {1} parts {2} in the vault. {3}, encrypted, until it has more room: add storage pieces in Settings, or delete something.
+phoneFullItWaits: The phone has too little storage left. It is kept, encrypted, and moves in when there is more: delete something in the vault or on the phone.
+phoneFullRestWaits: {0} of {1} parts {2} in the vault. {3}, encrypted, until the phone has more storage: delete something in the vault or on the phone.
 oneWaits: 1 waits
 xWait: {0} wait
 roomForX: Room for {0}
+roomForXInALine: room for {0}
+storageAlmostFullX: Storage almost full · {0}
+noStorageForAVideo: The phone's storage is too full for a video.
 xLeft: {0} left
 waitsForRoomXLeft: waits for room · {0} left
 noRoomWhatYouRecordWaits: No room in the vault. What you record is kept, encrypted, and moves in when there is room.

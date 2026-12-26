@@ -306,6 +306,10 @@ Every vault follows the same rules, so none can tell where it sits.
   that opens takes it into its own space by lowering its own `g`.
 - **Growth.** When space runs out, the file grows by 256 MiB of random
   filler, and the vault that grew it sets `g` (if unset) to where it began.
+  Where the phone or the storage pieces have less room than that, it grows
+  by 128, 64, 32 or 16 MiB: the largest there is room for. A file whose size
+  is not a whole number of 256 MiB steps beyond its first size says that the
+  storage was nearly full at some time, not what was put in.
 
 ### 8.1 Hosting a decoy
 

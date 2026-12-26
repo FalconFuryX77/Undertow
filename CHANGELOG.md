@@ -30,11 +30,19 @@ What changes now:
   never full by itself, but a photo was lost, with the same message, when the
   phone had too little storage for the vault to grow (256 MB at a time).
 - The vault no longer begins to grow when the phone has too little storage
-  for it. Before, it filled up the phone first and then failed.
+  for it. Before, it filled up the phone first and then failed. Where there is
+  too little for a whole step of 256 MB, it grows by 128, 64, 32 or 16 MB. A
+  photo that still finds no room waits, encrypted, as long as the phone has
+  room for the photo itself.
+- When something waits because the phone, and not the vault, is full, the
+  camera says so, and no longer suggests adding storage pieces.
 - The camera says how long a video can still be, before and during it, as an
   estimate ("Room for about 3 min"): until the phone's storage is full, or
   until the vault can't take all of it, whichever comes first. Once the vault
-  is full it says that what is recorded waits.
+  is full it says that what is recorded waits. It warns that storage is
+  almost full under 10 minutes before a video, under 5 minutes during it, and
+  in red under one minute. With less than 10 seconds of storage on the phone a
+  video is not begun. Nothing is ever deleted or overwritten to make room.
 - A video that ends by itself (the phone's storage is full, the camera was
   taken away) is moved in at once, and the screen says why it ended. Before,
   the screen went on counting.
