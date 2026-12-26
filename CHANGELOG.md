@@ -84,6 +84,13 @@ The new screen:
 - Zoom over the phone's whole range, with two fingers, a slider for one thumb,
   or a button that goes from lens to lens. Hold on the picture to focus there
   and keep it.
+- The place of a photo taken on the move is the newest one. Before, a more
+  exact one could be kept that was up to a minute old: in a car that can be a
+  kilometre. The place is asked for every ten seconds instead of every second,
+  except at first and while the phone moves faster than on foot.
+- On Android 10 and older the app could end while the vault's camera was open
+  with the place allowed: Android calls there what the app did not have. **In
+  the released v3.2.1 too.** Found in the code; not tried on such a phone.
 - Dark: the picture goes black and the recording goes on. The phone's status
   bar is hidden with it, and dark navigation buttons are asked for. Android's
   own green dot for a camera in use, and the thin line that gestures have

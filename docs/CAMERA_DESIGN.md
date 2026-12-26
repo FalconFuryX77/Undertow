@@ -178,8 +178,13 @@ One screen for photos and videos, without modes.
 - Where photos were taken is asked for after the first shot, when the screen
   was left alone for four seconds. That first shot therefore has no place.
   Once it is allowed, the phone's location service is asked from the camera's
-  opening until it closes, every second, and Android may show its location
-  icon meanwhile. Without the permission it isn't asked.
+  opening until it closes: every second until the place is known to 25 m, or
+  for 30 seconds, then every ten, and every second again while the phone moves
+  faster than on foot. A photo gets the place that is likely the nearest by
+  then: an exact one counts less the older it is and the faster the phone
+  moved. Android may show its location icon all the while: it does so for any
+  request for the satellites' place that comes more often than every five
+  minutes. Without the permission nothing is asked.
 - During a video the phone's screen stays on, and the vault does not lock
   because nobody touches it. It locks as ever when the app is left.
 
