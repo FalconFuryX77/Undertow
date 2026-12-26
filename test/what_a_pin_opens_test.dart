@@ -50,10 +50,10 @@ void main() {
   test('its own PIN, another vault\'s, and one that opens nothing', () async {
     final open = vault.session;
     final before = await file();
-    expect(await vault.whatOpens(pb(realPin)), PinOpens.thisVault);
-    expect(await vault.whatOpens(pb(decoyPin)), PinOpens.anotherVault);
+    expect(await vault.whatOpens(pb(realPin)), PinOpens.same);
+    expect(await vault.whatOpens(pb(decoyPin)), PinOpens.other);
     expect(stopTags, isEmpty);
-    expect(await vault.whatOpens(pb('00000000')), PinOpens.nothing);
+    expect(await vault.whatOpens(pb('00000000')), PinOpens.none);
     expect(stopTags, isNotEmpty, reason: 'it may be the stop code of the locked upload, as at any lock screen');
     expect(vault.isStillOpen(open), isTrue, reason: 'the vault is not locked by it');
     expect(await file(), before, reason: 'nothing is written');
@@ -61,8 +61,8 @@ void main() {
 
   test('from the decoy: the real PIN opens another vault', () async {
     await vault.unlockWithPin(pb(decoyPin));
-    expect(await vault.whatOpens(pb(realPin)), PinOpens.anotherVault);
-    expect(await vault.whatOpens(pb(decoyPin)), PinOpens.thisVault);
+    expect(await vault.whatOpens(pb(realPin)), PinOpens.other);
+    expect(await vault.whatOpens(pb(decoyPin)), PinOpens.same);
   });
 
   test('it answers while a file being restored waits for the server', () async {
@@ -77,7 +77,7 @@ void main() {
       updatedAt: DateTime(2026),
     );
     final importing = vault.session!.importStream(3, item, (_) => hold.future);
-    expect(await vault.whatOpens(pb(realPin)).timeout(const Duration(seconds: 10)), PinOpens.thisVault);
+    expect(await vault.whatOpens(pb(realPin)).timeout(const Duration(seconds: 10)), PinOpens.same);
     hold.complete(Uint8List(3));
     await importing;
     expect(vault.session!.entries.map((e) => e.item.title), ['report.pdf']);

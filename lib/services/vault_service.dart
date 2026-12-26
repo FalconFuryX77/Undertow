@@ -43,8 +43,9 @@ class PhoneErasedException implements Exception {
 }
 
 /// What a PIN typed on the cover over an open vault opens
-/// ([VaultService.whatOpens]).
-enum PinOpens { thisVault, anotherVault, nothing }
+/// ([VaultService.whatOpens]): the [same] vault, an [other] one, or [none].
+/// The names of enum values can be read in the release app.
+enum PinOpens { same, other, none }
 
 /// App-wide owner of the vault container and the currently unlocked session.
 ///
@@ -216,8 +217,8 @@ class VaultService {
       }
       throw const PhoneErasedException();
     }
-    if (record == null) return PinOpens.nothing;
-    return record == (session?.recordIndex ?? _held) ? PinOpens.thisVault : PinOpens.anotherVault;
+    if (record == null) return PinOpens.none;
+    return record == (session?.recordIndex ?? _held) ? PinOpens.same : PinOpens.other;
   }
 
   /// The open session's key for the rollback guard. A lock takes it out

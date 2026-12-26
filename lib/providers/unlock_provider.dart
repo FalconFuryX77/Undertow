@@ -418,11 +418,11 @@ class UnlockProvider extends ChangeNotifier {
         // The restore may have ended, and its vault locked: then that
         // vault's PIN is tried as at any lock screen.
         if (opens != null &&
-            opens != PinOpens.nothing &&
-            (_cutShort || !(_endWhenLeft && opens == PinOpens.thisVault))) {
+            opens != PinOpens.none &&
+            (_cutShort || !(_endWhenLeft && opens == PinOpens.same))) {
           return await _endCheck(() => _openUnderCover(opens));
         }
-        session = opens == PinOpens.nothing ? null : await _vault.unlockWithPin(pin);
+        session = opens == PinOpens.none ? null : await _vault.unlockWithPin(pin);
       } finally {
         CryptoPrimitives.wipe(pin);
       }
@@ -504,7 +504,7 @@ class UnlockProvider extends ChangeNotifier {
   /// A PIN that opens a vault, typed on the cover over a restore, or over
   /// one that has ended there.
   Future<bool> _openUnderCover(PinOpens opens) async {
-    if (opens == PinOpens.anotherVault) {
+    if (opens == PinOpens.other) {
       // A decoy's, say. Two vaults are never in one process: this one closes
       // now, and the restore into it ends. The process does too, with what
       // Dart could not wipe, and the new one asks for the PIN again.
