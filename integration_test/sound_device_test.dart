@@ -93,8 +93,11 @@ void main() {
       final mp4 = await svc.session!.readAll(e), picture = Track.of(mp4, 'vide'), sound = Track.of(mp4, 'soun');
       final frame = sound.steps.reduce(min), gaps = [for (final x in sound.steps) if (x > frame + 1) x - frame];
       say('camera $i: "${e.item.title}", ${picture.steps.length} pictures in ${picture.lasts.round()} ms; '
-          'missing ${gaps.fold(0.0, (a, b) => a + b).round()} ms of the sound, in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms');
+          'missing ${gaps.fold(0.0, (a, b) => a + b).round()} ms of the sound, in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms; '
+          'it ends ${(picture.starts + picture.lasts - sound.starts - sound.lasts).round()} ms before the last picture');
       await waitFor(t, () => there('camera-video'), 'the camera');
+      final told = find.textContaining('of the sound').evaluate().map((e) => (e.widget as Text).data);
+      say('camera $i: the app says ${told.isEmpty ? 'nothing about it' : '"${told.first}"'}');
     }
     await t.pumpWidget(const SizedBox());
     await hold(t, const Duration(seconds: 2));

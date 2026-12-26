@@ -246,14 +246,39 @@ class SoundGaps(private val rate: Int) {
 enum class Got { NOTHING, ONE, THE_LAST }
 
 /**
- * Asks for the [next] until there is none ready. Whether the last one has
- * come. An encoder takes no more until it is rid of what it has: if only one
- * piece of sound is taken for each picture, the sound falls behind.
+ * Takes in turns what the encoders of [picture] and [sound] have ready. An
+ * encoder takes no more until it is rid of what it has, so neither may wait
+ * for the other: with one piece of sound for each picture the sound falls
+ * behind, and if all of the sound is taken first, the pictures stand still
+ * for as long as it has to catch up.
+ *
+ * Both are told how long they may wait for a piece, in microseconds.
  */
-inline fun takeAll(next: () -> Got): Boolean {
-    while (true) {
-        val got = next()
-        if (got != Got.ONE) return got == Got.THE_LAST
+class Turns(private val picture: (Long) -> Got, private val sound: ((Long) -> Got)?) {
+    companion object {
+        /** So many pieces of sound at most for one picture: 30 pictures a second need two. */
+        const val SOUNDS = 4
+        const val WAIT_US = 5_000L
+    }
+
+    private var pictureDone = false
+    private var soundDone = sound == null
+
+    /** More sound may be ready: then nothing waits for a picture. */
+    private var more = false
+
+    /** Whether the last piece of both has come. */
+    val done: Boolean get() = pictureDone && soundDone
+
+    fun round() {
+        if (!pictureDone) pictureDone = picture(if (more) 0 else WAIT_US) == Got.THE_LAST
+        more = false
+        if (soundDone) return
+        var got = Got.ONE
+        var n = 0
+        while (got == Got.ONE && n++ < SOUNDS) got = sound!!(if (pictureDone) WAIT_US else 0)
+        soundDone = got == Got.THE_LAST
+        more = got == Got.ONE
     }
 }
 

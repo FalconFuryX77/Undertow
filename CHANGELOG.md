@@ -23,14 +23,18 @@ Recording and storage:
 - **Sound is no longer thrown away when the phone is busy.** Videos of the
   vault's camera lost what the encoder had no room for, mostly because the
   app took too little at a time of what the encoder had finished. Now it takes
-  all of it, the microphone is read by a thread of its own, and up to 10
-  seconds of sound wait in memory for the encoder, and up to 4 more in the
-  microphone's own buffer if the phone allows that. What waits in the app is
-  wiped once it is used, and however the recording ends. The videos of the
-  capture keys, which no release has yet, are made the same way.
-  **In released versions too: v3.0.0 to v3.2.1.** Measured only on an emulator:
-  of three videos of a minute each, 10 to 15 seconds of sound were missing
-  before, and none after. A real phone was not tried, neither before nor after.
+  more, in turns with the pictures; the microphone is read by a thread of its
+  own, and up to 10 seconds of sound wait in memory for the encoder, and up to
+  4 more in the microphone's own buffer if the phone allows that. What waits in
+  the app is wiped once it is used, and however the recording ends. The videos
+  of the capture keys, which no release has yet, are made the same way.
+  **In released versions too: v3.0.0 to v3.2.1.** Measured only on an emulator,
+  while it was very slow, in videos of about a minute: before, 24 to 25 seconds
+  of sound were missing from each of three; after, nothing from five of six,
+  and the last 2.5 seconds from one, which the app said. In another test there
+  the last 5 seconds were missing once: a phone that is as slow as that can
+  still lose sound, above all at the end. A real phone was not tried, neither
+  before nor after.
 - The same for the sound recorder, on its screen and with the volume keys.
   **The code that throws sound away is in v2.1.0 to v3.2.1.** It was not seen to
   happen: on the emulator nothing was missing from two recordings of a minute,

@@ -225,8 +225,19 @@ One screen for photos and videos, without modes.
   thread that also takes the pictures, and it took one piece of sound each
   time round. On the emulator that was too slow: with the queue, but still one
   piece at a time, all 10 seconds of it filled up within a minute, three times
-  out of three. Now it takes all that is ready; then at most 2 seconds of the
-  queue were used.
+  out of three. Taking all of the sound first is no way out: while it caught
+  up, no picture was taken for up to 2.6 seconds (6 on a slower emulator), and
+  the camera had to wait. So they take turns (`Turns`, SoundFeed.kt): at most
+  four pieces of sound, then a look for a picture. And the thread has the
+  priority that Android gives sound. Without that the queue was full in three
+  of nine videos on the slower emulator, with it in none of ten.
+- **Sound that is still lost there.** The slower emulator needs about 20
+  milliseconds for one piece of sound, and there are 43 a second: little is
+  left over. In another test the queue did fill up. What is still in it at Stop
+  has five seconds, and that can be too little: once the sound ended 5.2 seconds
+  before the pictures. And from one of six videos the last 2.5 seconds were
+  missing though the queue had room: at Stop the microphone had not delivered
+  them yet, and the app doesn't wait for sound that comes later.
 - **Sound that is missing** is told from the times of what was recorded: what
   comes after it is late. The seconds are counted, kept with the recording,
   encrypted, and told at the end, or in the item's name if it was recorded

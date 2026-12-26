@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import android.view.Surface
 import java.io.ByteArrayOutputStream
@@ -252,19 +253,19 @@ class VideoRecorder(
     }
 
     private fun drainLoop() {
+        // Little work, but 50 pieces a second or more: on a busy phone the sound falls behind if each has to wait for its turn.
+        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val info = MediaCodec.BufferInfo()
-        var videoDone = false
-        var audioDone = !hasAudio
+        val turns = Turns({ drainOne(video, VIDEO_TRACK, info, it) }, if (hasAudio) ({ drainOne(audio!!, AUDIO_TRACK, info, it) }) else null)
         var lastSpace = 0L
         var deadline = Long.MAX_VALUE
         try {
-            while (!(videoDone && audioDone) && !quit) {
+            while (!turns.done && !quit) {
                 beginning?.let {
                     beginning = null
                     it.run()
                 }
-                if (!videoDone) videoDone = drainOne(video, VIDEO_TRACK, info, 5_000) == Got.THE_LAST
-                if (!audioDone) audioDone = takeAll { drainOne(audio!!, AUDIO_TRACK, info, if (videoDone) 5_000 else 0) }
+                turns.round()
                 val o = out
                 o?.flushIfDue()
                 val now = SystemClock.elapsedRealtime()

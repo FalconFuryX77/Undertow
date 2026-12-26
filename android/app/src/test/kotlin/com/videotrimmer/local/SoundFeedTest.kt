@@ -270,15 +270,41 @@ class SoundFeedTest {
         assertNull("there is none", Microphone.largest(sizes) { null as Int? })
     }
 
+    /** What is asked for in [rounds]: P a picture, S sound; small where it doesn't wait. */
+    private fun turns(rounds: Int, pictures: List<Got>, sounds: List<Got>?): Pair<String, Boolean> {
+        val p = ArrayDeque(pictures)
+        val s = ArrayDeque(sounds ?: emptyList())
+        val asked = StringBuilder()
+        val t = Turns(
+            { asked.append(if (it > 0) 'P' else 'p'); p.poll() ?: Got.NOTHING },
+            if (sounds == null) null else ({ asked.append(if (it > 0) 'S' else 's'); s.poll() ?: Got.NOTHING }),
+        )
+        repeat(rounds) { t.round() }
+        return "$asked" to t.done
+    }
+
     @Test
-    fun `all the sound that is ready is taken at once, and nothing is asked after the last`() {
-        fun asked(vararg has: Got): Pair<Boolean, Int> {
-            var n = 0
-            return takeAll { has[n++] } to n
-        }
-        assertEquals(false to 4, asked(Got.ONE, Got.ONE, Got.ONE, Got.NOTHING))
-        assertEquals(false to 1, asked(Got.NOTHING))
-        assertEquals(true to 2, asked(Got.ONE, Got.THE_LAST))
+    fun `sound that has to catch up doesn't keep the pictures waiting`() {
+        // Ten seconds of sound are ready at once.
+        val (asked, done) = turns(108, List(108) { Got.ONE }, List(431) { Got.ONE })
+        assertEquals("Pssss" + "pssss".repeat(107), asked)
+        assertFalse(done)
+    }
+
+    @Test
+    fun `several pieces of sound are taken for a picture, and only without any does it wait for one`() {
+        val sounds = listOf(Got.ONE, Got.ONE, Got.ONE, Got.ONE, Got.NOTHING, Got.ONE)
+        // After four pieces a fifth may be ready: the second round doesn't wait.
+        assertEquals("Pssss" + "ps" + "Pss", turns(3, emptyList(), sounds).first)
+    }
+
+    @Test
+    fun `after its last piece nothing more is asked of an encoder`() {
+        val last = listOf(Got.ONE, Got.THE_LAST)
+        assertEquals("the pictures end first", "PsPSSS" to true, turns(4, last, listOf(Got.NOTHING, Got.ONE, Got.ONE, Got.THE_LAST)))
+        assertEquals("the sound ends first", "PssPP" to true, turns(4, listOf(Got.ONE) + last, last))
+        assertEquals("no sound at all", "PP" to true, turns(4, last, null))
+        assertEquals("one is still to come", "PsPSSSS" to false, turns(4, last, listOf(Got.NOTHING, Got.ONE)))
     }
 
     @Test
