@@ -84,7 +84,8 @@ begins and never by trying during one. In this order, the first that goes:
    the screen and the video.
 3. The same two with a photo no larger than the camera's largest video.
 4. The same two with a photo of this video's size.
-5. No photos during this video. The button and the tap for it are then gone.
+5. No photos during this video. The button and the tap for it are then gone;
+   the button's place stays empty (2.2).
 
 From Android 10 on, the camera is asked (`isSessionConfigurationSupported`).
 Where it can't be asked, only what Android's tables promise is used: photos up
@@ -145,7 +146,9 @@ One screen for photos and videos, without modes.
   has been, and how much is left), the settings. During a video there are no
   settings: most of them would end it.
 - **Bottom:** Light, Zoom, Dark; under them Photo and Video. While recording,
-  Stop is in Video's place.
+  Stop is exactly in Video's place, on every phone. Where no photos can be
+  taken during the video, Photo's place stays empty: if Stop took the whole
+  width, a press on Photo out of habit would end the video.
 - **A tap on the picture** starts a video, takes a photo or only focuses, as
   chosen. During a video it takes a photo, or focuses if that was chosen. It
   never ends one.

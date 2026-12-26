@@ -1023,7 +1023,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       ]),
       const SizedBox(height: 10),
       Row(children: [
-        if (!_recording || _photosToo)
+        // Its place stays, on a phone that takes no photos during a video:
+        // Stop would lie where Photo was otherwise, and end the video for
+        // whoever wanted a photo.
+        if (_recording && !_photosToo)
+          const Spacer()
+        else
           _large('camera-photo', Icons.photo_camera_rounded, 'Photo', () => _press(_Shot.photo),
               color: Ui.ink, ink: Ui.canvas, dim: _shooting),
         if (_recording)

@@ -434,6 +434,23 @@ void main() {
       await done(t);
     });
 
+    for (final during in [null, [4000, 3000]]) {
+      testWidgets('Stop is exactly where Video was, ${during == null ? "also where Photo goes: a tap on its place ends nothing" : "beside Photo"}', (t) async {
+        photoDuring = during;
+        await show(t);
+        final photo = t.getRect(key('camera-photo')), video = t.getRect(key('camera-video'));
+        await record(t);
+        expect(t.getRect(key('camera-stop')), video);
+        await t.pump(CameraButton.afterStart);
+        await t.tapAt(photo.center);
+        await settle(t);
+        expect((count('photo'), count('stopVideo')), (during == null ? 0 : 1, 0));
+        await stop(t);
+        expect((t.getRect(key('camera-photo')), t.getRect(key('camera-video'))), (photo, video));
+        await done(t);
+      });
+    }
+
     testWidgets('a hold focuses there, until it is let go; two fingers zoom; neither takes anything', (t) async {
       await show(t);
       final hold = await t.startGesture(middle(t));
