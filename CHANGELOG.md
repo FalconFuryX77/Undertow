@@ -82,8 +82,11 @@ Security-relevant changes are marked **security**.
     16): no progress, and no shake could reach the keys any more. So while a
     restore runs, and only then, the app now runs as what Android calls a
     foreground service, with the notification that needs: the name and icon
-    the launcher shows, "Running in the background", lowest importance,
-    nothing on the lock screen, no progress. A tap opens the cover. The app
+    the launcher shows, "Running in the background", silent, nothing on the
+    lock screen, no progress. The app asks for the lowest importance, but
+    Android raises that by one step for such a service, so a small icon (two
+    arrows, Android's own for syncing) stands in the status bar as well. A
+    tap opens the cover. The app
     does not ask for the notification permission for this. Without it
     (Android 13 and later) there is no notification, but the app is in the
     system's list of active apps, with a Stop button.
