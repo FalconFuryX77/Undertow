@@ -20,6 +20,17 @@ Recording and storage:
   pictures.
 - A video whose last bytes take long to write is no longer offered for the
   move into the vault before it is complete.
+- **Sound no longer runs ahead of the picture after a gap.** When the phone is
+  too busy, moments of the sound can be missing from a video of the vault's
+  camera. What came after was moved up to fill the gap, and so was heard too
+  early until the end of the video. Now the gap stays where it was, and the
+  sound after it is with its picture again, to within 35 milliseconds as far as
+  the times that Android gives are right. What was not recorded stays missing.
+  A video without such a gap is the same file as before, byte for byte.
+  **In released versions too: v3.0.0 to v3.2.1.** Seen only on an emulator,
+  which lost up to 23 of 64 seconds; whether it happens on a real phone is not
+  known. Videos that are already in the vault stay as they are; one that still
+  waits, encrypted, is put right when it moves in.
 - What the vault has no room for waits, encrypted, and now moves in by itself
   as soon as there is room: something was deleted, or storage was added.
   Before, only the next unlock tried again.

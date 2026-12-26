@@ -212,6 +212,13 @@ One screen for photos and videos, without modes.
   four times a second. Writing gets its own thread and a queue of at most
   64 MB, so that one slow flush costs no pictures. If the queue is full,
   pictures are lost, and the app says so at the end.
+- **Sound.** If its encoder takes nothing for a tenth of a second, or the
+  microphone's buffer runs over, that moment of the sound is lost, and the app
+  doesn't say so. In the video it is a gap in its place: the frame before it
+  lasts until the next one begins (`Mp4Writer`, Mp4Export.kt). It counts as a
+  gap when the sound would otherwise be heard more than 35 ms before its
+  picture, however that came about; from 45 ms on it is noticed (ITU-R
+  BT.1359). Else the frames stay evenly spaced, as the encoder made them.
 - **Heat.** From Android's "severe" the screen says the phone is getting hot
   and names a lower level. The app doesn't stop: every second is already
   stored, and if Android takes the camera away the file is finished and kept.
@@ -441,7 +448,8 @@ record no place.
   encoders offer; the way from a tap to a place on the sensor, for every
   rotation, mirrored and zoomed; cutting into parts (none too large, none
   missing, each playable); the H.265 header; the free space rule; what waits
-  for room (over a restart, after room was made, weeks later); what gives way
+  for room (over a restart, after room was made, weeks later); sound with gaps,
+  also at a cut, with its picture; what gives way
   when everything is full, and what never does; the export's
   rules, each with a lock, a cancel and a copy that doesn't match.
 - **On the emulator:** export through Android's real folder picker; recording

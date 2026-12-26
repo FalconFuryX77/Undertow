@@ -308,6 +308,24 @@ object Mp4Writer {
     private const val MOVIE_TIMESCALE = 1000
     private const val VIDEO_TIMESCALE = 90000
     private const val AAC_FRAME = 1024
+
+    /**
+     * Sound that is further than this ahead of its picture has a gap before
+     * it. Less than the least that the recorder leaves out itself: a block of
+     * 2048 samples, 42.7 ms at 48 kHz ([VideoRecorder.audioLoop]). Less than
+     * the 45 ms from which sound that comes too early is noticed (ITU-R
+     * BT.1359). And far more than its times are unsteady: they are read anew
+     * for each block, on an emulator within 0.02 ms.
+     */
+    private const val GAP_US = 35_000L
+
+    /**
+     * So many frames later it must still be missing, about a third of a
+     * second. After a moment that is too much for the phone, Android gives a
+     * few blocks a time that is too late (94 ms on an emulator), and then the
+     * right one again: nothing is missing there.
+     */
+    private const val GAP_LASTS = 16
     /** Seconds from 1904-01-01 (MP4) to 1970-01-01 (Unix). */
     private const val MP4_EPOCH_OFFSET = 2_082_844_800L
 
@@ -322,8 +340,9 @@ object Mp4Writer {
 
     /**
      * [audioTimes]: time AAC by its samples' own times instead of as steady
-     * 1024-sample frames. For sound copied from a file the app didn't make:
-     * HE-AAC frames last twice as long, and there may be gaps.
+     * 1024-sample frames with a gap only where sound is missing. For sound
+     * copied from a file the app didn't make: HE-AAC frames last twice as
+     * long, and there may be gaps.
      */
     fun header(scan: MediaScan, audioTimes: Boolean = false): ByteArray {
         val tracks = scan.tracks.filter { t -> (0 until scan.count).any { scan.sampleTrack[it].toInt() and 0xff == t.id } }
@@ -377,9 +396,9 @@ object Mp4Writer {
         val n = idx.size
         if (!t.isVideo && t.mime == "audio/mp4a-latm" && !audioTimes) {
             // AAC frames are exactly 1024 samples long: steady deltas, timed
-            // from the first frame.
-            val deltas = IntArray(n) { AAC_FRAME }
-            return Timing(t.a, deltas, null, scan.samplePts[idx[0]], 0, n.toLong() * AAC_FRAME)
+            // from the first frame, but for the gaps.
+            val deltas = steadyButForGaps(idx, scan, t.a)
+            return Timing(t.a, deltas, null, scan.samplePts[idx[0]], 0, deltas.sumOf { it.toLong() })
         }
         val scale = if (!t.isVideo && audioTimes && t.a > 0) t.a else VIDEO_TIMESCALE
         val pts = LongArray(n) { scan.samplePts[idx[it]] }
@@ -399,6 +418,30 @@ object Mp4Writer {
         var duration = 0L
         deltas.forEach { duration += it }
         return Timing(scale, deltas, offsets, first, (ticks(first) - ticks(dts[0])).toInt(), duration)
+    }
+
+    /**
+     * How long each frame of sound lasts, in samples: [AAC_FRAME]; the last
+     * one before a gap until the next one begins, so that what comes after it
+     * is heard with its own picture. Measured from the first frame on, not
+     * from one to the next: so what is too small for a gap can't add up
+     * either, nor can a microphone that is slower than the phone's clock.
+     */
+    private fun steadyButForGaps(idx: IntArray, scan: MediaScan, rate: Int): IntArray {
+        val first = scan.samplePts[idx[0]]
+        var gaps = 0L
+        // How much later the frame [i] was recorded than it would be heard.
+        fun early(i: Int) = (scan.samplePts[idx[i]] - first) * rate / 1_000_000 - i.toLong() * AAC_FRAME - gaps
+        val gap = GAP_US * rate / 1_000_000
+        val deltas = IntArray(idx.size) { AAC_FRAME }
+        for (i in 1 until idx.size) {
+            if (early(i) <= gap) continue
+            val missing = (i..minOf(i + GAP_LASTS, idx.size - 1)).minOf { early(it) }
+            if (missing <= gap) continue
+            deltas[i - 1] += missing.toInt()
+            gaps += missing
+        }
+        return deltas
     }
 
     private fun trak(

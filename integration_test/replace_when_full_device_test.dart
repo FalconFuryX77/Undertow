@@ -226,10 +226,10 @@ void main() {
   }
 
   /// The parts of the video in the vault, in order: numbered without a gap,
-  /// each plays, and at a cut no picture is missing. The sound is only said,
-  /// not checked: a file has it without holes, so what a microphone left out
-  /// anywhere in a part shows at its end; an emulator's leaves out seconds,
-  /// also of a video that is not cut.
+  /// each plays, and at a cut no picture is missing. An emulator leaves out
+  /// seconds of the sound, also of a video that is not cut; how much is only
+  /// said. But the sound must end where the picture does: so what was left out
+  /// is a gap in its place, and the rest is not heard too early.
   Future<int> checkParts() async {
     int number(VaultItem i) => int.parse(RegExp(r'\(part (\d+)\)').firstMatch(i.title)?.group(1) ?? '1');
     final parts = [
@@ -251,6 +251,13 @@ void main() {
       final longest = picture.steps.reduce(max);
       say('${p.item.title}: ${p.byteLength} bytes, a frame ${probe['frame']}; ${picture.steps.length} pictures in ${picture.lasts.round()} ms, '
           'at most ${longest.round()} ms apart; sound ${sound.lasts.round()} ms, from ${(sound.starts - picture.starts).round()} ms after the first picture');
+      final frame = sound.steps.reduce(min), gaps = [for (final x in sound.steps) if (x > frame + 1) x - frame];
+      final apart = sound.starts + sound.lasts - (picture.starts + picture.lasts - picture.steps.last);
+      say('  sound left out: ${gaps.fold(0.0, (a, b) => a + b).round()} ms in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms; '
+          'it ends ${apart.round()} ms after the last picture');
+      if (p == parts.last) {
+        expect(apart.abs(), lessThan(longest + 250), reason: 'the sound ends where the picture does');
+      }
       if (before case final b?) {
         say('  at the cut: ${(at - b.lastPicture).round()} ms from the last picture to the next; '
             '${(soundAt - b.soundEnds).round()} ms from the end of the sound to its next beginning');
