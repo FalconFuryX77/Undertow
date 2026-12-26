@@ -182,6 +182,7 @@ class RecorderService : Service() {
                 if (captureMode) {
                     if (keys == null) keys = CaptureKeys(captureActions)
                     if (camera == null) camera = HiddenCamera(this, stagingDir(this))
+                    camera?.quality = Quality.from(intent)
                 } else if (!recording) {
                     keys = null
                 }

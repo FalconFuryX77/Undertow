@@ -660,7 +660,8 @@ class MainActivity : FlutterActivity() {
                             .putExtra(RecorderService.EXTRA_BUTTON, call.argument<Int>("button") ?: -1)
                             .putExtra(RecorderService.EXTRA_PRESSES, call.argument<Int>("presses") ?: 3)
                             .putExtra(RecorderService.EXTRA_ASSIST, call.argument<Boolean>("assist") ?: false)
-                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false),
+                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false)
+                            .let { Quality.from(call).putInto(it) },
                     )
                     result.success(true)
                 }
@@ -841,7 +842,7 @@ class MainActivity : FlutterActivity() {
      * process) and the hidden recorder's (its own process).
      */
     private fun activePaths(): Set<String> =
-        RecorderState.activePaths(RecorderState.query(this)) + setOfNotNull(VaultCamera.activeFile?.absolutePath)
+        RecorderState.activePaths(RecorderState.query(this)) + VaultCamera.inUse.files.map { it.absolutePath }
 
     private fun isActive(f: File) = f.absolutePath in activePaths()
 

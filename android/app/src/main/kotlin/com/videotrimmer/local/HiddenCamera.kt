@@ -13,16 +13,13 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.ImageReader
-import android.media.MediaCodec
-import android.media.MediaCodecList
-import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
-import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import java.io.File
@@ -32,7 +29,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 
 /**
  * The camera with no screen: photos and video taken with the hidden
@@ -40,6 +36,10 @@ import kotlin.math.abs
  * previewed anywhere. Each photo and video is sealed to the vault's public
  * key as it is captured ([RecordingFormat]) and waits in the staging area
  * until its vault is next opened; the phone can't read them back.
+ *
+ * How large and how good is [quality]'s business. Never flash or light, and
+ * no raw photos: they take too long, and too much memory, for a press that
+ * has to count.
  *
  * The camera stays open for a few seconds after a photo, so the next press
  * is instant, then closes. Always the back camera. No place is recorded:
@@ -55,11 +55,12 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         @Volatile var activeFile: File? = null
 
         /**
-         * The staged video being written; never offered for import. Its
-         * own field, not the in-vault camera's: this camera runs in the
-         * recorder's process, the in-vault one in the main process.
+         * The staged files of the video being written; never offered for
+         * import. A field of its own, not the in-vault camera's: this
+         * camera runs in the recorder's process, the in-vault one in the
+         * main process.
          */
-        @Volatile var activeVideo: File? = null
+        val videosInUse = FilesInUse()
     }
 
     private val thread = HandlerThread("hidden-camera").apply { start() }
@@ -75,7 +76,16 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     private var snapshot: ImageReader? = null
     private var texture: SurfaceTexture? = null
     private var sink: Surface? = null
-    private var videoSize = Size(1280, 720)
+    private var plans: List<VideoPlan> = emptyList()
+
+    /** What the vault's owner chose, handed over when the recorder was armed. */
+    @Volatile var quality = Quality()
+        set(value) {
+            if (field == value) return
+            field = value
+            // Opened for the old one: the next press opens it anew.
+            ops.execute { if (recorder == null) closeCamera() }
+        }
     private var recorder: VideoRecorder? = null
 
     @Volatile private var deviceOrientation = 0
@@ -123,40 +133,60 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
      */
     fun startVideo(recKey: ByteArray, withMic: Boolean, onResult: (Boolean) -> Unit) {
         ops.execute {
-            var rec: VideoRecorder? = null
             try {
                 check(recorder == null) { "already recording" }
                 cb.removeCallbacks(closeWhenIdle)
-                openIfNeeded()
-                val bootClock = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
-                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
                 val mic = withMic &&
                     ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                rec = VideoRecorder(stagingDir, recKey, videoSize, captureRotation(), mic, bootClock, null)
-                activeVideo = rec.file
-                rec.prepare()
-                val snap = ImageReader.newInstance(videoSize.width, videoSize.height, ImageFormat.JPEG, 2)
-                snapshot = snap
-                startSession(listOf(sink!!, rec.inputSurface, snap.surface))
-                repeat(record = true, extra = rec.inputSurface)
-                rec.start()
-                recorder = rec
+                startBest(recKey, if (mic) quality.video.sounds(PhoneOffer.unprocessedSound(ctx)) else emptyList())
                 recordingVideo = true
                 lastError = null
                 onResult(true)
             } catch (e: Throwable) {
                 lastError = "video: ${e.message}"
-                try {
-                    rec?.abort()
-                } catch (_: Throwable) {
-                }
-                activeVideo = null
-                snapshot?.close()
-                snapshot = null
                 closeCamera()
                 onResult(false)
             }
         }
+    }
+
+    /**
+     * Starts the best video the camera takes: the level the vault's owner
+     * chose, or the next lower one it doesn't refuse, down to 720p. A worse
+     * recording beats none. Photos can be taken during it, unless the camera
+     * refuses that at every level.
+     */
+    private fun startBest(recKey: ByteArray, sounds: List<SoundPlan>) {
+        openIfNeeded()
+        var failed: Throwable? = null
+        for (withPhotos in listOf(true, false)) {
+            for (plan in plans) {
+                var rec: VideoRecorder? = null
+                try {
+                    openIfNeeded() // a refusal can cost the camera
+                    val bootClock = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+                        CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+                    rec = VideoRecorder(stagingDir, recKey, plan, sounds, captureRotation(), bootClock, null, onWriting = videosInUse.writer())
+                    rec.prepare()
+                    val snap = if (withPhotos) ImageReader.newInstance(plan.width, plan.height, ImageFormat.JPEG, 2) else null
+                    snapshot = snap
+                    startSession(listOfNotNull(sink!!, rec.inputSurface, snap?.surface), tenBit = rec.inputSurface.takeIf { plan.tenBit })
+                    repeat(record = true, extra = rec.inputSurface, fps = plan.fps)
+                    rec.start()
+                    recorder = rec
+                    return
+                } catch (e: Throwable) {
+                    failed = e
+                    try {
+                        rec?.abort()
+                    } catch (_: Throwable) {
+                    }
+                    snapshot?.close()
+                    snapshot = null
+                }
+            }
+        }
+        throw failed ?: IllegalStateException("no video size this phone can encode")
     }
 
     /** Finishes the video, if one is recording; [onDone] runs when its file is complete. */
@@ -177,7 +207,6 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                 session = null
                 val error = rec.stop()
                 if (error != null) lastError = "video: $error"
-                activeVideo = null
                 snapshot?.close()
                 snapshot = null
                 recordingVideo = false
@@ -219,16 +248,16 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         chars = c
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: throw IllegalStateException("camera has no stream configuration")
-        val stillSize = pick(map.getOutputSizes(ImageFormat.JPEG), 4.0 / 3, 12_600_000)
-        val previews = map.getOutputSizes(SurfaceTexture::class.java)
-        videoSize = pickVideoSize(map.getOutputSizes(MediaCodec::class.java) ?: previews)
+        val q = quality
+        val jpegs = map.getOutputSizes(ImageFormat.JPEG).map { it.width to it.height }
+        val previews = map.getOutputSizes(SurfaceTexture::class.java).map { it.width to it.height }
+        plans = q.video.plans(PhoneOffer.camera(c), PhoneOffer.encoders, q.tenBit)
         // Camera2 wants somewhere to send a running picture while it settles
         // exposure and focus. This one is never shown.
-        val small = pick(previews, stillSize.width.toDouble() / stillSize.height, 640 * 480)
-        val t = SurfaceTexture(false).apply { setDefaultBufferSize(small.width, small.height) }
+        val small = Sizes.pick(previews, 4.0 / 3, 640 * 480)
+        val t = SurfaceTexture(false).apply { setDefaultBufferSize(small.first, small.second) }
         texture = t
         sink = Surface(t)
-        still = ImageReader.newInstance(stillSize.width, stillSize.height, ImageFormat.JPEG, 2)
         if (orientation == null) {
             orientation = object : OrientationEventListener(ctx) {
                 override fun onOrientationChanged(o: Int) {
@@ -237,29 +266,20 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
             }.also { l -> cb.post { l.enable() } }
         }
         device = openDevice(id)
-        startSession(listOf(sink!!, still!!.surface))
+        // The chosen size, or, if the camera refuses it, the usual one.
+        val sizes = listOf(q.photo.pick(jpegs), PhotoLevel.STANDARD.pick(jpegs)).distinct()
+        for ((i, s) in sizes.withIndex()) {
+            try {
+                still = ImageReader.newInstance(s.first, s.second, ImageFormat.JPEG, 2)
+                startSession(listOf(sink!!, still!!.surface))
+                break
+            } catch (e: Exception) {
+                still?.close()
+                still = null
+                if (i == sizes.lastIndex) throw e
+            }
+        }
         settle()
-    }
-
-    private fun pick(sizes: Array<Size>?, aspect: Double, maxPixels: Int): Size {
-        val all = sizes?.toList().orEmpty()
-        require(all.isNotEmpty()) { "camera offers no sizes" }
-        val fits = all.filter { it.width.toLong() * it.height <= maxPixels }
-        val near = fits.filter { abs(it.width.toDouble() / it.height - aspect) < 0.02 }
-        return (near.ifEmpty { fits }.ifEmpty { listOf(all.minBy { it.width.toLong() * it.height }) })
-            .maxBy { it.width.toLong() * it.height }
-    }
-
-    private fun pickVideoSize(sizes: Array<Size>): Size {
-        val caps = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            .filter { it.isEncoder && it.supportedTypes.any { t -> t.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } }
-            .map { it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities }
-        fun encodable(s: Size) = caps.any { it.isSizeSupported(s.width, s.height) }
-        val ok = sizes.filter { encodable(it) && it.width.toLong() * it.height <= 1920L * 1080 }
-        for (want in listOf(Size(1920, 1080), Size(1280, 720))) if (want in ok) return want
-        val wide = ok.filter { abs(it.width.toDouble() / it.height - 16.0 / 9) < 0.02 }
-        return wide.ifEmpty { ok }.maxByOrNull { it.width.toLong() * it.height }
-            ?: throw IllegalStateException("no video size this phone can encode")
     }
 
     @SuppressLint("MissingPermission")
@@ -301,7 +321,8 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         return dev ?: throw IllegalStateException(err ?: "the camera didn't open")
     }
 
-    private fun startSession(outputs: List<Surface>) {
+    /** [tenBit]: the one of [outputs] that gets 10 bits a colour. */
+    private fun startSession(outputs: List<Surface>, tenBit: Surface? = null) {
         val d = device ?: throw IllegalStateException("camera closed")
         try {
             session?.close()
@@ -322,7 +343,16 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             d.createCaptureSession(
-                SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs.map { OutputConfiguration(it) }, cbExecutor, callback),
+                SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    outputs.map { o ->
+                        OutputConfiguration(o).also {
+                            if (o === tenBit && Build.VERSION.SDK_INT >= 33) it.dynamicRangeProfile = DynamicRangeProfiles.HLG10
+                        }
+                    },
+                    cbExecutor,
+                    callback,
+                ),
             )
         } else {
             @Suppress("DEPRECATION")
@@ -338,7 +368,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         return want.takeIf { it in modes }
     }
 
-    private fun repeat(record: Boolean, extra: Surface? = null, onResult: ((TotalCaptureResult) -> Unit)? = null) {
+    private fun repeat(record: Boolean, extra: Surface? = null, fps: Int = 30, onResult: ((TotalCaptureResult) -> Unit)? = null) {
         val d = device ?: throw IllegalStateException("camera closed")
         val s = session ?: throw IllegalStateException("camera closed")
         val b = d.createCaptureRequest(if (record) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
@@ -348,10 +378,11 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         afMode(record)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
         if (record) {
             chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                ?.filter { it.upper == 30 }
+                ?.filter { it.upper == fps }
                 ?.maxByOrNull { it.lower }
                 ?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         }
+        if (quality.lessProcessed) Look.leaveAlone(b, chars!!)
         val listener = onResult?.let { f ->
             object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(cs: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) = f(result)
@@ -388,7 +419,8 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         val d = device ?: throw IllegalStateException("camera closed")
         val s = session ?: throw IllegalStateException("camera closed")
         val video = recorder
-        val reader = (if (video != null) snapshot else still) ?: throw IllegalStateException("camera closed")
+        val reader = (if (video != null) snapshot else still)
+            ?: throw IllegalStateException(if (video != null) "this camera takes no photos during such a video" else "camera closed")
         val latch = CountDownLatch(1)
         var bytes: ByteArray? = null
         reader.setOnImageAvailableListener({ r ->
@@ -409,8 +441,9 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         // The video must not lose frames to the photo.
         video?.let { b.addTarget(it.inputSurface) }
         b.set(CaptureRequest.JPEG_ORIENTATION, captureRotation())
-        b.set(CaptureRequest.JPEG_QUALITY, 92.toByte())
+        b.set(CaptureRequest.JPEG_QUALITY, quality.photo.quality.toByte())
         afMode(video != null)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
+        if (quality.lessProcessed) Look.leaveAlone(b, chars!!)
         s.capture(b.build(), null, cb)
         check(latch.await(10, TimeUnit.SECONDS)) { "the photo didn't arrive" }
         reader.setOnImageAvailableListener(null, null)
