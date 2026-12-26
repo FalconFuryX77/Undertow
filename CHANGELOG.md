@@ -19,6 +19,15 @@ Security-relevant changes are marked **security**.
   given at each unlock of that vault until it has been closed there, and
   nothing outside that vault shows that it is due. **In released versions
   too: v3.0.0 to v3.2.1.**
+- **security** A lock waited for the backup server. While an item's full
+  size was being fetched back, or a backup restored, the vault could not
+  finish closing until the server had answered. On a line that stopped or
+  only dripped that could take many minutes, with the keys still in memory
+  and the app's process still running (on an emulator it was still there
+  after 166 seconds). A lock now drops the connection at once and keeps
+  nothing of the item under way. Cancel while fetching does the same; on a
+  dead line it did nothing before. **By their code, a restore in released
+  versions has this too: v3.0.0 to v3.2.1.**
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a
@@ -45,7 +54,8 @@ Security-relevant changes are marked **security**.
   Coming back to the app, also from a system picker, no longer counts as
   leaving it.
 - "Back" does nothing while a new vault is being made or restored. On a
-  first start it could close the app in the middle of it.
+  first start it could close the app in the middle of it (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
 - A restore from the backup (at setup, "Restore files from the backup", or
   one version of a file) is no longer cut off when the app is left. It goes
   on **under the cover**: leaving the app, the screen going off and the
@@ -81,7 +91,8 @@ Security-relevant changes are marked **security**.
     and the restore with it. What is back stays.
   - A restore cut off between storing a file and noting that it is already
     in the backup sent that file to the server again at the next backup, as
-    a second version in conflict with the first. The two are now one step.
+    a second version in conflict with the first (by their code, in released
+    versions too: v3.0.0 to v3.2.1). The two are now one step.
     An app killed at any moment of a restore leaves a vault that opens, with
     every file that was back whole (tested for every write to the vault's
     file).
@@ -871,9 +882,9 @@ Every item here was a flaw in all earlier versions. If you run one, upgrade.
   PIN, and moving the vault out now ask for the vault's PIN again. Before,
   an open vault was enough, so an app able to drive the screen (one granted
   the Accessibility permission) could have copied the whole vault out.
-- **security** The recovery code and the transfer code are no longer
-  readable by accessibility services, and a screen reader says nothing for
-  them.
+- **security** Where the app shows the recovery code or the transfer code,
+  accessibility services can no longer read it, and a screen reader says
+  nothing for it. (Where a code is typed in, they still can.)
 - **security** Holding to confirm (shred a file, remove a decoy, close a
   backup account) could be triggered by a tap when the phone's animations
   were switched off. It now always takes its full time.

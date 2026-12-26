@@ -213,6 +213,29 @@ void main() {
     await quiet();
   });
 
+  test('a lock that still waits for a save ends a restore too: it does not go on to the next file', () async {
+    final (s, _) = await backedUp(release: false);
+    await s.importBytes(noise(mb + 7, 5), media('w', 'video/mp4'));
+    await sync.backupAll(s);
+    final cfg = s.extras['sync.config'];
+    await s.close();
+    final empty = await newVault('b');
+    await empty.putExtra('sync.config', cfg);
+    final reached = line.breakAt(piece, Fault.stops); // the first file's manifest
+    final end = endOf(sync.restoreMissing(empty));
+    await reached;
+    final big = noise(4 * mb, 6);
+    final save = empty.importBytes(big, media('mine', 'video/mp4'));
+    await lock(empty);
+    // Not a finished restore in which every file failed.
+    expect(await end.timeout(atOnce), lockedError());
+    await save;
+    final again = await reopen('b');
+    expect(await again.readAll(again.entryById('mine')!), big, reason: 'the save still landed');
+    expect(again.entries, hasLength(1));
+    await again.close();
+  });
+
   test('a lock ends bringing back an older version at once', () async {
     final (s, _) = await backedUp(release: false);
     final file = (await sync.history(s)).firstWhere((h) => h.fileId == 'v');
