@@ -6,18 +6,34 @@
 # through adb reverse, so that Android's rules for apps in the background
 # count for them.
 #
-#   home       left with Home until Android has frozen the process; a hard
-#              shake (the panic lock) then; opened again (the cover), the PIN
-#              typed; left with Home once more, and shaken after 10 s
-#   screenoff  the screen switched off; shaken after 30 s
+#   home       left with Home for AWAY seconds; a hard shake (the panic lock)
+#              then; opened again
+#   screenoff  the screen switched off for AWAY seconds, half of them in
+#              Android's deep sleep (Doze); a hard shake then
+#   return     left for 20 s, opened again (the cover), the PIN typed
 #   idle       not left, not touched: the cover after 30 s; shaken there
 #   decoy      left and opened again; a decoy's PIN typed on the cover, and
 #              again when the app has come back
+#   notice     notifications allowed: what Android holds and shows of it; a
+#              tap on it
+#   limit      Android's time limit for the service, set to 40 s for this
+#   restricted left, then the app's battery use set to "Restricted"
+#   refused    the same before the restore, then left
+#   stop       "Stop" in the list of active apps
+#   swiped     swiped out of the recent apps
+#   views      a recording of leaving, the recent apps, and coming back from
+#              there, from the launcher and after the screen was off. The
+#              app's window can't be recorded while it is protected; "bare"
+#              builds it without that, to see what somebody looking at the
+#              phone sees ("views" after "bare" goes to views_bare)
+#   killed     the process killed three times while files come back; each time
+#              opened again, and the restore started again
 #
 # Pictures of the screen go to build/tmp/restore_left.
 #
-# Usage: tool/restore_left_test.sh <emulator-id> build|home|screenoff|idle|decoy ...
+# Usage: tool/restore_left_test.sh <emulator-id> build|bare|<case> ...
 # RATE: bytes a second for the whole restore (default 15000: over 6 minutes).
+# AWAY: seconds left alone in "home" and "screenoff" (default 330).
 set -uo pipefail
 
 DEVICE="${1:?emulator id}"; shift
@@ -54,7 +70,6 @@ looks() { # looks <seconds> <every>: until then, or until the process has ended
   done
 }
 events() { "$ADB" -s "$DEVICE" logcat -b events -d -v epoch 2>/dev/null | tr -d '\r' | grep -E "am_(freeze|unfreeze|proc_died|kill|proc_start)" | grep -F "$PKG" | grep -v ":media"; }
-is_frozen() { [ "$(events | grep -E "am_(un)?freeze" | tail -n 1 | grep -c "am_freeze")" = 1 ]; }
 shake() { # a hard shake; then how long until the process is gone (at most $1 s)
   local t0 t1 i
   t0="$(now)"
@@ -67,11 +82,25 @@ shake() { # a hard shake; then how long until the process is gone (at most $1 s)
   t1="$(events | grep am_proc_died | grep -F "$PID" | tail -n 1 | awk '{print $1}')"
   echo "      shaken at $t0: the process ended at ${t1:-?} ($(python -c "print('%.1f s later' % (${t1:-0} - $t0))"))"
 }
-until_frozen() {
-  for _ in $(seq 1 60); do is_frozen && { echo "      frozen by Android"; return; }; sleep 2; done
-  echo "      not frozen after 2 minutes"
-}
 picture() { "$ADB" -s "$DEVICE" exec-out screencap -p > "$L.$1.png"; echo "      picture: $L.$1.png"; }
+service() { # the service as Android sees it
+  echo "      service: $(sh dumpsys activity services "$PKG" | grep -A 40 "SyncService" | grep -oE "isForeground=[a-z]+ foregroundId=[0-9]+ types=[0-9a-fx]+|foregroundNoti=[^ ]+.*" | tr '\n' ' ' | cut -c1-230)"
+}
+gone_after() { # gone_after <seconds>: how long until the process is gone
+  local t0; t0=$(date +%s)
+  for _ in $(seq 1 $(($1 * 4))); do alive || break; sleep 0.25; done
+  alive && echo "      the process still runs $1 s later | $(said)" || echo "      the process has ended, within $(($(date +%s) - t0 + 1)) s"
+}
+record() { # record <name> <seconds>: goes on while the script does
+  "$ADB" -s "$DEVICE" shell "screenrecord --time-limit $2 /sdcard/restore_left_$1.mp4" >/dev/null 2>&1 & REC=$!
+  sleep 1.5
+}
+recorded() { # its pictures, eight a second, on one sheet
+  wait "$REC"
+  "$ADB" -s "$DEVICE" pull "/sdcard/restore_left_$1.mp4" "$L.$1.mp4" >/dev/null 2>&1
+  sh rm -f "/sdcard/restore_left_$1.mp4"
+  ffmpeg -y -loglevel error -i "$L.$1.mp4" -vf "fps=8,scale=135:-1,tile=16x7" -frames:v 1 "$L.$1.png" && echo "      pictures: $L.$1.png"
+}
 typed() { "$ADB" -s "$DEVICE" shell setprop debug.restoreleft "'$1'"; }
 until_said() { # until_said <text> <seconds>
   for _ in $(seq 1 "$2"); do app | grep -qE "$1" && break; sleep 1; done
@@ -89,6 +118,10 @@ stop_servers() {
   command -v powershell >/dev/null 2>&1 && powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name like 'python%'\" | Where-Object { \$_.CommandLine -match '--port $PORT' -or \$_.CommandLine -match 'slow_proxy.py $SLOW' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" >/dev/null 2>&1
   "$ADB" -s "$DEVICE" emu sensor set acceleration "$ACCEL" >/dev/null 2>&1
   typed ''
+  # As they were.
+  sh device_config delete activity_manager data_sync_fgs_timeout_duration >/dev/null 2>&1
+  sh dumpsys deviceidle unforce >/dev/null 2>&1; sh dumpsys battery reset >/dev/null 2>&1
+  sh cmd statusbar collapse >/dev/null 2>&1
   [ -n "${W:-}" ] && { sleep 1; rm -rf "$W"; }
 }
 trap stop_servers EXIT
@@ -104,6 +137,9 @@ begin() { # servers, a fresh install, and the restore up to its first file
   grant_media "$ADB" "$DEVICE" "$PKG"
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
   if [ "$CASE" = decoy ]; then typed decoy; else typed ''; fi
+  if [ "$CASE" = notice ]; then sh pm grant "$PKG" android.permission.POST_NOTIFICATIONS; fi
+  if [ "$CASE" = limit ]; then sh device_config put activity_manager data_sync_fgs_timeout_duration 40000; fi
+  if [ "$CASE" = refused ]; then sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; fi
   "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b events -c
   sh am start -n "$ACT" >/dev/null
   for _ in $(seq 1 240); do app | grep -qE "coming back|FAIL" && break; sleep 1; done
@@ -120,9 +156,11 @@ finish() {
 }
 
 for CASE in "$@"; do
-  L="$OUT/$CASE"
-  if [ "$CASE" = build ]; then
+  L="$OUT/$CASE${BARE:-}"
+  if [ "$CASE" = build ] || [ "$CASE" = bare ]; then
+    BARE=""; [ "$CASE" = bare ] && BARE="_bare"
     flutter build apk --debug --target-platform android-x64 -t integration_test/restore_left_device_test.dart \
+      --dart-define=SECURE_WINDOW=$([ "$CASE" = bare ] && echo false || echo true) \
       --dart-define=SYNC_SERVER=http://10.0.2.2:$PORT --dart-define=SLOW_SERVER=http://10.0.2.2:$SLOW > "$L.log" 2>&1 ||
       { tail -n 20 "$L.log"; exit 1; }
     echo "built"; continue
@@ -132,25 +170,71 @@ for CASE in "$@"; do
   LEFT=$(date +%s)
   case "$CASE" in
     home)
-      sh input keyevent KEYCODE_HOME; echo "      Home"
-      looks 9 1 && until_frozen; look
-      if ! shake 5; then
-        open_again; sleep 2; picture back; look
-        typed own; until_said "typed" 40; looks 16 5; picture pin; typed ''
-        sh input keyevent KEYCODE_HOME; echo "      Home"; LEFT=$(date +%s); sleep 10; look
-        shake 30 && { open_again; until_said "started again" 40; }
+      service; sh input keyevent KEYCODE_HOME; echo "      Home"
+      if looks "${AWAY:-330}" 15; then
+        sh cmd statusbar expand-notifications; sleep 2; picture drawer; sh cmd statusbar collapse
+        service; shake 30
+        open_again; until_said "started again" 40; sleep 1; picture back
       fi ;;
     screenoff)
       sh input keyevent KEYCODE_SLEEP; echo "      the screen off"
-      looks 30 6 && shake 30; open_again; until_said "started again" 40 ;;
+      if looks $((${AWAY:-330} / 2)) 15; then
+        sh dumpsys battery unplug; echo "      Doze: $(sh dumpsys deviceidle force-idle | tail -n 1)"
+        looks $((${AWAY:-330} / 2)) 15 && shake 30
+      fi
+      open_again; until_said "started again" 40 ;;
+    return)
+      sh input keyevent KEYCODE_HOME; echo "      Home"
+      looks 20 5; open_again; sleep 2; picture back; look
+      typed own; until_said "typed" 40; looks 16 5; picture pin ;;
     idle)
       if looks 42 6; then picture idle; looks 16 5; shake 30; until_said "started again" 40; picture after; fi ;;
     decoy)
       sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 3; open_again
       until_said "typed" 40
-      for _ in $(seq 1 60); do alive || break; sleep 0.5; done
-      alive && echo "      the process still runs" || echo "      the process has ended"
-      sleep 1; picture ended; until_said "started again" 40; picture again; until_said "reopened" 60 ;;
+      gone_after 30; sleep 1; picture ended; until_said "started again" 40; picture again; until_said "reopened" 60 ;;
+    notice)
+      sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 12
+      sh dumpsys notification --noredact | grep -A 60 "pkg=$PKG" | grep -E "importance=|vis=|android.title=|android.text=|channel=|flags=|mImportance|lockscreenVis" | sed 's/^ */        /' | cut -c1-200 | head -n 12
+      sh cmd statusbar expand-notifications; sleep 2; picture drawer
+      echo "      $(sh uiautomator dump /sdcard/restore_left.xml >/dev/null 2>&1; sh cat /sdcard/restore_left.xml | grep -oE 'text="[^"]+"' | tr '\n' ' ' | cut -c1-400)"
+      sh rm -f /sdcard/restore_left.xml ;;
+    limit)
+      sh input keyevent KEYCODE_HOME; echo "      Home"
+      looks 60 5; open_again; until_said "started again" 40 ;;
+    restricted)
+      sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
+      sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; echo "      battery use: Restricted"
+      looks 30 2; open_again; until_said "started again" 40 ;;
+    refused)
+      service; sh input keyevent KEYCODE_HOME; echo "      Home"
+      gone_after 15; open_again; until_said "started again" 40 ;;
+    stop)
+      sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
+      sh am stop-app "$PKG"; echo "      Stop"; gone_after 15
+      open_again; until_said "started again" 40 ;;
+    swiped)
+      sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
+      TASK="$(sh dumpsys activity recents | grep -F "$PKG" | grep -oE "Task\{[^ ]+ #[0-9]+" | grep -oE "[0-9]+$" | head -n 1)"
+      sh am stack remove "$TASK"; echo "      swiped out of the recent apps (task $TASK)"; gone_after 15
+      open_again; until_said "started again" 40 ;;
+    views)
+      record recents 14; sh input keyevent KEYCODE_HOME; sleep 2
+      sh input keyevent KEYCODE_APP_SWITCH; sleep 3; picture recents_list
+      sh input tap 540 1000; sleep 3; look; recorded recents
+      sh input keyevent KEYCODE_HOME; sleep 5
+      record launcher 7; sh am start -n "$ACT" >/dev/null 2>&1; sleep 3; look; recorded launcher
+      sh input keyevent KEYCODE_SLEEP; sleep 5
+      record screen_on 7; sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1; recorded screen_on; look ;;
+    killed)
+      typed resume
+      for n in 1 2 3; do
+        sleep $((4 + RANDOM % 9)); look
+        sh run-as "$PKG" kill -9 "$PID"; echo "      killed"; gone_after 5
+        "$ADB" -s "$DEVICE" logcat -c; LEFT=$(date +%s); open_again
+        until_said "reopened" 90; PID="$(sh pidof "$PKG")"
+      done
+      until_said "resumed|FAIL" 240 ;;
     *) echo "unknown case $CASE" ;;
   esac
   finish

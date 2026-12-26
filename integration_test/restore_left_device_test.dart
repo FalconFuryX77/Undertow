@@ -6,11 +6,13 @@
 // server at SYNC_SERVER, and at SLOW_SERVER the same one behind a slow line,
 // which the restore uses. The script says through the system property
 // debug.restoreleft which PIN is to be typed on the cover: "own" or "decoy"
-// (set from the start, the new vault also gets a decoy).
+// (set from the start, the new vault also gets a decoy); "resume": started
+// again, the restore is too, and every file is compared at its end.
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/gallery_home_screen.dart';
@@ -30,6 +32,11 @@ const syncServer = String.fromEnvironment('SYNC_SERVER');
 const slowServer = String.fromEnvironment('SLOW_SERVER');
 const files = int.fromEnvironment('FILES', defaultValue: 40);
 const newPin = 'new-phone1', decoyPin = 'decoy-pin1';
+
+Uint8List photo(int i) {
+  final random = Random(i);
+  return Uint8List.fromList(List.generate(150000, (_) => random.nextInt(256)));
+}
 
 Future<String> asked() async => ('${(await Process.run('getprop', ['debug.restoreleft'])).stdout}').trim();
 
@@ -102,7 +109,25 @@ void main() {
       await type(await asked() == 'decoy' ? decoyPin : newPin);
       await waitFor(find.byTooltip('Lock'));
       final vault = Provider.of<VaultService>(t.element(find.byType(Scaffold).first), listen: false);
-      say('reopened files=${vault.session!.entries.length} of $files');
+      final session = vault.session!;
+      Future<int> whole() async {
+        var n = 0;
+        for (final e in session.entries) {
+          final bytes = await session.readAll(e);
+          if (listEquals(bytes, photo(int.parse(e.item.id.split('-').last)))) n++;
+        }
+        return n;
+      }
+
+      say('reopened files=${session.entries.length} of $files, whole=${await whole()}');
+      if (await asked() == 'resume') {
+        final unlock = Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false);
+        final r = await unlock.whileRestoring(() => VaultSync().restoreMissing(session));
+        say('resumed: ${r.restored} restored, ${r.alreadyHere} already there, ${r.failed.length} failed; '
+            'files=${session.entries.length}, whole=${await whole()}');
+        final b = await VaultSync().backupAll(session);
+        say('resumed, backed up again: ${b.uploaded} sent, ${b.unchanged} unchanged');
+      }
       return;
     }
 
@@ -110,9 +135,8 @@ void main() {
     final tmp = await Directory('${(await getTemporaryDirectory()).path}/oldphone').create();
     final old = VaultService(storageDir: () async => tmp);
     final s = await old.create(pin: pb('old-phone1'), initialChunks: 512);
-    final random = Random(7);
     for (var i = 0; i < files; i++) {
-      final bytes = Uint8List.fromList(List.generate(150000, (_) => random.nextInt(256)));
+      final bytes = photo(i);
       await s.importBytes(bytes, VaultItem(
         id: 'photo-$i',
         title: 'photo-$i.jpg',
