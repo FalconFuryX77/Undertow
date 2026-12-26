@@ -19,6 +19,7 @@ const onceAVisit = {
   'acceptReaderKey', 'declineReaderKey', // who can read the backup
   'applyChoices', // which phones can
   'attachShells', 'setPieceFill', // where the vault lies on the phone
+  'dismissAlarm', // that something is wrong with the backup
 };
 
 /// Asked for every time, however lately it was typed.
@@ -32,7 +33,7 @@ const everyTime = {
 const notAsked = {
   'choose', // the name and icon in the launcher
   'backupAll', 'restoreMissing', 'rebuildShells', // copies what is there, or brings it back
-  'dismissAlarm', 'dismissShortPinSuggestion', // read, and put away
+  'dismissShortPinSuggestion', // read, and put away
   'registerRefusedPin', // a wrong PIN, counted
   'reloadSettings', // reads the lock settings again
   'deleteCopy', // what a stopped move out had written

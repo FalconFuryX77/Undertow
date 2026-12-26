@@ -47,7 +47,8 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | Launcher name and icon can be one of 42 skins, chosen inside the vault: plain names that fit a gallery with a camera and a trimmer, so there is no single icon to look for | Built (Stage 5). Helps against a person looking at the phone, not a tool that scans it: the package, the signing certificate (the same on every phone) and the internal names are unchanged, the whole list of skins can be read in the app's file (forty-two launcher entries in one app are themselves unusual), Android's Settings and permission prompts show the fixed name "Pictures", and a debug build shows a second icon |
 | The motion sensor is read only while a vault is open; the cover app never reacts to movement | Built |
 | A vault larger than its main piece (3 GB by default) is spread over storage shells: separate helper apps with no launcher icon and no permissions, named as add-on packs of the cover | Built (Stage 4e), used only when a vault outgrows its main piece. **Not hidden:** Android's Settings › Apps lists every installed shell with its size, and the main app's manifest names the shells and asks to install apps ([SHELLS_DESIGN.md](SHELLS_DESIGN.md) §8) |
-| Someone who takes the phone with the vault open can look at its settings, but not change those about getting in, locking, or what happens to the data: each needs the PIN of the vault that is open, whether it makes things stricter or looser. That is: both lock settings; the way in from the cover; connecting, disconnecting, starting over, how and when the backup runs, what is kept, the stop code, sealed mode, remote erase, revoking a phone; adding or sizing storage pieces. It is asked once for each visit to Settings, and again after the vault locks or two minutes pass without a touch. Changing the PIN, the decoy, the duress PIN, erasing and moving out ask every time. A wrong PIN changes nothing and counts towards the lockout. The same in every vault | Built (unreleased). A test reads the code for a setting that doesn't ask, and for one nobody has decided about |
+| Someone who takes the phone with the vault open can look at its settings, but not change those about getting in, locking, or what happens to the data: each needs the PIN of the vault that is open, whether it makes things stricter or looser. That is: both lock settings; the way in from the cover; connecting, disconnecting, starting over, how and when the backup runs, what is kept, the stop code, sealed mode, remote erase, revoking a phone; adding or sizing storage pieces; and putting a backup alarm away (anyone may read it). It is asked once for each visit to Settings, and again after the vault locks, the app is left or the phone's screen goes off, or two minutes pass without a touch. Changing the PIN, the decoy, the duress PIN, erasing and moving out ask every time. A wrong PIN changes nothing and counts (next row). The same in every vault | Built (unreleased). A test reads the code for a setting that doesn't ask, and for one nobody has decided about |
+| PINs can't be guessed at inside an open vault: one that is refused there (not this vault's, or a new one that is taken) counts together with the wrong ones at the lock screen. The fifth locks the vault, as any lock does, and starts the lockout | Built (unreleased). In v2.1.0 to v3.2.1 the fifth started the lockout but left the vault open, where guessing could go on |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
 | Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built |
 
@@ -58,13 +59,15 @@ app, isn't fooled by the cover. That's what the decoy (A2) is for.
 in Settings doesn't stop them from:
 - reading, adding, deleting and exporting files, backing up, restoring,
   switching the capture keys, or changing the launcher name and icon;
-- putting away a warning before the user has seen it (a backup alarm, or
-  that an older copy of the vault was put back);
+- putting away the warning that an older copy of the vault was put back,
+  before the user has seen it;
 - changing settings while the PIN is remembered, if the phone is taken with
   Settings open just after the user typed it (but not what asks every
   time);
-- trying PINs: five wrong ones start a lockout, but it holds only from the
-  next unlock on, not inside the vault that is open.
+- trying PINs, up to four (fewer if wrong ones were typed in the last 24
+  hours: the right PIN doesn't start the count again);
+- locking the vault by typing five wrong ones, which also cuts off what is
+  running in it (an export, a restore).
 
 The two lock settings and the way in belong to the phone, not to one
 vault, so the PIN of any vault on it, a decoy's too, is enough to change

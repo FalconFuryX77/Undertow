@@ -143,6 +143,10 @@ final List<Setting> settings = [
   Setting('sealing', tapKeys([Tx.sealedAccept]), SealedSettings.isOn, screen: _backup, before: _offered),
   Setting('not sealing', tapKeys([Tx.sealedDecline]), (s) => SealedSettings.offer(s) == null,
       screen: _backup, before: _offered),
+  Setting('putting a backup alarm away', tapKeys([Tx.backupAlarmDismiss]), (s) => VaultSync.alarms(s).length,
+      screen: _backup,
+      before: (s) => s.putExtra('sync.alarm', [BackupAlarm('rollback', 1, DateTime(2026, 12, 6)).toJson()]),
+      shown: (t) => find.byKey(Key(Tx.backupAlarmX('rollback'))).evaluate().length),
 ];
 
 void main() {
@@ -198,13 +202,13 @@ void main() {
   /// Settings over the cover, in the open vault. [keepsScreens]: a lock
   /// leaves them there, as the cover over a restore does.
   Future<void> show(WidgetTester t,
-      {Future<void> Function(VaultSession)? before, String pin = realPin, bool keepsScreens = false}) async {
+      {Future<void> Function(VaultSession)? before, String pin = realPin, bool decoy = false, bool keepsScreens = false}) async {
     t.view.physicalSize = const Size(1800, 36000); // so large that nothing scrolls, or is cut off
     t.view.devicePixelRatio = 3;
     addTearDown(t.view.reset);
     await t.runAsync(() async {
       final s = await vault.create(pin: pb(realPin), initialChunks: 24);
-      if (pin == decoyPin) await s.createDecoy(pin: pb(decoyPin));
+      if (decoy || pin == decoyPin) await s.createDecoy(pin: pb(decoyPin));
       await vault.lock();
       for (var i = 0; i < 100 && !unlock.stateKnown; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -410,6 +414,77 @@ void main() {
     await t.pumpAndSettle();
     expect(question, findsOneWidget);
     expect(await locksOnLeaving(t), now);
+    await done(t);
+  });
+
+  testWidgets('again once the app was left or the screen went off, with the vault still open', (t) async {
+    await show(t);
+    await t.tap(_leave);
+    await t.pumpAndSettle();
+    await answer(t, realPin);
+    expect(await locksOnLeaving(t), isFalse);
+    // The notification shade, or a dialog of Android's: not away.
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.tap(_leave);
+    await settle(t);
+    expect(question, findsNothing);
+    final was = await locksOnLeaving(t);
+    expect(was, isTrue);
+
+    leaveApp(t);
+    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await settle(t);
+    expect(vault.isUnlocked, isTrue);
+    await t.tap(_leave);
+    await t.pumpAndSettle();
+    expect(question, findsOneWidget);
+    expect(await locksOnLeaving(t), was);
+    await done(t);
+  });
+
+  testWidgets('the fifth refused PIN, wherever it was typed, locks the vault and leaves only the cover', (t) async {
+    await show(t, decoy: true);
+    // Twice as the vault's own PIN for a setting.
+    for (var i = 0; i < 2; i++) {
+      await t.tap(_leave);
+      await t.pumpAndSettle();
+      await answer(t, '11112222');
+    }
+    // Once where it asks every time.
+    await t.tap(find.text('Change PIN'));
+    await t.pumpAndSettle();
+    await answer(t, '11112222');
+    expect(await t.runAsync(AuthService().getFailedAttempts), 3);
+
+    // Once as a new PIN that is taken: the decoy's.
+    await t.tap(find.text('Change PIN'));
+    await t.pumpAndSettle();
+    await answer(t, realPin);
+    for (var i = 0; i < 2; i++) {
+      await typePin(t, decoyPin);
+      await t.tap(find.byKey(const Key('new-pin-ok')));
+      await t.pump();
+    }
+    await until(t, () => find.textContaining("can't be used").evaluate().isNotEmpty);
+    expect(await t.runAsync(AuthService().getFailedAttempts), 4);
+    expect(vault.isUnlocked, isTrue);
+    expect(find.text('cover'), findsNothing);
+
+    // The fifth.
+    await t.tap(find.text('Change PIN'));
+    await t.pumpAndSettle();
+    await answerPin(t, '11112222');
+    await until(t, () => !vault.isUnlocked && find.text('cover').evaluate().isNotEmpty);
+    await settle(t);
+    expect(vault.isUnlocked, isFalse);
+    expect(unlock.state, AccessState.lockout);
+    expect(find.text('cover'), findsOneWidget);
+    expect(find.byType(SettingsScreen), findsNothing);
+    expect(question, findsNothing);
+    expect(find.byType(SnackBar), findsNothing, reason: 'nothing on the cover says what happened');
     await done(t);
   });
 

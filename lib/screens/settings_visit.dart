@@ -22,8 +22,9 @@ Future<bool> mayChangeSetting(BuildContext context, [SettingsVisit? visit]) {
 
 /// One visit to Settings, from opening it to leaving it. It remembers that
 /// the PIN was typed (never the PIN) until the vault locks, the cover comes
-/// over it, or nobody has touched the screen for [quiet].
-class SettingsVisit {
+/// over it, the app is left or the phone's screen goes off, or nobody has
+/// touched the screen for [quiet].
+class SettingsVisit with WidgetsBindingObserver {
   static const Duration quiet = Duration(minutes: 2);
 
   /// Replaced in tests.
@@ -41,13 +42,17 @@ class SettingsVisit {
 
   SettingsVisit(this._unlock) {
     _unlock.addListener(_onUnlock);
-    WidgetsBinding.instance.pointerRouter.addGlobalRoute(_onPointer);
+    WidgetsBinding.instance
+      ..addObserver(this)
+      ..pointerRouter.addGlobalRoute(_onPointer);
   }
 
   void dispose() {
     _forget();
     _unlock.removeListener(_onUnlock);
-    WidgetsBinding.instance.pointerRouter.removeGlobalRoute(_onPointer);
+    WidgetsBinding.instance
+      ..removeObserver(this)
+      ..pointerRouter.removeGlobalRoute(_onPointer);
   }
 
   void _forget() {
@@ -57,6 +62,13 @@ class SettingsVisit {
 
   void _onUnlock() {
     if (_unlock.state != AccessState.open) _forget();
+  }
+
+  /// With "Lock when I leave the app" off the vault stays open then. The
+  /// app can't tell the screen going off from being left, and needn't.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) _forget();
   }
 
   void _onPointer(PointerEvent _) {

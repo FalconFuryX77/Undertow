@@ -1115,7 +1115,8 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// What the checks found wrong with the server, until the user says
-  /// they have seen it.
+  /// they have seen it. Anyone may read it; putting it away takes the PIN,
+  /// as a setting does, so that nobody else hides it from the owner.
   Widget _alarmCard(VaultSession s, BackupAlarm a) => Container(
         key: Key(Tx.backupAlarmX(a.kind)),
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
@@ -1138,10 +1139,10 @@ class _BackupScreenState extends State<BackupScreen> {
               key: Key(Tx.backupAlarmDismiss),
               onPressed: _busy
                   ? null
-                  : () async {
-                      await _sync.dismissAlarm(s, a.kind);
-                      if (mounted) setState(() {});
-                    },
+                  : () => _change(() async {
+                        await _sync.dismissAlarm(s, a.kind);
+                        if (mounted) setState(() {});
+                      }),
               child: const Text('I have read this'),
             ),
           ),

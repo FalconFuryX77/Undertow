@@ -16,11 +16,24 @@ Security-relevant changes are marked **security**.
   phone keeps, how long old versions are kept, the stop code, sealed mode,
   and revoking a phone; remote erase; adding storage pieces and their
   size.
-- It asks once for each visit to Settings, and again after the vault locks
-  or two minutes pass without a touch. Changing the PIN, the decoy, the
-  duress PIN, erasing and moving out ask every time, as before.
-- A cancelled or wrong PIN leaves the setting as it was. A wrong one counts
-  towards the lockout. It is the same in every vault.
+- **security** The fifth PIN refused inside an open vault now locks it. That
+  is a wrong one where the app asks for the PIN, or a new PIN that is
+  already taken. They count together with the wrong ones at the lock
+  screen, and the same lockout runs. In v2.1.0 to v3.2.1 the fifth started
+  the lockout, but the vault stayed open, and whoever held the phone could
+  go on trying which PINs are taken. What is running is cut off, as by any
+  lock: an export, a move, a restore. As at the lock screen, wrong PINs are
+  remembered for 24 hours after the last one, and the right PIN doesn't
+  start the count again.
+- **security** Putting away a backup alarm ("I have read this") asks for the
+  PIN too, so that nobody else can hide it from you. Anyone who has the
+  vault open can still read it.
+- It asks once for each visit to Settings, and again after the vault locks,
+  the app is left or the phone's screen goes off, or two minutes pass
+  without a touch. Changing the PIN, the decoy, the duress PIN, erasing and
+  moving out ask every time, as before.
+- A cancelled or wrong PIN leaves the setting as it was. It is the same in
+  every vault.
 - Not asked for: looking at settings, the launcher name and icon, the
   capture keys, backing up now, fetching and restoring.
 
