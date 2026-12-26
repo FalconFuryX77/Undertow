@@ -108,6 +108,14 @@ Not tried on a real phone yet: 4K, 60 pictures a second, H.265 in hardware,
 10 bits, several lenses, a real flash, and photos in full size during a video.
 The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 
+## After a full-screen video (unreleased)
+
+- On Android 9 and older the phone's status bar and navigation bar stayed
+  hidden after a vault video had filled the screen, on the cover too. They now
+  come back as they were when the app started, also if the vault locks
+  meanwhile. **In released versions too, up to v3.2.1.** Found in the code; not
+  tried on such a phone.
+
 ## Exporting several items (unreleased)
 
 - Several items can be exported at once: long-press an item in the vault

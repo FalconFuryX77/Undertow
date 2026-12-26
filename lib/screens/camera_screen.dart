@@ -20,6 +20,7 @@ import '../providers/vault_provider.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/security_channel_service.dart';
 import '../services/vault_service.dart';
+import '../theme/phone_bars.dart';
 import '../theme/ui.dart';
 import '../vault/vault_container.dart';
 import 'camera_panel.dart';
@@ -716,16 +717,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _hideBars(on);
   }
 
-  /// The phone's own bars would stay lit in the dark. They come back as they
-  /// are when the app starts, for the cover too: "edge to edge" would look
-  /// different on phones before Android 15.
+  /// The phone's own bars would stay lit in the dark.
   void _hideBars(bool hide) {
     if (hide == _barsHidden) return;
     _barsHidden = hide;
-    unawaited((hide
-            ? SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky)
-            : SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: SystemUiOverlay.values))
-        .catchError((Object _) {}));
+    unawaited(hide ? PhoneBars.hide() : PhoneBars.asAtStart());
   }
 
   // ─── Settings ────────────────────────────────────────────────────
