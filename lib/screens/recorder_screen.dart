@@ -58,8 +58,9 @@ class _RecorderScreenState extends State<RecorderScreen> {
   Future<void> _refresh() async {
     final s = await VaultRecorder.status();
     if (!mounted) return;
-    // Only this vault's own recording keeps it from auto-locking.
-    if (s.recording && s.recordingKey == _myKey) context.read<UnlockProvider>().onUserActivity();
+    // Only this vault's own recording keeps it from auto-locking, and only
+    // while the app is in front. The recording goes on after a lock.
+    if (s.recording && s.recordingKey == _myKey) context.read<UnlockProvider>().onOngoingUse();
     setState(() => _status = s);
   }
 

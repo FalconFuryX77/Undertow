@@ -116,6 +116,16 @@ Not tried on a real phone yet: 4K, 60 pictures a second, H.265 in hardware,
 10 bits, several lenses, a real flash, and photos in full size during a video.
 The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 
+## The idle time after the app is left (unreleased)
+
+- **security** With "Lock when I leave the app" switched off, sound that was
+  being recorded kept the vault open while the recorder's screen was open,
+  also after the app was left or the screen went off, for as long as the
+  recording ran. **In released versions too: v2.1.0 to v3.2.1.** Now that counts only
+  while the app is in front; after that the vault locks after its idle time,
+  and the recording goes on. The same holds for a video in the vault's camera,
+  which ends at the lock and is kept.
+
 ## After a full-screen video (unreleased)
 
 - On Android 9 and older the phone's status bar and navigation bar stayed

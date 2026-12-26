@@ -189,9 +189,11 @@ One screen for photos and videos, without modes.
   request for the satellites' place that comes more often than every five
   minutes. Without the permission nothing is asked.
 - During a video the phone's screen stays on, and the vault does not lock
-  because nobody touches it. It locks as ever when the app is left. What that
-  means for a phone put down while it films: [THREAT_MODEL.md](THREAT_MODEL.md),
-  "A phone put down while it films".
+  because nobody touches it. It locks as ever when the app is left; with "Lock
+  when I leave the app" switched off, after the idle time, which counts again
+  as soon as the app is no longer in front. The video ends there and is kept.
+  What that means for a phone put down while it films:
+  [THREAT_MODEL.md](THREAT_MODEL.md), "A phone put down while it films".
 
 ## 3. Long recordings
 

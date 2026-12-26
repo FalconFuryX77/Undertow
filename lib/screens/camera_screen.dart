@@ -547,8 +547,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _tick = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
         // Nobody touches the phone during a long video: that is no reason
-        // for the vault to lock, which would end it.
-        _unlock.onUserActivity();
+        // for the vault to lock, which would end it. Not so once the app is
+        // left: then it locks after its idle time, and the video is kept.
+        _unlock.onOngoingUse();
         setState(() {});
         unawaited(_look());
       });
