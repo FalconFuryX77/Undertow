@@ -156,7 +156,8 @@ record no place.
 - **On the computer:** which level a phone gets, from lists of what cameras and
   encoders offer; the way from a tap to a place on the sensor, for every
   rotation, mirrored and zoomed; cutting into parts (none too large, none
-  missing, each playable); the H.265 header; the free space rule; the export's
+  missing, each playable); the H.265 header; the free space rule; what waits
+  for room (over a restart, after room was made, weeks later); the export's
   rules, each with a lock, a cancel and a copy that doesn't match.
 - **On the emulator:** export through Android's real folder picker; recording
   at the levels it has; parts, with a small limit; DNG if its camera makes one.
