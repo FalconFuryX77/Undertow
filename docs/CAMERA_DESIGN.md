@@ -113,7 +113,11 @@ for all photos, those of the capture keys too).
 **Full storage.** Before the capture keys take a photo, its size at most is
 compared with what the phone has free. A JPEG is counted as large as the same
 picture not packed (1.5 bytes for each point, 64 MB at most). If there is
-less, none is taken: it would be lost.
+less, none is taken: it would be lost. The keys have no screen, but a buzz of
+its own for a photo that failed or was refused: a rattle of six short ticks
+(20 ms each, 20 ms apart). Refused at the press, it comes instead of the
+photo's tick; failed later, after it. With vibration off nothing is felt, and
+only the vault shows, once it is opened, that the photo is missing.
 
 At 60 pictures a second a photo in full size may cost a picture of the video.
 Only a real phone shows that.

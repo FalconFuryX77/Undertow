@@ -418,11 +418,27 @@ class RecorderService : Service() {
     // ─── Capture keys ───────────────────────────────────────────────
 
     private val captureActions = object : CaptureKeys.Actions {
-        override fun photo() {
+        override fun photo(): Boolean {
             triggers++
-            val key = armedKey ?: return
-            val c = camera ?: return
-            c.photo(key) { ok -> if (ok) photos++ else lastError = c.lastError }
+            val key = armedKey ?: return false
+            val c = camera ?: return false
+            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                lastError = "camera permission missing"
+                return false
+            }
+            if (!c.hasRoomForPhoto()) {
+                lastError = "storage full, no photo taken"
+                return false
+            }
+            c.photo(key) { ok ->
+                if (ok) {
+                    photos++
+                } else {
+                    lastError = c.lastError
+                    main.post { keys?.onPhotoFailed() }
+                }
+            }
+            return true
         }
 
         override fun startVideo(): Boolean {
@@ -481,14 +497,7 @@ class RecorderService : Service() {
             if (video || starting) stopCapture() else stopRecording()
         }
 
-        override fun buzz(kind: CaptureKeys.Buzz) = buzz(
-            when (kind) {
-                CaptureKeys.Buzz.PHOTO -> longArrayOf(0, 25)
-                CaptureKeys.Buzz.VIDEO -> longArrayOf(0, 90)
-                CaptureKeys.Buzz.AUDIO -> longArrayOf(0, 25, 90, 25, 90, 25)
-                CaptureKeys.Buzz.STOP -> longArrayOf(0, 60, 120, 60)
-            },
-        )
+        override fun buzz(kind: CaptureKeys.Buzz) = buzz(kind.pattern)
     }
 
     /** Stops the capture keys' video, also one that is still starting. */

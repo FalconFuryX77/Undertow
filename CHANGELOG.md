@@ -36,6 +36,9 @@ What changes now:
   room for the photo itself.
 - When the phone can't hold another photo, the capture keys take none. Before,
   it was taken and lost.
+- With the capture keys, a photo that failed or was refused has a buzz of its
+  own, a short rattle. Before, it felt like one that was taken. With vibration
+  off it still isn't noticed until the vault is opened.
 - The late picture of a photo that had failed can no longer be taken for the
   next photo. (By the code; never seen.)
 - When something waits because the phone, and not the vault, is full, the

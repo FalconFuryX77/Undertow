@@ -21,7 +21,12 @@ package com.videotrimmer.local
  */
 class CaptureKeys(private val actions: Actions) {
     interface Actions {
-        fun photo()
+        /**
+         * Takes a photo. False if that can't even be tried (no storage, no
+         * camera permission). If it fails after that, [onPhotoFailed]
+         * follows.
+         */
+        fun photo(): Boolean
 
         /**
          * Starts a video. False if that can't even be tried (no camera
@@ -39,7 +44,19 @@ class CaptureKeys(private val actions: Actions) {
         fun buzz(kind: Buzz)
     }
 
-    enum class Buzz { PHOTO, VIDEO, AUDIO, STOP }
+    /**
+     * What is felt, in milliseconds: off, on, off, on... None can be taken
+     * for another if a part of it is missed.
+     */
+    enum class Buzz(vararg val pattern: Long) {
+        PHOTO(0, 25),
+        VIDEO(0, 90),
+        AUDIO(0, 25, 90, 25, 90, 25),
+        STOP(0, 60, 120, 60),
+
+        /** No photo: a rattle, no longer than the sound's ticks and no stronger than the two buzzes at a stop. */
+        FAILED(0, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20),
+    }
 
     enum class State {
         IDLE,
@@ -98,10 +115,10 @@ class CaptureKeys(private val actions: Actions) {
         }
     }
 
-    private fun down() {
-        actions.photo()
-        actions.buzz(Buzz.PHOTO)
-    }
+    private fun down() = actions.buzz(if (actions.photo()) Buzz.PHOTO else Buzz.FAILED)
+
+    /** A photo that was tried has failed. Its tick has been felt already, at the press. */
+    fun onPhotoFailed() = actions.buzz(Buzz.FAILED)
 
     private fun up() {
         when (state) {

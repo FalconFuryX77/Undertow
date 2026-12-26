@@ -1,12 +1,13 @@
 package com.videotrimmer.local
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptureKeysTest {
-    private class Fake(var videoStarts: Boolean = true, var audioStarts: Boolean = true) : CaptureKeys.Actions {
+    private class Fake(var videoStarts: Boolean = true, var audioStarts: Boolean = true, var photoTried: Boolean = true) : CaptureKeys.Actions {
         val log = mutableListOf<String>()
-        override fun photo() { log += "photo" }
+        override fun photo(): Boolean { log += "photo"; return photoTried }
         override fun startVideo(): Boolean { log += "video"; return videoStarts }
         override fun startAudio(): Boolean { log += "audio"; return audioStarts }
         override fun stop() { log += "stop" }
@@ -28,6 +29,35 @@ class CaptureKeysTest {
         k.press(-1, 1300)
         assertEquals(listOf("photo", "buzz:PHOTO", "photo", "buzz:PHOTO", "photo", "buzz:PHOTO"), f.log)
         assertEquals(CaptureKeys.State.IDLE, k.state)
+    }
+
+    @Test
+    fun `a photo that can't be taken is felt as that, and never as one that was`() {
+        val f = Fake(photoTried = false)
+        val k = CaptureKeys(f)
+        k.press(-1, 1000)
+        assertEquals(listOf("photo", "buzz:FAILED"), f.log)
+        // One that fails later has had its tick, and gets the other as well.
+        f.photoTried = true
+        k.press(-1, 2000)
+        k.onPhotoFailed()
+        assertEquals(listOf("photo", "buzz:FAILED", "photo", "buzz:PHOTO", "buzz:FAILED"), f.log)
+        // Nothing else changes by it.
+        k.press(1, 3000)
+        k.onPhotoFailed()
+        assertEquals(CaptureKeys.State.VIDEO, k.state)
+    }
+
+    @Test
+    fun `a failed photo feels like nothing else, and is no longer or stronger than the others`() {
+        fun parts(b: CaptureKeys.Buzz) = b.pattern.size / 2
+        fun on(b: CaptureKeys.Buzz) = b.pattern.filterIndexed { i, _ -> i % 2 == 1 }.sum()
+        val failed = CaptureKeys.Buzz.FAILED
+        val others = CaptureKeys.Buzz.entries - failed
+        assertEquals(0, failed.pattern.size % 2)
+        assertTrue("many more parts than any other", others.all { parts(failed) >= 2 * parts(it) })
+        assertTrue("no longer than the longest", failed.pattern.sum() <= others.maxOf { it.pattern.sum() })
+        assertTrue("nor stronger than the strongest", on(failed) <= others.maxOf { on(it) })
     }
 
     @Test

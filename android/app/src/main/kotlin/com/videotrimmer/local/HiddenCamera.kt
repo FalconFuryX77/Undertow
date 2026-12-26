@@ -80,10 +80,14 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         set(value) {
             if (field == value) return
             field = value
+            photoSize = null
             // Opened for the old one: the next press opens it anew.
             ops.execute { if (recorder == null) closeCamera() }
         }
     private var recorder: VideoRecorder? = null
+
+    /** How large the next photo will be; null: not worked out yet. */
+    @Volatile private var photoSize: Pair<Int, Int>? = null
 
     @Volatile private var deviceOrientation = 0
     private var orientation: OrientationEventListener? = null
@@ -101,6 +105,19 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     private val closeWhenIdle = Runnable { ops.execute { if (recorder == null) closeCamera() } }
 
     // ─── What the service asks for ─────────────────────────────────
+
+    /**
+     * Whether the phone can hold another photo, as large as it can get.
+     * Known without opening the camera, so that a press is answered at once.
+     */
+    fun hasRoomForPhoto(): Boolean {
+        val (w, h) = photoSize ?: try {
+            quality.photo.pick(PhoneOffer.usualJpegs(manager.getCameraCharacteristics(backCamera()))).also { photoSize = it }
+        } catch (_: Exception) {
+            return true // the camera itself will say what is wrong
+        }
+        return stagingDir.usableSpace >= RecordingRoom.photoBytes(w, h)
+    }
 
     /** Takes one photo and stages it for [recKey]. Returns at once; [onDone] says whether it was staged. */
     fun photo(recKey: ByteArray, onDone: (Boolean) -> Unit = {}) {
@@ -171,6 +188,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                     repeat(record = true, extra = rec.inputSurface, fps = plan.fps)
                     rec.start()
                     recorder = rec
+                    photoSize = snap?.let { it.width to it.height }
                     return
                 } catch (e: Throwable) {
                     failed = e
@@ -206,6 +224,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                 if (error != null) lastError = "video: $error"
                 snapshot?.close()
                 snapshot = null
+                photoSize = null
                 recordingVideo = false
                 closeCamera()
             }
@@ -229,6 +248,13 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         cb.postDelayed(closeWhenIdle, IDLE_CLOSE_MS)
     }
 
+    private fun backCamera(): String {
+        val ids = manager.cameraIdList
+        return ids.firstOrNull {
+            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } ?: ids.firstOrNull() ?: throw IllegalStateException("no camera")
+    }
+
     @SuppressLint("MissingPermission")
     private fun openIfNeeded() {
         cb.removeCallbacks(closeWhenIdle)
@@ -237,10 +263,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         check(ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             "camera permission missing"
         }
-        val ids = manager.cameraIdList
-        val id = ids.firstOrNull {
-            manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
-        } ?: ids.firstOrNull() ?: throw IllegalStateException("no camera")
+        val id = backCamera()
         val c = manager.getCameraCharacteristics(id)
         chars = c
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
