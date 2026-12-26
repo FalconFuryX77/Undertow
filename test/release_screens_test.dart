@@ -141,10 +141,9 @@ void main() {
   }
 
   /// Fetching as the real one does it: the original streamed back in.
-  Future<void> fakeFetch(VaultSession s, String id, {void Function(double)? onProgress, bool Function()? cancelled}) async {
+  Future<void> fakeFetch(VaultSession s, String id, {void Function(double)? onProgress}) async {
     var at = 0;
     await s.rematerialize(id, length: photo.length, macKey: macKey, onProgress: onProgress, read: (max) async {
-      if (cancelled?.call() == true) throw const FetchCancelled();
       final end = min<int>(photo.length, at + min<int>(max, 50000));
       final out = Uint8List.sublistView(photo, at, end);
       at = end;
@@ -182,9 +181,9 @@ void main() {
     phone(t);
     await t.runAsync(released);
     var calls = 0;
-    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+    fetchOriginal = (s, id, {onProgress, stop}) async {
       calls++;
-      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+      await fakeFetch(s, id, onProgress: onProgress);
     };
     await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
     await settle(t, rounds: 10);
@@ -207,12 +206,12 @@ void main() {
     phone(t);
     await t.runAsync(released);
     var online = false;
-    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+    fetchOriginal = (s, id, {onProgress, stop}) async {
       if (!online) {
         throw SyncSetupException('Only the preview is on this phone. The backup could not be reached; try again '
             'with a connection.');
       }
-      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+      await fakeFetch(s, id, onProgress: onProgress);
     };
     await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
     await settle(t, rounds: 10);
@@ -232,11 +231,9 @@ void main() {
   testWidgets('cancelled: nothing changes, the kept copy is still shown', (t) async {
     phone(t);
     await t.runAsync(released);
-    fetchOriginal = (s, id, {onProgress, cancelled}) async {
-      while (cancelled?.call() != true) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      await fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    fetchOriginal = (s, id, {onProgress, stop}) async {
+      await stop; // as the real one on a dead line: only Cancel ends it
+      throw const FetchCancelled();
     };
     await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
     await settle(t, rounds: 10);
@@ -265,7 +262,7 @@ void main() {
         await t.runAsync(released);
         final hold = Completer<void>();
         var ended = false;
-        fetchOriginal = (s, id, {onProgress, cancelled}) async {
+        fetchOriginal = (s, id, {onProgress, stop}) async {
           await hold.future;
           ended = true;
           if (end != null) throw end;
@@ -395,7 +392,7 @@ void main() {
     expect(find.textContaining('Fetch everything back to this phone before starting over'), findsOneWidget);
 
     // Fetch everything back: then nothing is left only in the backup.
-    fetchOriginal = (s, id, {onProgress, cancelled}) => fakeFetch(s, id, onProgress: onProgress, cancelled: cancelled);
+    fetchOriginal = (s, id, {onProgress, stop}) => fakeFetch(s, id, onProgress: onProgress);
     await t.tap(find.byKey(const Key('fetch-all')));
     await settle(t);
     expect(VaultSync.releasedCount(s), 0);

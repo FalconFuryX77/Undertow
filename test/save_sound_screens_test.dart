@@ -200,7 +200,7 @@ void main() {
   testWidgets('full size only in the backup: asked, fetched, then saved; not asked again', (t) async {
     final s = await show(t, clip, then: release);
     var fetched = 0;
-    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+    fetchOriginal = (s, id, {onProgress, stop}) async {
       fetched++;
       await s.delete(id);
       await s.importBytes(mp4, clip);
@@ -307,7 +307,7 @@ void main() {
     testWidgets('a $how while the full size is fetched first: the sound is not begun, and nothing opens on the cover',
         (t) async {
       final hold = Completer<void>(), fetching = Completer<void>();
-      fetchOriginal = (s, id, {onProgress, cancelled}) {
+      fetchOriginal = (s, id, {onProgress, stop}) {
         fetching.complete();
         return hold.future;
       };
