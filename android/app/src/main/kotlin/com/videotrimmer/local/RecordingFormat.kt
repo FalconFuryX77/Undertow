@@ -68,8 +68,17 @@ import javax.crypto.spec.SecretKeySpec
  *                      u32 a, u32 b (rate and channels, or width and height),
  *                      u16 rotation, u8 count, (u32 len, codec config)…
  *          0x11 sample: u8 track, u8 flags (1 = sync), u64 time (µs),
- *                       u32 len, data (H.264 as length-prefixed NAL units)
- *   both:  3 end
+ *                       u32 len, data (H.264 and H.265 as length-prefixed
+ *                       NAL units)
+ *          0x14 part (optional, after start): u16 which part of a long
+ *                    recording this is, from 2
+ *          0x15 colour (optional, after its track): u8 track, then as in
+ *                    ISO 23091-2: u8 primaries, u8 transfer, u8 matrix,
+ *                    u8 1 if full range
+ *   photo: 0x20 photo: u64 time (ms), u32 length of the JPEG
+ *          0x22 raw photo: u64 time (ms); how long it gets isn't known yet
+ *          0x21 part: u32 len, that much of the file
+ *   all:   3 end
  * Segments are written about once a second, so if the phone dies mid-way
  * only the last second is lost. The final flag lets a reader tell a finished
  * recording from one cut short.
@@ -91,10 +100,15 @@ object RecordingFormat {
     const val REC_START = 0x12
     const val REC_PLACE = 0x13
     const val PLACE_LEN = 1 + 8 + 8 + 8 + 4
+    const val REC_VIDEO_PART = 0x14
+    const val REC_COLOR = 0x15
 
     /** A photo from the capture keys: type, when (ms), JPEG length; then its parts. */
     const val REC_PHOTO = 0x20
     const val REC_PHOTO_PART = 0x21
+
+    /** A raw photo (DNG): type, when (ms); then its parts, as they are made. */
+    const val REC_RAW = 0x22
 
     /** A photo is written a megabyte per segment. */
     const val PHOTO_PART = 1024 * 1024
@@ -275,10 +289,32 @@ class SegmentWriter(
         }
     }
 
+    /**
+     * Closes the file as it is, without the end record: it counts as cut
+     * short. For what is of no use unfinished.
+     */
+    fun abandon() {
+        if (closed) return
+        closed = true
+        pending.reset()
+        try {
+            out.close()
+        } catch (_: Exception) {
+        } finally {
+            key.fill(0)
+            headerKey.fill(0)
+        }
+    }
+
     fun flush(final: Boolean = false) {
-        check(!poisoned) { "an earlier write failed" }
         val plain = pending.toByteArray()
         pending.reset()
+        write(plain, final)
+    }
+
+    /** Seals and writes [plain], whole records, as one segment; wipes it. */
+    fun write(plain: ByteArray, final: Boolean = false) {
+        check(!poisoned) { "an earlier write failed" }
         // Claim the index before writing: if the write fails after part of
         // it reached the disk, nothing else is ever sealed under this nonce.
         val i = index++
@@ -574,7 +610,7 @@ class Recording(
 
 object RecordingReader {
     /** What a staged file holds, as far as its first segment tells. */
-    enum class Kind { AUDIO, VIDEO, PHOTO, EMPTY }
+    enum class Kind { AUDIO, VIDEO, PHOTO, RAW, EMPTY }
 
     /**
      * Whether [file] belongs to the vault with this key pair, and if so what
@@ -588,6 +624,7 @@ object RecordingReader {
                 RecordingFormat.REC_START, RecordingFormat.REC_TRACK -> Kind.VIDEO
                 RecordingFormat.REC_CONFIG, RecordingFormat.REC_FRAME -> Kind.AUDIO
                 RecordingFormat.REC_PHOTO -> Kind.PHOTO
+                RecordingFormat.REC_RAW -> Kind.RAW
                 else -> Kind.EMPTY
             }
             first.fill(0)

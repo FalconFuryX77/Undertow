@@ -120,7 +120,7 @@ class MainActivity : FlutterActivity() {
     private var copiedSensitive = false
 
     /** Videos being streamed into the vault, by handle. */
-    private val exports = HashMap<Int, Mp4Exporter>()
+    private val exports = HashMap<Int, StagedExport>()
     private var nextExport = 1
 
     // ─── Ending the process on lock ─────────────────────────────────
@@ -724,8 +724,8 @@ class MainActivity : FlutterActivity() {
                         } else {
                             null
                         }
-                        if (kind == RecordingReader.Kind.VIDEO) {
-                            mapOf("video" to true)
+                        if (kind == RecordingReader.Kind.VIDEO || kind == RecordingReader.Kind.RAW) {
+                            mapOf("video" to true) // too large for memory: "videoOpen"
                         } else if (kind == RecordingReader.Kind.PHOTO) {
                             // Not whole (the phone died as it was written): nothing to keep.
                             val photo = RecordingReader.openPhoto(file, pub, key)
@@ -774,7 +774,20 @@ class MainActivity : FlutterActivity() {
                     val key = call.argument<ByteArray>("key")!!
                     val pub = call.argument<ByteArray>("pub")
                     try {
-                        val ex = if (file.exists() && !isActive(file)) Mp4Exporter.open(file, pub, key) else null
+                        val usable = file.exists() && !isActive(file)
+                        if (usable && RecordingReader.probe(file, pub, key) == RecordingReader.Kind.RAW) {
+                            // Not whole (the phone died as it was written): nothing to keep.
+                            val raw = RawExporter.open(file, pub, key) ?: return@inBackground mapOf("empty" to true)
+                            return@inBackground mapOf(
+                                "handle" to synchronized(exports) { (nextExport++).also { exports[it] = raw } },
+                                "length" to raw.length,
+                                "startedAt" to raw.takenAtMs,
+                                "durationMs" to 0L,
+                                "complete" to true,
+                                "raw" to true,
+                            )
+                        }
+                        val ex = if (usable) Mp4Exporter.open(file, pub, key) else null
                         if (ex == null) {
                             null
                         } else if (ex.scan.count == 0) {
@@ -789,6 +802,7 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to ex.scan.startedAtMs,
                                 "durationMs" to ex.scan.durationMs,
                                 "complete" to ex.scan.complete,
+                                "part" to ex.scan.part,
                                 "width" to (v?.a ?: 0),
                                 "height" to (v?.b ?: 0),
                                 "rotation" to (v?.rotation ?: 0),
@@ -863,6 +877,8 @@ class MainActivity : FlutterActivity() {
                     "durationUs" to (if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) f.getLong(android.media.MediaFormat.KEY_DURATION) else -1L),
                     "width" to (if (f.containsKey(android.media.MediaFormat.KEY_WIDTH)) f.getInteger(android.media.MediaFormat.KEY_WIDTH) else 0),
                     "height" to (if (f.containsKey(android.media.MediaFormat.KEY_HEIGHT)) f.getInteger(android.media.MediaFormat.KEY_HEIGHT) else 0),
+                    "channels" to (if (f.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) else 0),
+                    "rate" to (if (f.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) else 0),
                 )
             }
             var samples = 0

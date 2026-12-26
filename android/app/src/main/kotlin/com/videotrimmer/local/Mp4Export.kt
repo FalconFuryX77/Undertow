@@ -32,6 +32,19 @@ class MediaTrack(
     val csd: List<ByteArray>,
 ) {
     val isVideo: Boolean get() = kind == 2
+    val isHevc: Boolean get() = mime == "video/hevc"
+
+    /** Primaries, transfer, matrix, full range (1 or 0), if the recording says. */
+    var color: ByteArray? = null
+}
+
+/** What a staged file becomes in the vault, handed out piece by piece. */
+interface StagedExport : Closeable {
+    /** All of it, in bytes. */
+    val length: Long
+
+    /** Up to [max] more bytes; empty once all [length] bytes were read. */
+    fun read(max: Int): ByteArray
 }
 
 /** The sample table of one staged video, from [MediaScan.scan]. */
@@ -47,6 +60,8 @@ class MediaScan(
     val count: Int,
     /** False if the recording was cut short (phone died) or damaged. */
     val complete: Boolean,
+    /** Which part of a long recording it is: 1 for the first, or the only one. */
+    val part: Int = 1,
 ) {
     val payloadBytes: Long get() {
         var n = 0L
@@ -75,6 +90,7 @@ class MediaScan(
             reader.use { r ->
                 var startedAt = 0L
                 var place: DoubleArray? = null
+                var part = 1
                 val tracks = LinkedHashMap<Int, MediaTrack>()
                 var cap = 4096
                 var track = ByteArray(cap)
@@ -97,6 +113,11 @@ class MediaScan(
                                 RecordingFormat.REC_PLACE -> {
                                     place = doubleArrayOf(b.double, b.double, b.double)
                                     b.float
+                                }
+                                RecordingFormat.REC_VIDEO_PART -> part = b.short.toInt() and 0xffff
+                                RecordingFormat.REC_COLOR -> {
+                                    val t = tracks[b.get().toInt() and 0xff] ?: break@outer
+                                    t.color = ByteArray(4).also { b.get(it) }
                                 }
                                 RecordingFormat.REC_TRACK -> {
                                     val t = readTrack(b)
@@ -139,7 +160,7 @@ class MediaScan(
                     }
                 }
                 if (!video) return null
-                return MediaScan(startedAt, place, tracks.values.toList(), track, size, pts, sync, n, r.finalSeen && ended)
+                return MediaScan(startedAt, place, tracks.values.toList(), track, size, pts, sync, n, r.finalSeen && ended, part)
             }
         }
 
@@ -172,9 +193,9 @@ class Mp4Exporter private constructor(
     private val privateKey: ByteArray,
     val scan: MediaScan,
     audioTimes: Boolean,
-) : Closeable {
+) : StagedExport {
     private val header: ByteArray
-    val length: Long
+    override val length: Long
     private var headerAt = 0
     private var reader: SegmentReader? = null
     private var sample = 0
@@ -198,8 +219,7 @@ class Mp4Exporter private constructor(
         length = header.size + scan.payloadBytes
     }
 
-    /** Up to [max] more bytes; empty once all [length] bytes were read. */
-    fun read(max: Int): ByteArray {
+    override fun read(max: Int): ByteArray {
         val out = ByteArrayOutputStream(minOf(max, 4 shl 20))
         while (out.size() < max) {
             if (headerAt < header.size) {
@@ -234,6 +254,8 @@ class Mp4Exporter private constructor(
                 when (b.get().toInt() and 0xff) {
                     RecordingFormat.REC_START -> b.long
                     RecordingFormat.REC_PLACE -> b.position(b.position() + RecordingFormat.PLACE_LEN - 1)
+                    RecordingFormat.REC_VIDEO_PART -> b.short
+                    RecordingFormat.REC_COLOR -> b.position(b.position() + 5)
                     RecordingFormat.REC_TRACK -> skipTrack(b)
                     RecordingFormat.REC_SAMPLE -> {
                         val id = b.get().toInt() and 0xff
@@ -314,7 +336,8 @@ object Mp4Writer {
         val made = if (scan.startedAtMs > 0) scan.startedAtMs / 1000 + MP4_EPOCH_OFFSET else 0L
 
         val ftyp = box("ftyp") {
-            it.str("isom"); it.u32(0x200); it.str("isom"); it.str("iso2"); it.str("avc1"); it.str("mp41")
+            it.str("isom"); it.u32(0x200); it.str("isom"); it.str("iso2")
+            it.str(if (tracks.any { t -> t.isHevc }) "hvc1" else "avc1"); it.str("mp41")
         }
         // The moov size doesn't depend on the chunk offsets' values, so build
         // it once with zero offsets to learn where the media will start.
@@ -428,7 +451,7 @@ object Mp4Writer {
     private fun stbl(t: MediaTrack, tm: Timing, idx: IntArray, offsets: LongArray, scan: MediaScan) = box("stbl") { stbl ->
         stbl.raw(box("stsd") {
             it.u32(0); it.u32(1)
-            it.raw(if (t.isVideo) avc1(t) else mp4a(t))
+            it.raw(if (!t.isVideo) mp4a(t) else if (t.isHevc) hvc1(t) else avc1(t))
         })
         stbl.raw(box("stts") { b ->
             val runs = ArrayList<Pair<Int, Int>>()
@@ -485,10 +508,96 @@ object Mp4Writer {
                 b.u8(0xFC or 1); b.u8(0xF8); b.u8(0xF8); b.u8(0)
             }
         }
-        return box("avc1") { b ->
-            b.zeros(6); b.u16(1); b.zeros(16); b.u16(t.a); b.u16(t.b)
-            b.u32(0x00480000); b.u32(0x00480000); b.u32(0); b.u16(1); b.zeros(32); b.u16(0x0018); b.u16(0xFFFF)
-            b.raw(avcC)
+        return picture("avc1", t, avcC)
+    }
+
+    /** A video's sample entry, with the encoder's settings in [config]. */
+    private fun picture(type: String, t: MediaTrack, config: ByteArray): ByteArray = box(type) { b ->
+        b.zeros(6); b.u16(1); b.zeros(16); b.u16(t.a); b.u16(t.b)
+        b.u32(0x00480000); b.u32(0x00480000); b.u32(0); b.u16(1); b.zeros(32); b.u16(0x0018); b.u16(0xFFFF)
+        b.raw(config)
+        t.color?.let { (primaries, transfer, matrix, full) ->
+            b.raw(box("colr") {
+                it.str("nclx"); it.u16(primaries.toInt()); it.u16(transfer.toInt()); it.u16(matrix.toInt())
+                it.u8(if (full.toInt() == 1) 0x80 else 0)
+            })
+        }
+    }
+
+    private fun hvc1(t: MediaTrack): ByteArray {
+        val nals = t.csd.flatMap { splitAnnexB(it) }.filter { it.size > 2 }
+        return picture("hvc1", t, box("hvcC") { it.raw(hevcConfig(nals)) })
+    }
+
+    /**
+     * What a player needs to know before the first picture (`hvcC`, ISO
+     * 14496-15): the profile and depth, read from the encoder's own
+     * parameter sets, and those sets.
+     */
+    internal fun hevcConfig(nals: List<ByteArray>): ByteArray {
+        fun of(type: Int) = nals.filter { (it[0].toInt() shr 1) and 0x3f == type }
+        val sets = listOf(32, 33, 34).map { it to of(it) } // VPS, SPS, PPS
+        require(sets.all { it.second.isNotEmpty() }) { "no H.265 parameter sets" }
+        // Two bytes of header, then the bits; a 3 after two zeros is only
+        // there so that no start code appears.
+        val sps = Bits(unescape(sets[1].second[0].copyOfRange(2, sets[1].second[0].size)))
+        sps.skip(4)
+        val subLayers = sps.read(3)
+        val nested = sps.read(1)
+        val profile = ByteArray(12) { sps.read(8).toByte() } // profile, compatibility, constraints, level
+        val present = List(subLayers) { sps.read(1) to sps.read(1) }
+        if (subLayers > 0) sps.skip(2 * (8 - subLayers))
+        for ((p, l) in present) sps.skip(88 * p + 8 * l)
+        sps.ue() // its id
+        val chroma = sps.ue()
+        if (chroma == 3) sps.skip(1)
+        sps.ue(); sps.ue() // width and height
+        if (sps.read(1) == 1) repeat(4) { sps.ue() } // what is cropped off
+        val luma = sps.ue()
+        val chromaDepth = sps.ue()
+        val b = Buf()
+        b.u8(1); b.raw(profile)
+        b.u16(0xF000); b.u8(0xFC); b.u8(0xFC or chroma); b.u8(0xF8 or luma); b.u8(0xF8 or chromaDepth)
+        b.u16(0); b.u8(((subLayers + 1) shl 3) or (nested shl 2) or 3)
+        b.u8(sets.size)
+        for ((type, list) in sets) {
+            b.u8(0x80 or type); b.u16(list.size)
+            list.forEach { b.u16(it.size); b.raw(it) }
+        }
+        return b.out.toByteArray()
+    }
+
+    private fun unescape(d: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream(d.size)
+        var zeros = 0
+        for (x in d) {
+            if (zeros >= 2 && x.toInt() == 3) {
+                zeros = 0
+                continue
+            }
+            zeros = if (x.toInt() == 0) zeros + 1 else 0
+            out.write(x.toInt())
+        }
+        return out.toByteArray()
+    }
+
+    private class Bits(private val d: ByteArray) {
+        private var at = 0
+        fun read(n: Int): Int {
+            var v = 0
+            repeat(n) {
+                v = (v shl 1) or ((d[at shr 3].toInt() shr (7 - (at and 7))) and 1)
+                at++
+            }
+            return v
+        }
+        fun skip(n: Int) { at += n }
+
+        /** Exp-Golomb: as many zeros as bits follow the one. */
+        fun ue(): Int {
+            var zeros = 0
+            while (read(1) == 0) zeros++
+            return (1 shl zeros) - 1 + read(zeros)
         }
     }
 
@@ -501,7 +610,7 @@ object Mp4Writer {
         val dcd = desc(
             0x04,
             ByteBuffer.allocate(13).put(0x40).put(0x15).put(0).putShort(0x1800)
-                .putInt(128000).putInt(128000).array() + dsi,
+                .putInt(128000 * t.b).putInt(128000 * t.b).array() + dsi,
         )
         val sl = desc(0x06, byteArrayOf(0x02))
         val es = desc(0x03, byteArrayOf(0, 0, 0) + dcd + sl)
