@@ -7,7 +7,9 @@
 // which the restore uses. The script says through the system property
 // debug.restoreleft which PIN is to be typed on the cover: "own" or "decoy"
 // (set from the start, the new vault also gets a decoy); "resume": started
-// again, the restore is too, and every file is compared at its end.
+// again, the restore is too, to its end. If nobody touches the app that is
+// under the cover, and the vault locks at that moment: so the files are
+// compared the next time it is opened; "check": they are, and backed up.
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -48,7 +50,7 @@ void main() {
     print('[restoreleft] $s');
   }
 
-  testWidgets('a restore goes on when the app is left', (t) async {
+  Future<void> run(WidgetTester t) async {
     Future<void> waitFor(Finder f, {int seconds = 90}) async {
       final end = DateTime.now().add(Duration(seconds: seconds));
       while (f.evaluate().isEmpty) {
@@ -95,6 +97,23 @@ void main() {
       say('typed $pin');
     }
 
+    // The test lasts as long as the process: with it go the app's screens,
+    // and nobody would hear any more that the app is left. A vault that has
+    // locked under the cover, on screen, keeps the process until then; left,
+    // it is to end within seconds.
+    Future<void> untilItEnds(VaultService vault) async {
+      binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
+      var away = 0;
+      for (var s = 1; s < 14 * 60; s++) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        final open = vault.isUnlocked;
+        away = open || binding.lifecycleState == AppLifecycleState.resumed ? 0 : away + 1;
+        say('after: t=$s open=$open app=${binding.lifecycleState?.name} '
+            'sees=${find.byType(GalleryHomeScreen).evaluate().isNotEmpty ? 'cover' : ''}');
+        if (away == 10) say('FAIL: left and locked, and the process still runs 10 s later');
+      }
+    }
+
     // Started again after the lock: the cover (or, after a decoy's PIN on
     // the cover over a restore, the lock screen), and a PIN opens a vault.
     if (await VaultService().isSetUp()) {
@@ -122,12 +141,14 @@ void main() {
       say('reopened files=${session.entries.length} of $files, whole=${await whole()}');
       if (await asked() == 'resume') {
         final unlock = Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false);
+        binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
         final r = await unlock.whileRestoring(() => VaultSync().restoreMissing(session));
-        say('resumed: ${r.restored} restored, ${r.alreadyHere} already there, ${r.failed.length} failed; '
-            'files=${session.entries.length}, whole=${await whole()}');
+        say('resumed: ${r.restored} restored, ${r.alreadyHere} already there, ${r.failed.length} failed');
+      } else if (await asked() == 'check') {
         final b = await VaultSync().backupAll(session);
-        say('resumed, backed up again: ${b.uploaded} sent, ${b.unchanged} unchanged');
+        say('backed up again: ${b.uploaded} sent, ${b.unchanged} unchanged');
       }
+      await untilItEnds(vault);
       return;
     }
 
@@ -192,7 +213,15 @@ void main() {
           'says="${texts.isEmpty ? '' : (texts.first.widget as Text).data}"');
     }
     say('locked t=${watch.elapsed.inSeconds}');
-    await Future<void>.delayed(const Duration(seconds: 30));
-    say('FAIL: still running 30 s after the lock');
+    await untilItEnds(vault);
+  }
+
+  testWidgets('a restore goes on when the app is left', (t) async {
+    try {
+      await run(t);
+    } catch (e) {
+      say('FAIL: $e');
+      rethrow;
+    }
   }, timeout: const Timeout(Duration(minutes: 20)));
 }
