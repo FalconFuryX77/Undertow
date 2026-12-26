@@ -132,8 +132,8 @@ after forcing an unlock of the phone itself, with time and tools.
   and so does opening any other vault.
 - Recordings waiting to move into a vault sit encrypted in the app's private
   storage until the next unlock, so their number and sizes show that
-  something was recorded (not what, or for which vault). An erase deletes
-  them.
+  something was recorded (not what, or for which vault). A long video waits
+  in several files, up to 2 GB each. An erase deletes them.
 - While the hidden recorder is armed, Android lists the app as running, and
   the system privacy log records microphone use. With the capture keys,
   each photo and video also uses the camera: Android shows its camera (and,

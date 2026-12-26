@@ -3,6 +3,33 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## The vault's camera, the part below the screen (unreleased)
+
+What changes now:
+
+- A long video is cut into parts of 2 GB at most, at a picture that stands
+  on its own, without stopping: no picture is lost between them. Each part
+  is an item of its own, "(part 2)" in its name. Before, one file grew
+  without a limit.
+- A recording stops by itself, and is kept, while there is still room to
+  move its largest part into the vault.
+- If Android takes the camera away during a video (another app, too hot),
+  the video is finished and kept. Before, the vault's camera did not notice.
+- Encrypting and writing have a thread of their own, with up to 64 MB
+  waiting in memory, so that one slow moment of the storage costs no
+  pictures.
+- A video whose last bytes take long to write is no longer offered for the
+  move into the vault before it is complete.
+
+Built, but **there is no screen for it yet**, so the app still records and
+takes photos as before (1080p, 30 pictures a second; photos up to 12.6
+megapixels): four video levels up to 4K at 60 pictures a second with H.265
+and stereo sound, 10 bits a colour, three photo sizes up to the camera's
+largest, raw photos (DNG) encrypted as they are made, no noise reduction or
+sharpening, flash off, automatic or on, the light's strength, zoom, focus
+where tapped, and brightness. Only what the phone says it has is offered.
+The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
+
 ## Exporting several items (unreleased)
 
 - Several items can be exported at once: long-press an item in the vault
