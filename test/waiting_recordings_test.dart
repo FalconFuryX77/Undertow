@@ -599,14 +599,14 @@ void main() {
     const chunk = 64 * 1024;
     /// Fills the vault, then a photo with so many chunks free on the phone:
     /// by how many the vault grew for it, or null: it waits.
-    Future<int?> grownWith(int has, int seed) async {
+    Future<int?> grownWith(int has, int seed, {int takes = 4}) async {
       phoneSize = null;
       phoneFree = 200 * mb;
       final free = (await session().room()).free;
       if (free > 0) await put('fill$seed', free);
       phoneSize = used() + VaultRoom.spareBytes + has * chunk;
       final before = await session().capacityBytes;
-      final photo = noise(4 * chunk - 5000, seed);
+      final photo = noise(takes * chunk - 5000, seed);
       final item = await provider.importPhoto(photo);
       final grown = (await session().capacityBytes - before) ~/ chunk;
       if (item == null) {
@@ -627,7 +627,9 @@ void main() {
     }
     expect(has, greaterThan(0));
     expect(grown, has, reason: 'by what there was, no more');
-    expect((await grownWith(200, 200))! % 4, 0, reason: 'whole steps where there is room for them');
+    for (final takes in [4, 5]) {
+      expect((await grownWith(200, 200 + takes, takes: takes))! % 4, 0, reason: 'whole steps where there is room for them');
+    }
   });
 
   test('nor is a video opened for nothing while the phone is too full; it waits', () async {

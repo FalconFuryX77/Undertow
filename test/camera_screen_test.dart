@@ -103,7 +103,7 @@ void main() {
   late Map<String, Object?> offers;
   List<int>? photoDuring;
   Object? photoFails;
-  Completer<void>? starting;
+  Completer<void>? starting, stopping;
 
   /// Holds the photo back until it is completed; and the photos that were
   /// kept outside the vault, as the phone was asked to.
@@ -139,7 +139,7 @@ void main() {
     calls = [];
     photoDuring = [4000, 3000];
     photoFails = null;
-    starting = null;
+    starting = stopping = null;
     photoComes = null;
     kept = [];
     early = false;
@@ -194,6 +194,7 @@ void main() {
         case 'videoStatus':
           return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1};
         case 'stopVideo':
+          await stopping?.future;
           return {'id': 'v1', 'ids': ['v1'], 'durationMs': 5000};
         case 'flash':
           return (call.arguments as Map)['mode'];
@@ -369,6 +370,22 @@ void main() {
       await until(t, () => there('camera-timer'));
       await settle(t);
       expect((count('startVideo'), count('photo'), count('stopVideo')), (1, 0, 0));
+      await done(t);
+    });
+
+    testWidgets('just after Stop, while the video is still being closed, takes nothing', (t) async {
+      stopping = Completer();
+      await show(t);
+      await record(t);
+      await t.pump(CameraButton.afterStart);
+      await t.tap(key('camera-stop'));
+      await t.pump();
+      await t.tapAt(middle(t));
+      await settle(t);
+      stopping!.complete();
+      await until(t, () => there('camera-video'), 'it stopped');
+      await settle(t);
+      expect((count('startVideo'), count('photo'), count('stopVideo')), (1, 0, 1));
       await done(t);
     });
 
@@ -736,6 +753,13 @@ void main() {
     const atOnce = CameraChoices(recordAtOnce: true);
 
     testWidgets('begins by itself, once', (t) async {
+      offers
+        ..['zoomMin'] = 1.0
+        ..['zoomMax'] = 8.0
+        ..['zoomStops'] = [1.0]
+        ..['lenses'] = [
+          {'id': '2', 'zoom': .6},
+        ];
       await show(t, choices: atOnce);
       await until(t, () => there('camera-timer'));
       expect(calls.map((c) => c.method), containsAllInOrder(['open', 'firstPicture', 'startVideo']));
@@ -743,7 +767,14 @@ void main() {
       await settings(t);
       await choose(t, 'camera-switch');
       await settle(t);
+      await choose(t, 'camera-panel-done');
       expect(count('startVideo'), 1, reason: 'another camera begins none');
+      // Nor one that is opened without the settings, which hold it back anyway.
+      final opened = count('open');
+      await t.tap(key('camera-zoom'));
+      await settle(t);
+      expect(count('open'), opened + 1);
+      expect(count('startVideo'), 1, reason: 'nor does another lens');
       await done(t);
     });
 
@@ -881,9 +912,11 @@ void main() {
     await record(t);
     await t.tap(key('camera-photo'));
     await until(t, () => service.session!.entries.isNotEmpty);
+    await settle(t); // so that the screen knows that it is in
     for (var i = 0; i < 8; i++) {
       await t.pump(const Duration(seconds: 1));
     }
+    await settle(t);
     expect(asked, isNot(contains(place)));
     await done(t);
   });
