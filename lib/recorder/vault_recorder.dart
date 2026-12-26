@@ -287,6 +287,11 @@ class VaultRecorder {
   /// Overwrites a pending recording and deletes it.
   static Future<void> discard(String id) => _channel.invokeMethod('discard', {'id': id});
 
+  /// Seals a photo from the vault's camera to [publicKey] and lets it wait
+  /// as the capture keys' photos do. Returns its id.
+  static Future<String> keepPhoto(Uint8List publicKey, Uint8List jpeg, DateTime takenAt) async =>
+      (await _channel.invokeMethod<String>('keepPhoto', {'key': publicKey, 'jpeg': jpeg, 'at': takenAt.millisecondsSinceEpoch}))!;
+
   static Future<String> stagingPath() async => (await _channel.invokeMethod<String>('stagingPath'))!;
 
   /// The short hash the native side reports for a public key.
@@ -318,7 +323,8 @@ class RecordingKeyPair {
 /// The pair is replaced about once a day, at unlock, and a replaced pair is
 /// forgotten a week later: flash storage can keep old copies of a staged
 /// recording's blocks after it was shredded, and once its key is gone even
-/// the vault can't read them.
+/// the vault can't read them. While a recording still waits for its pair
+/// (the vault had no room for it), the pair is kept.
 class RecordingKeys {
   static const String extraKey = 'rec.key';
   static const String oldKey = 'rec.old';
@@ -362,11 +368,13 @@ class RecordingKeys {
   /// Replaces the current pair if it's a day old and not in use for a
   /// recording right now, and forgets retired pairs after a week. If the
   /// hidden recorder is armed with the old pair, [rearm] is called with the
-  /// new public key. Returns whether it rotated.
+  /// new public key. [waiting]: public keys (base64) of the pairs that
+  /// recordings still wait for; they are kept. Returns whether it rotated.
   static Future<bool> rotateIfDue(
     VaultSession s, {
     required RecorderStatus status,
     required Future<void> Function(Uint8List newPublicKey) rearm,
+    Set<String> waiting = const {},
     DateTime? now,
   }) async {
     final stored = _stored(s);
@@ -376,7 +384,9 @@ class RecordingKeys {
     final currentId = await VaultRecorder.keyId(base64.decode(stored['pub'] as String));
     final old = [
       for (final o in (s.extras[oldKey] as List?) ?? const [])
-        if (o is Map && t.difference(DateTime.tryParse(o['retired'] as String? ?? '') ?? t) < keepRetired) o,
+        if (o is Map &&
+            (waiting.contains(o['pub']) || t.difference(DateTime.tryParse(o['retired'] as String? ?? '') ?? t) < keepRetired))
+          o,
     ];
     final due = at == null || t.difference(at) >= rotateAfter;
     if (!due || status.recordingKey == currentId) {

@@ -1,5 +1,6 @@
 import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21,6 +22,14 @@ import '../viewers/video_sound.dart';
 class PreviewTooLargeException implements Exception {
   final int bytes;
   PreviewTooLargeException(this.bytes);
+}
+
+/// Recordings that wait for room in the vault: how many, and their size.
+class WaitingForRoom {
+  final int count;
+  final int bytes;
+  const WaitingForRoom(this.count, this.bytes);
+  static const none = WaitingForRoom(0, 0);
 }
 
 /// How an export of several items is getting on.
@@ -107,7 +116,10 @@ class VaultProvider extends ChangeNotifier {
     _lockedSub = _vault.onLocked.listen((_) => clearVaultSession());
     // Sealed mode: a backup in the background seals items away (see
     // VaultSync._releaseSealed); the list must stop showing them then.
-    _commitSub = _vault.commits.listen((_) => _refreshIfSealedChanged());
+    _commitSub = _vault.commits.listen((_) {
+      _refreshIfSealedChanged();
+      roomMade();
+    });
   }
 
   void _refreshIfSealedChanged() {
@@ -209,6 +221,42 @@ class VaultProvider extends ChangeNotifier {
 
   Future<int>? _importing;
   VaultSession? _importingFor;
+  bool _importingAll = false;
+
+  /// This vault's recordings that wait, encrypted, because it had no room
+  /// for them when it last looked. They move in when it has ([roomMade]),
+  /// or at the next unlock.
+  final ValueNotifier<WaitingForRoom> waitingForRoom = ValueNotifier(WaitingForRoom.none);
+  Map<String, int> _waiting = const {};
+
+  /// Every staged file seen since the vault was opened: whether the open
+  /// vault recorded it. One that arrived while it was locked still did so
+  /// when it moves in later, for want of room now.
+  Map<String, bool> _startedHere = {};
+  VaultSession? _startedHereFor;
+  bool _roomAsked = false;
+
+  Map<String, bool> _startedHereIn(VaultSession session) {
+    if (!identical(_startedHereFor, session)) {
+      _startedHereFor = session;
+      _startedHere = {};
+    }
+    return _startedHere;
+  }
+
+  void _setWaiting(Map<String, int> waiting) {
+    _waiting = waiting;
+    waitingForRoom.value = WaitingForRoom(waiting.length, waiting.values.fold(0, (a, b) => a + b));
+  }
+
+  /// The vault may have more room now: what waits for it tries again. By
+  /// itself after every change in the vault (something was deleted, or is
+  /// now only in the backup); called when storage was added.
+  void roomMade() {
+    if (_roomAsked || (_waiting.isEmpty && _importing == null)) return;
+    _roomAsked = true;
+    unawaited(_import(onlyWaiting: true).catchError((Object _) => 0));
+  }
 
   /// Moves finished recordings that belong to the open vault into it: each
   /// is decrypted in memory with the vault's private key, stored as a vault
@@ -220,12 +268,27 @@ class VaultProvider extends ChangeNotifier {
   /// was locked, and says so in its name: the staging area takes files
   /// sealed to a public key, so while locked it is the phone, not the vault,
   /// that vouches for what lands there.
-  Future<int> importRecordings({bool startedHere = false}) {
+  Future<int> importRecordings({bool startedHere = false}) => _import(startedHere: startedHere);
+
+  Future<int> _import({bool startedHere = false, bool onlyWaiting = false}) async {
     final session = _vault.session;
-    // A run for another (now locked) vault doesn't count for this one.
-    if (_importing != null && identical(_importingFor, session)) return _importing!;
+    // One run at a time. (A run for another, now locked vault doesn't count
+    // for this one.) What was just recorded, or room just made, may be
+    // newer than what the present run has looked at: another one follows.
+    while (_importing != null && identical(_importingFor, session)) {
+      if (!startedHere && !onlyWaiting && _importingAll) return _importing!;
+      try {
+        await _importing;
+      } catch (_) {}
+      if (!identical(_vault.session, session)) {
+        if (onlyWaiting) _roomAsked = false;
+        return 0;
+      }
+    }
+    if (onlyWaiting) _roomAsked = false;
     _importingFor = session;
-    final run = _importRecordings(session, startedHere);
+    _importingAll = !onlyWaiting;
+    final run = _importRecordings(session, startedHere, onlyWaiting ? _waiting.keys.toSet() : null);
     _importing = run;
     return run.whenComplete(() {
       if (identical(_importing, run)) {
@@ -239,17 +302,33 @@ class VaultProvider extends ChangeNotifier {
   static const String whileLocked = ' (while locked)';
   static const String whileLockedTag = 'while-locked';
 
-  Future<int> _importRecordings(VaultSession? session, bool startedHere) async {
-    final mark = startedHere ? '' : whileLocked;
-    if (session == null || !VaultRecorder.isAvailable) return 0;
+  /// [only]: look at these files, and no others.
+  Future<int> _importRecordings(VaultSession? session, bool startedNow, Set<String>? only) async {
+    if (session == null || !VaultRecorder.isAvailable || (only != null && only.isEmpty)) return 0;
     final keys = RecordingKeys.all(session);
     if (keys.isEmpty) return 0; // this vault has never recorded
     var moved = 0;
+    final seen = _startedHereIn(session);
+    final waitedBefore = _waiting.keys.toSet();
+    final waiting = <String, int>{};
+    final waitingKeys = <String>{};
     try {
       for (final p in await VaultRecorder.pending()) {
         if (!session.isOpen) break;
+        if (only != null && !only.contains(p.id)) continue;
+        final startedHere = seen.putIfAbsent(p.id, () => startedNow);
+        final mark = startedHere ? '' : whileLocked;
+        // The pairs it may still need, if it stays where it is.
+        var needs = const <RecordingKeyPair>[];
+        // Opening a video reads all of it, gigabytes: not if it can't fit.
+        // (In the vault it may be a little smaller than it is here.)
+        Future<bool> fits() async => p.size - p.size ~/ 16 - (1 << 20) <= await session.roomLeft();
         // One bad file must not hold up the rest.
         try {
+          if (only != null && !await fits()) {
+            waiting[p.id] = p.size;
+            continue;
+          }
           final tag = 'src:${p.id}';
           if (session.entries.any((e) => e.item.tags.contains(tag))) {
             // Moved in before, but the app stopped before the staging copy
@@ -258,19 +337,31 @@ class VaultProvider extends ChangeNotifier {
             continue;
           }
           OpenedRecording? found;
-          final mine = await VaultRecorder.candidates(p.id, keys);
+          final mine = needs = await VaultRecorder.candidates(p.id, keys);
           for (final k in mine) {
             found = await VaultRecorder.open(p.id, k);
-            if (found != null) break;
+            if (found != null) {
+              needs = [k];
+              break;
+            }
           }
-          if (found == null) continue; // another vault's
+          if (found == null) {
+            needs = const [];
+            continue; // another vault's
+          }
           final r = found;
           if (r.video) {
+            if (!await fits()) {
+              waiting[p.id] = p.size;
+              continue;
+            }
             if (await _importVideo(session, p.id, mine, tag, mark)) moved++;
+            needs = const [];
             continue;
           }
           if (r.empty) {
             await VaultRecorder.discard(p.id);
+            needs = const [];
             continue;
           }
           if (r.photo) {
@@ -292,6 +383,7 @@ class VaultProvider extends ChangeNotifier {
               ),
             );
             await VaultRecorder.discard(p.id);
+            needs = const [];
             moved++;
             continue;
           }
@@ -312,10 +404,23 @@ class VaultProvider extends ChangeNotifier {
             ),
           );
           await VaultRecorder.discard(p.id);
+          needs = const [];
           moved++;
+        } on NeedsMoreShellsException {
+          waiting[p.id] = p.size;
         } catch (e) {
           debugPrint('recording ${p.id} not imported: $e');
+        } finally {
+          waitingKeys.addAll([for (final k in needs) base64.encode(k.pub)]);
         }
+      }
+      if (session.isOpen && identical(_vault.session, session)) {
+        // A photo may have come to wait meanwhile: it stays on the list.
+        _setWaiting({
+          for (final e in _waiting.entries)
+            if (!waitedBefore.contains(e.key)) e.key: e.value,
+          ...waiting,
+        });
       }
     } finally {
       for (final k in keys) {
@@ -323,11 +428,12 @@ class VaultProvider extends ChangeNotifier {
       }
     }
     if (moved > 0 && identical(_vault.session, session)) _refreshFromSession();
-    if (session.isOpen) {
+    if (session.isOpen && only == null) {
       try {
         await RecordingKeys.rotateIfDue(
           session,
           status: await VaultRecorder.status(),
+          waiting: waitingKeys,
           rearm: (pub) => VaultRecorder.arm(
             pub,
             vibrate: RecordingKeys.vibrate(session),
@@ -409,7 +515,9 @@ class VaultProvider extends ChangeNotifier {
     return true;
   }
 
-  /// Stores a photo from the in-vault camera, metadata and all.
+  /// Stores a photo from the in-vault camera, metadata and all. Null: the
+  /// vault has no room for it, and it waits like a recording
+  /// ([waitingForRoom]) rather than be lost.
   Future<VaultItem?> importPhoto(Uint8List jpeg) async {
     final session = _vault.session;
     if (session == null) return null;
@@ -424,7 +532,16 @@ class VaultProvider extends ChangeNotifier {
       updatedAt: now,
       tags: const ['camera'],
     );
-    await _vault.whileBusy(() => session.importBytes(jpeg, item));
+    try {
+      await _vault.whileBusy(() => session.importBytes(jpeg, item));
+    } on NeedsMoreShellsException {
+      final id = await VaultRecorder.keepPhoto(await RecordingKeys.publicKey(session), jpeg, now);
+      if (identical(_vault.session, session)) {
+        _startedHereIn(session)[id] = true;
+        _setWaiting({..._waiting, id: jpeg.length});
+      }
+      return null;
+    }
     if (identical(_vault.session, session)) _refreshFromSession();
     return item;
   }
@@ -463,6 +580,9 @@ class VaultProvider extends ChangeNotifier {
     _selectedCategory = null;
     _isLoading = false;
     _importProgress = null;
+    _startedHereFor = null;
+    _startedHere = {};
+    _setWaiting(const {});
     notifyListeners();
   }
 

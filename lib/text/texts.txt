@@ -101,6 +101,8 @@ recordingEncryptedAsItGoes: Recording. Encrypted as it goes.
 savingTheVideoToTheVault: Saving the video to the vault…
 theVideoWasnTMovedIn: The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.
 videoSavedToTheVault: Video saved to the vault.
+noRoomItWaits: The vault has no room for it. It is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
+noRoomRestWaits: Part of the video is in the vault. The rest is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
 movingTheVideoIntoTheVault: Moving the video into the vault…
 fromNowOnOnlyThisOrder: From now on only this order on the strip opens the lock screen; three taps on the title do nothing. If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. Only a backup, restored with your recovery code, would bring your files back.
 wayInToThisLockScreen: Way in to this lock screen

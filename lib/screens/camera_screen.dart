@@ -186,7 +186,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       final p = await VaultCamera.photo();
       // (The bytes arrive read-only from the platform channel, so they
       // can't be wiped here; the vault copy is encrypted at once.)
-      await _vault.importPhoto(p.data);
+      if (await _vault.importPhoto(p.data) == null) {
+        _say(Tx.noRoomItWaits, error: true);
+        return;
+      }
       _saved++;
       _say(p.located
           ? Tx.photoSavedToTheVaultWith
@@ -231,11 +234,16 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       if (mounted) setState(() => _recording = false);
       _say(Tx.savingTheVideoToTheVault);
       final moved = await _vault.importRecordings(startedHere: true);
+      final waits = _vault.waitingForRoom.value.count > 0;
       if (moved == 0) {
-        _say(Tx.theVideoWasnTMovedIn, error: true);
+        _say(waits ? Tx.noRoomItWaits : Tx.theVideoWasnTMovedIn, error: true);
         return;
       }
       _saved++;
+      if (waits) {
+        _say(Tx.noRoomRestWaits, error: true);
+        return;
+      }
       _say(r?.error == null ? Tx.videoSavedToTheVault : 'Video saved (it stopped early: ${r!.error}).',
           error: r?.error != null);
     } catch (e) {

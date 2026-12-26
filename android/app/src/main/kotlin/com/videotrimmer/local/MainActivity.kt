@@ -770,6 +770,23 @@ class MainActivity : FlutterActivity() {
                     if (f.exists() && !isActive(f)) RecordingFormat.shred(f)
                     true
                 }
+                "keepPhoto" -> inBackground(result) {
+                    // The vault has no room for it: it waits, as the capture keys' photos do.
+                    val file = RecordingFormat.newFile(RecorderService.stagingDir(this))
+                    val writing = VaultCamera.inUse.writer()
+                    writing(listOf(file))
+                    try {
+                        StagedPhoto.write(
+                            file,
+                            call.argument<ByteArray>("key")!!,
+                            call.argument<ByteArray>("jpeg")!!,
+                            call.argument<Number>("at")!!.toLong(),
+                        )
+                    } finally {
+                        writing(emptyList())
+                    }
+                    file.name
+                }
                 "videoOpen" -> inBackground(result) {
                     val file = stagedFile(call.argument<String>("id")!!)
                     val key = call.argument<ByteArray>("key")!!

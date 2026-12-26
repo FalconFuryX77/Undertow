@@ -116,6 +116,10 @@ object RecordingFormat {
     /** Larger than any JPEG a phone camera makes; a reader refuses more. */
     const val MAX_PHOTO = 64 * 1024 * 1024
 
+    /** A staged file's name says nothing: not what it is, whose, or when. */
+    fun newFile(dir: File): File =
+        File(dir, ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } + ".bin")
+
     /** Largest segment a reader accepts. */
     const val MAX_SEGMENT = 16 * 1024 * 1024
 
@@ -605,6 +609,34 @@ class Recording(
 
     fun wipe() {
         frames.forEach { it.fill(0) }
+    }
+}
+
+object StagedPhoto {
+    /** Seals [jpeg] to [recKey] in [file]. If that fails, nothing is left of it. */
+    fun write(file: File, recKey: ByteArray, jpeg: ByteArray, takenAtMs: Long) {
+        // The reader takes no larger one, and would count it as half a photo.
+        require(jpeg.size in 1..RecordingFormat.MAX_PHOTO) { "a photo of ${jpeg.size} bytes" }
+        val w = SegmentWriter(file, recKey)
+        try {
+            w.pending.write(
+                ByteBuffer.allocate(13).put(RecordingFormat.REC_PHOTO.toByte()).putLong(takenAtMs).putInt(jpeg.size).array(),
+            )
+            w.flush()
+            var off = 0
+            while (off < jpeg.size) {
+                val n = minOf(RecordingFormat.PHOTO_PART, jpeg.size - off)
+                w.pending.write(ByteBuffer.allocate(5).put(RecordingFormat.REC_PHOTO_PART.toByte()).putInt(n).array())
+                w.pending.write(jpeg, off, n)
+                w.flush()
+                off += n
+            }
+            w.finish()
+        } catch (e: Throwable) {
+            w.abandon()
+            RecordingFormat.shred(file)
+            throw e
+        }
     }
 }
 

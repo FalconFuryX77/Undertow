@@ -17,7 +17,6 @@ import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
-import java.security.SecureRandom
 
 /**
  * Camera frames (through an encoder input surface) and the microphone →
@@ -46,9 +45,6 @@ class VideoRecorder(
 
         /** ISO 23091-2: BT.2020 colours, HLG, limited range. */
         private val HLG = byteArrayOf(9, 18, 9, 0)
-
-        private fun newFile(dir: File) =
-            File(dir, ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } + ".bin")
     }
 
     lateinit var inputSurface: Surface
@@ -119,7 +115,7 @@ class VideoRecorder(
         for (s in sounds) if (prepareAudio(s)) break
         out = PartWriter(
             recKey,
-            { newFile(dir) },
+            { RecordingFormat.newFile(dir) },
             onWriting,
             partBytes,
             // Four times a second at most: each is flushed to the storage.

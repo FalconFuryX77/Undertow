@@ -23,8 +23,6 @@ import android.os.HandlerThread
 import android.view.OrientationEventListener
 import android.view.Surface
 import java.io.File
-import java.nio.ByteBuffer
-import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -452,34 +450,10 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
 
     /** Seals one JPEG to the vault's key as a staged file of its own. */
     private fun stage(recKey: ByteArray, jpeg: ByteArray) {
-        val name = ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } + ".bin"
-        val file = File(stagingDir, name)
+        val file = RecordingFormat.newFile(stagingDir)
         activeFile = file
         try {
-            val w = SegmentWriter(file, recKey)
-            try {
-                w.pending.write(
-                    ByteBuffer.allocate(13).put(RecordingFormat.REC_PHOTO.toByte())
-                        .putLong(System.currentTimeMillis()).putInt(jpeg.size).array(),
-                )
-                w.flush()
-                var off = 0
-                while (off < jpeg.size) {
-                    val n = minOf(RecordingFormat.PHOTO_PART, jpeg.size - off)
-                    w.pending.write(ByteBuffer.allocate(5).put(RecordingFormat.REC_PHOTO_PART.toByte()).putInt(n).array())
-                    w.pending.write(jpeg, off, n)
-                    w.flush()
-                    off += n
-                }
-                w.finish()
-            } catch (e: Throwable) {
-                try {
-                    w.finish()
-                } catch (_: Throwable) {
-                }
-                RecordingFormat.shred(file)
-                throw e
-            }
+            StagedPhoto.write(file, recKey, jpeg, System.currentTimeMillis())
         } finally {
             activeFile = null
         }

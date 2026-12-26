@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/screens/storage_screen.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
@@ -46,6 +47,13 @@ class _Installer implements ShellInstaller {
     if (a == 'installed') host.install(shell);
     return a;
   }
+}
+
+class _Waiting extends VaultProvider {
+  int told = 0;
+  _Waiting(VaultService vault) : super(vaultService: vault);
+  @override
+  void roomMade() => told++;
 }
 
 void main() {
@@ -138,6 +146,21 @@ void main() {
     await t.runAsync(() => t.tap(find.byKey(Key(key))));
     await settle(t);
   }
+
+  testWidgets('storage added: what waits for room is told', (t) async {
+    phone(t);
+    await t.runAsync(() => vault.create(pin: pb('48291357'), initialChunks: 8));
+    final provider = _Waiting(vault);
+    addTearDown(provider.dispose);
+    await t.pumpWidget(ChangeNotifierProvider<VaultProvider>.value(value: provider, child: app()));
+    await settle(t);
+    expect(provider.told, 0);
+    await tapRow(t, 'storage-add');
+    await until(t, () => vault.session!.hasShells);
+    await settle(t);
+    expect(provider.told, 1);
+    await done(t);
+  });
 
   testWidgets('a vault without pieces: the first tap asks for Android\'s permission, the next installs three and takes them in', (t) async {
     phone(t);

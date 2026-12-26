@@ -34,7 +34,6 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.view.TextureRegistry
 import java.io.File
-import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -789,7 +788,7 @@ class VaultCamera(
         checkNotNull(taken) { "the raw photo came without its settings" }
         val dir = RecorderService.stagingDir(activity)
         check(dir.usableSpace > 2L * image.width * image.height * 2 + RecordingRoom.SPARE_BYTES) { "storage almost full" }
-        val file = File(dir, ByteArray(12).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) } + ".bin")
+        val file = RecordingFormat.newFile(dir)
         val writing = inUse.writer()
         writing(listOf(file))
         try {

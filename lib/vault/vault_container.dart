@@ -1229,6 +1229,28 @@ class VaultSession {
 
   Future<int> get capacityBytes async => await _raf.length();
 
+  /// How large a file this vault can still take, in bytes: what is free in
+  /// its own space, and what the container may still grow by with the
+  /// pieces it has. The phone's free storage is not looked at.
+  Future<int> roomLeft() => _locked(() async {
+        final root = _r;
+        final len = await _raf.length();
+        final total = len ~/ ContainerLayout.chunkSize;
+        final allowed = _allowedChunks(root, total);
+        var free = 0;
+        for (var c = 1; c < total; c++) {
+          if (allowed(c)) free++;
+        }
+        final step = _crypto.growChunks * ContainerLayout.chunkSize;
+        final growth = _store?.roomLeft ?? PieceStore.header + _crypto.pieceSizes.fill - len;
+        free += max(0, growth) ~/ step * _crypto.growChunks;
+        // An index is written anew, beside the old one, with every change.
+        for (final v in root.selfAndDescendants) {
+          free -= v.indexExtents.fold(2, (n, e) => n + e.length);
+        }
+        return max(0, free) * ContainerLayout.chunkPayload;
+      });
+
   int get usedBytes {
     var chunks = 0;
     for (final v in _r.selfAndDescendants) {
@@ -2887,6 +2909,30 @@ class VaultSession {
 
   // ─── Internals: allocation ──────────────────────────────────────
 
+  /// Which of the container's [total] chunks are free for [root] to use.
+  bool Function(int) _allowedChunks(_OpenVault root, int total) {
+    final used = Uint8List(total);
+    used[0] = 1;
+    for (final v in root.selfAndDescendants) {
+      for (final c in v.usedChunks) {
+        if (c < total) used[c] = 1;
+      }
+    }
+    for (final c in _reserved) {
+      if (c < total) used[c] = 1;
+    }
+    final safe = root.safe;
+    return (c) {
+      if (used[c] == 1) return false;
+      // A linked vault that couldn't be read may own any chunk this vault
+      // didn't own already: only those, or fresh space, are safe.
+      if (safe != null && c < root.safeFrom && !safe.contains(c)) return false;
+      final ceiling = root.index.ceiling;
+      final grown = root.index.grownFrom;
+      return c < ceiling || (grown != null && c >= grown);
+    };
+  }
+
   /// Picks [n] free chunks for [target], growing the container if needed.
   /// Returned in ascending order; data is written in that order.
   Future<List<int>> _allocate(_OpenVault target, int n) async {
@@ -2895,27 +2941,8 @@ class VaultSession {
     // grew itself. Any vault may be another's decoy without knowing it.
     while (true) {
       final total = await _raf.length() ~/ ContainerLayout.chunkSize;
-      final used = Uint8List(total);
-      used[0] = 1;
-      for (final v in root.selfAndDescendants) {
-        for (final c in v.usedChunks) {
-          if (c < total) used[c] = 1;
-        }
-      }
-      for (final c in _reserved) {
-        if (c < total) used[c] = 1;
-      }
-
+      final allowed = _allowedChunks(root, total);
       final safe = root.safe;
-      bool allowed(int c) {
-        if (used[c] == 1) return false;
-        // A linked vault that couldn't be read may own any chunk this vault
-        // didn't own already: only those, or fresh space, are safe.
-        if (safe != null && c < root.safeFrom && !safe.contains(c)) return false;
-        final ceiling = root.index.ceiling;
-        final grown = root.index.grownFrom;
-        return c < ceiling || (grown != null && c >= grown);
-      }
 
       final picked = <int>[];
       if (target.index.topDown) {

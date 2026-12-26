@@ -213,6 +213,26 @@ class StagedVideoTest {
     }
 
     @Test
+    fun `a photo that waits comes out as it went in, and one too large is refused`() {
+        val f = RecordingFormat.newFile(dir)
+        assertTrue("its name says nothing: ${f.name}", Regex("[0-9a-f]{24}\\.bin").matches(f.name))
+        val jpeg = Random(5).nextBytes(2 * RecordingFormat.PHOTO_PART + 321)
+        StagedPhoto.write(f, keys.first, jpeg, 1234567890123)
+        val (takenAt, back) = RecordingReader.openPhoto(f, keys.first, keys.second)!!
+        assertEquals(1234567890123, takenAt)
+        assertArrayEquals(jpeg, back)
+
+        // The reader takes none this large: better refused than lost later.
+        val large = RecordingFormat.newFile(dir)
+        try {
+            StagedPhoto.write(large, keys.first, ByteArray(RecordingFormat.MAX_PHOTO + 1), 1)
+            fail("a photo larger than the reader takes")
+        } catch (_: IllegalArgumentException) {
+        }
+        assertFalse(large.exists())
+    }
+
+    @Test
     fun `a raw photo comes out as it went in, whatever the pieces`() {
         for (size in listOf(1, RecordingFormat.PHOTO_PART, 2 * RecordingFormat.PHOTO_PART + 12345)) {
             val data = Random(size).nextBytes(size)
