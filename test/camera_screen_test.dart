@@ -1038,6 +1038,10 @@ void main() {
     testWidgets('are in the video, and it says so', (t) async {
       await show(t, choices: before);
       expect(early, isTrue);
+      final pill = t.getRect(find.ancestor(of: key('camera-before-on'), matching: find.byType(DecoratedBox)).first);
+      expect(there('camera-time-left'), isTrue);
+      expect(pill.left - t.getRect(key('camera-close')).right, greaterThanOrEqualTo(8), reason: 'the longest line there is touches no button');
+      expect(t.getRect(key('camera-settings')).left - pill.right, greaterThanOrEqualTo(8));
       await record(t);
       expect(t.widget<Text>(key('camera-timer')).data, '00:05');
       expect(find.text(Tx.recordingWithXBefore(5)), findsOneWidget);

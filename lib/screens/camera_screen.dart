@@ -850,6 +850,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
             child: !_recording && left == null && !_before.on
                 ? const SizedBox.shrink()
                 : Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                     decoration: BoxDecoration(color: _glass, borderRadius: BorderRadius.circular(20)),
                     // Smaller rather than cut off, with large letters.

@@ -158,9 +158,10 @@ One screen for photos and videos, without modes.
   meanwhile. They come back with the picture, when the camera is left, and at
   a lock. What stays lit is Android's own green dot for a camera or microphone
   in use (Android 12 and later), in the upper right corner: no app can hide it,
-  and the text in the dark says so for its first three seconds. The very first
-  time an app hides the navigation bar on a phone, Android may put its own hint
-  about it over the screen.
+  and the text in the dark says so for its first three seconds. Android also
+  lays its own bright panel ("Viewing full screen") over the top third, each
+  time the navigation bar is hidden, until "Got it" was pressed on it once on
+  this phone, in whatever app.
 - **Record as soon as the camera opens** (off at first): once there is a
   picture. It asks nothing by itself: without the microphone's permission it
   doesn't begin, and says so. Only at the first opening, not when the camera
