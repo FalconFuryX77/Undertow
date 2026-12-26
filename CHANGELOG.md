@@ -20,6 +20,17 @@ What changes now:
   pictures.
 - A video whose last bytes take long to write is no longer offered for the
   move into the vault before it is complete.
+- What the vault has no room for waits, encrypted, and now moves in by itself
+  as soon as there is room: something was deleted, or storage was added.
+  Before, only the next unlock tried again.
+- Its key is kept as long as it waits. Before, a recording that waited for
+  more than about a week could never be opened again.
+- A photo that finds no room waits in the same way. Before, it was lost, with
+  an error message.
+- Something that came while the vault was locked, and found no room then,
+  keeps "(while locked)" in its name when it moves in later.
+- A video recorded while others were still moving in is moved in right after
+  them, not only at the next unlock.
 
 Built, but **there is no screen for it yet**, so the app still records and
 takes photos as before (1080p, 30 pictures a second; photos up to 12.6

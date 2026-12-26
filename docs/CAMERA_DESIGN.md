@@ -116,7 +116,9 @@ It stops only for the phone's storage.
 
 *Make room* opens Storage pieces. What waits moves in by itself: when a
 piece is added, when something is deleted, at the next unlock. A photo that
-finds no room waits in the same way.
+finds no room waits in the same way. This much is built, with two plain
+sentences on the present camera screen; the numbers and the rest of the
+table are not.
 
 **In a decoy the number says something.** A decoy that holds little and yet
 has "room for 40 s" shows that something else takes the space. The screen

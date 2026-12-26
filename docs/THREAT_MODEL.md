@@ -70,7 +70,7 @@ Forces you to "open the vault" or hand over the PIN, under threat.
 | The erase empties every folder the app can write to by rule, so a file no version names goes too: among them decrypted exports earlier versions left in the app's own folders, and a vault copy being moved in. What each folder held in each version: [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §13 | Built (Stage 4d) |
 | Each vault has its own recording key and sees only its own recordings and recorder state; opening the decoy never reveals the real vault's recordings | Built |
 | The hidden recorder belongs to the vault that was open last: opening another vault stops a recording in progress (it is kept, sealed) and switches the recorder off; opening its own vault switches it back on | Built (v3.3) |
-| A recording or video that arrived while the vault was locked says so in its name ("while locked"). The staging area takes anything sealed to the vault's public key, so someone with root could put a file there: while locked it is the phone, not the vault, that vouches for it | Built (v3.3) |
+| A recording or video that arrived while the vault was locked says so in its name ("while locked"). The staging area takes anything sealed to the vault's public key, so someone with root could put a file there: while locked it is the phone, not the vault, that vouches for it. That goes too for a video recorded in the open vault that found no room and moves in after a later unlock | Built (v3.3) |
 | Settings look the same in every vault: the same decoy section, the same duress and erase options. Only the fourth vault in a chain (no record left to give) shows a stand-in decoy whose PIN opens nothing: someone who tests it can tell | Built |
 | Refused PIN changes say nothing about why and count as failed unlock attempts; failures expire after 24 h instead of being reset by any successful unlock (so the decoy PIN can't be used to reset guesses at the real one) | Built |
 
@@ -131,9 +131,27 @@ after forcing an unlock of the phone itself, with time and tools.
   open the sealed state, so root can too). The emergency stop removes it,
   and so does opening any other vault.
 - Recordings waiting to move into a vault sit encrypted in the app's private
-  storage until the next unlock, so their number and sizes show that
-  something was recorded (not what, or for which vault). A long video waits
-  in several files, up to 2 GB each. An erase deletes them.
+  storage: until the next unlock, or, if the vault has no room for them,
+  until it has, which can be weeks. Somebody who reads that storage (root,
+  or a copy of the phone) sees for each file:
+  - its size, which is that of the recording. A long video is several files
+    of 2 GB and a smaller last one;
+  - when it was last written, which is when the recording, or that part of
+    it, ended. The times and sizes of the parts of one video together give
+    about how long it was, when it was made and at which quality;
+  - a random name and random-looking bytes: not what it is, what is in it,
+    or which vault it is for. While the hidden recorder is armed, its
+    process holds that vault's public key; with it, one can tell which files
+    are for that vault, not open them.
+
+  So they show that something was recorded, and about when. With a decoy's
+  PIN besides, they show recordings that the decoy can't open: another
+  vault's, or its own from before a key was forgotten. The app itself says
+  in no vault that another one's recordings wait. Android's Settings count
+  them in the app's size, which can then pass the 4 GB the vault's own
+  pieces keep to; no single file does. As long as a recording waits, the
+  vault keeps the key pair it needs, longer than the week a replaced pair is
+  kept otherwise. An erase deletes the files.
 - While the hidden recorder is armed, Android lists the app as running, and
   the system privacy log records microphone use. With the capture keys,
   each photo and video also uses the camera: Android shows its camera (and,
@@ -421,6 +439,7 @@ the 256-bit path in the URL they can't read from it.
 
 | Gap | Notes |
 |---|---|
+| A decoy with little room | A vault that needs more room says so, in a decoy too. A decoy that holds little and yet has no room for a video shows that something else fills the container. Settings, *Storage pieces* shows the container's size in every vault. |
 | Decoy layout tells | With the decoy's PIN and a copy of the file, its index shows a ceiling below the file's end and fewer than three spare records. Hiding them would mean dropping the rules that stop vaults overwriting each other. See [CONTAINER_FORMAT.md](CONTAINER_FORMAT.md) §11. |
 | Stand-in decoy | Only for the fourth vault in a chain: its decoy PIN opens nothing, which a coercer can test. |
 | Duress PIN and Erase everything | Erase every vault on the phone (decoys too), at once and for good, and leave only the cover. Someone who saw the vault before may notice it's gone; someone who knew the app hid a vault sees that no PIN screen exists any more. The keys are deleted first; overwriting the file is a second layer flash storage may not honour. A copy of the phone made before, and files exported or shared, are not reached. The cover after an erase differs from a set-up phone only in the keystore. A duress PIN set inside a decoy erases the real vault too. |
