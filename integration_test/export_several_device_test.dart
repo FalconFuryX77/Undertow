@@ -10,7 +10,10 @@
 //   2. a copy changed before it is read back is found out;
 //   3. the reading back of a big copy ends when told to;
 //   4. a lock while writing: the unfinished copy is gone when it completes;
-//   5. deleted from the list: gone, and the folder is let go.
+//   5. deleted from the list: gone, and the folder is let go;
+//   6. with EXPORT_BIG_MB: how long a file that large takes, and how long
+//      Cancel and a lock take while it is read back.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
@@ -19,6 +22,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/export_store.dart';
+import 'package:gesture_unlock/services/security_channel_service.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -26,6 +30,7 @@ import 'package:path_provider/path_provider.dart';
 import 'support/pins.dart';
 
 const folderName = String.fromEnvironment('EXPORT_FOLDER');
+const bigMb = int.fromEnvironment('EXPORT_BIG_MB');
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -158,6 +163,78 @@ void main() {
     expect(await held(), isFalse, reason: 'let go');
     expect((await folder.names()).toSet(), {'photo.jpg', 'go'}, reason: 'only what the script made is left');
     say('all deleted from the list, and the folder let go');
+
+    // 6. A large one. (The app may write there until it is closed.)
+    final usable = await SecurityChannelService.usableBytes() ?? 0;
+    if (bigMb > 0 && usable < (bigMb * 2 + 700) << 20) {
+      say('big: NOT MEASURED, only ${usable >> 20} MB free');
+    } else if (bigMb > 0) {
+      final block = noise(1 << 20, 9);
+      final length = bigMb << 20;
+      var made = 0;
+      final now = DateTime.now();
+      final item = VaultItem(id: 'big', title: 'big.bin', category: ItemKind.document, mimeType: 'application/octet-stream',
+          fileSizeBytes: length, createdAt: now, updatedAt: now);
+      clock.reset();
+      await s.importStream(length, item, (max) async {
+        // No two blocks are the same.
+        final n = [max, block.length, length - made].reduce((a, b) => a < b ? a : b);
+        final part = Uint8List.fromList(Uint8List.sublistView(block, 0, n));
+        ByteData.sublistView(part).setInt64(0, made);
+        made += n;
+        return part;
+      });
+      say('big: $bigMb MB moved into the vault in ${clock.elapsedMilliseconds} ms');
+
+      /// Exports it, and does [then] a second after the reading back began.
+      Future<({List<ExportResult> results, int written, int? then})> run(Future<void> Function()? then, {Future<void>? stop}) async {
+        final checking = Completer<void>();
+        var written = 0;
+        clock.reset();
+        final going = provider.exportFiles([item], folder, stop: stop, onProgress: (p) {
+          if (!p.checking || checking.isCompleted) return;
+          written = clock.elapsedMilliseconds;
+          checking.complete();
+        });
+        int? took;
+        if (then != null) {
+          await checking.future;
+          await Future<void>.delayed(const Duration(seconds: 1));
+          final w = Stopwatch()..start();
+          await then();
+          took = w.elapsedMilliseconds;
+          final all = w.elapsedMilliseconds;
+          await going;
+          say('big: then ${w.elapsedMilliseconds - all} ms more until the export had ended');
+        }
+        return (results: await going, written: written, then: took);
+      }
+
+      final whole = await run(null);
+      final total = clock.elapsedMilliseconds;
+      expect(whole.results.single.error, isNull);
+      say('big: exported in $total ms: written after ${whole.written}, read back in ${total - whole.written}');
+      final made1 = ExportLog.records(s).single;
+      expect(await SafExports.delete(made1.location), DeleteOutcome.deleted);
+      await ExportLog.remove(s, made1.id);
+
+      final cancel = Completer<void>();
+      final stopped = Stopwatch();
+      final going = run(() async {
+        stopped.start();
+        cancel.complete();
+      }, stop: cancel.future);
+      expect((await going).results, isEmpty);
+      say('big: Cancel while it was read back: ended, and the copy deleted, after ${stopped.elapsedMilliseconds} ms');
+      expect((await folder.names()).toSet(), {'photo.jpg', 'go'});
+      expect(ExportLog.records(s), isEmpty);
+
+      final locked = await run(svc.lock);
+      say('big: a lock while it was read back took ${locked.then} ms');
+      expect((await folder.names()).toSet(), {'photo.jpg', 'go'});
+      final after = (await svc.unlockWithPin(pb('several-1')))!;
+      expect(ExportLog.records(after), isEmpty);
+    }
     await svc.lock();
     await dir.delete(recursive: true);
     say('done');

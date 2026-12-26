@@ -6,7 +6,10 @@
 # with what the test says they should be, and takes the folder away again.
 # It touches nothing else there.
 #
-# Usage: tool/export_several_test.sh <device-id>
+# BIG_MB=1024 also measures one file of that many MB (it needs a little more
+# than twice that much free on the device).
+#
+# Usage: [BIG_MB=n] tool/export_several_test.sh <device-id>
 set -uo pipefail
 DEVICE="${1:?device id}"
 ADB="${ADB:-adb}"
@@ -39,7 +42,7 @@ press() { # finds a button by its text and taps it; true if it did
 running() { kill -0 "$RUN" 2>/dev/null; }
 
 bash "$(dirname "$0")/device_test.sh" integration_test/export_several_device_test.dart "$DEVICE" \
-  --dart-define=EXPORT_FOLDER="$NAME" > "$LOG" 2>&1 &
+  --dart-define=EXPORT_FOLDER="$NAME" --dart-define=EXPORT_BIG_MB="${BIG_MB:-0}" > "$LOG" 2>&1 &
 RUN=$!
 FAILED=0
 picked=0

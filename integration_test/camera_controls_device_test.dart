@@ -103,6 +103,51 @@ void main() {
 
     Future<Map<String, Object?>> applied() async => (await camera.invokeMapMethod<String, Object?>('applied'))!;
 
+    // ── 0. How long until there is a picture ──
+    // Without a screen, so without what Flutter needs to show one.
+    Future<void> times(String what, Future<void> Function(void Function(String step) step) run) async {
+      await VaultCamera.close();
+      final w = Stopwatch()..start();
+      final steps = <String>[];
+      var last = 0;
+      await run((step) {
+        steps.add('$step ${w.elapsedMilliseconds - last}');
+        last = w.elapsedMilliseconds;
+      });
+      say('time, $what: ${w.elapsedMilliseconds} ms (${steps.join(', ')})');
+    }
+
+    for (var i = 0; i < 3; i++) {
+      await times('to a photo', (step) async {
+        await VaultCamera.open();
+        step('open');
+        await VaultCamera.settle();
+        step('settle');
+        await VaultCamera.photo();
+        step('photo');
+      });
+      await times('to a photo at a focused place', (step) async {
+        await VaultCamera.open();
+        step('open');
+        await VaultCamera.focus(.5, .5);
+        step('focus');
+        await VaultCamera.photo();
+        step('photo');
+      });
+      await times('to a video', (step) async {
+        await VaultCamera.open(video: true);
+        step('open');
+        await VaultCamera.startVideo(pub);
+        step('start');
+        while ((await VaultCamera.videoStatus()).duration == Duration.zero) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        step('two pictures encoded');
+      });
+      await VaultCamera.stopVideo();
+    }
+    await vault.importRecordings(startedHere: true);
+
     // ── 1. What it offers ──
     var c = await open(quality: const CameraQuality(photo: 'full', raw: true));
     final o = c.offers;
@@ -238,6 +283,8 @@ void main() {
       expect(st.ended, isNull);
       expect(st.duration, greaterThan(const Duration(seconds: 1)));
       expect(st.left, greaterThan(const Duration(minutes: 1)));
+      expect(st.bytes, greaterThan(1000));
+      expect(st.rate, greaterThan(0));
       if (partBytes == null) {
         expect((await VaultRecorder.pending()).map((p) => p.id), isNot(contains(r['id'])),
             reason: 'a file being written is never offered for import');
