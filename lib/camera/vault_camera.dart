@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import 'camera_quality.dart';
+import 'time_left.dart';
 
 /// What a level of video quality means with the camera that is open.
 class VideoLevelInfo {
@@ -18,7 +19,11 @@ class VideoLevelInfo {
   final int bitRate;
   final bool stereo;
 
-  /// How long a recording has room for now.
+  /// Of picture and sound, in bytes a second.
+  final int rate;
+
+  /// How long the phone's storage lasts for a recording. The vault may have
+  /// less room: see [TimeLeft].
   final Duration left;
 
   const VideoLevelInfo({
@@ -29,6 +34,7 @@ class VideoLevelInfo {
     required this.tenBit,
     required this.bitRate,
     required this.stereo,
+    required this.rate,
     required this.left,
   });
 
@@ -40,6 +46,7 @@ class VideoLevelInfo {
         tenBit: m['tenBit'] == true,
         bitRate: (m['bitRate'] as num).toInt(),
         stereo: m['stereo'] == true,
+        rate: (m['rate'] as num?)?.toInt() ?? 0,
         left: Duration(seconds: (m['secondsLeft'] as num).toInt()),
       );
 }
@@ -130,8 +137,12 @@ class VideoStatus {
   final bool recording;
   final Duration duration;
 
-  /// How long there is room for from now on.
+  /// How long the phone's storage lasts from now on (see [TimeLeft]).
   final Duration left;
+
+  /// Bytes recorded so far, and at most so many a second.
+  final int bytes;
+  final int rate;
 
   /// Which part of the recording is being written (a long one is cut).
   final int part;
@@ -149,6 +160,8 @@ class VideoStatus {
     required this.recording,
     required this.duration,
     required this.left,
+    required this.bytes,
+    required this.rate,
     required this.part,
     required this.stalled,
     required this.ended,
@@ -287,6 +300,8 @@ class VaultCamera {
       recording: m['recording'] == true,
       duration: Duration(milliseconds: whole('durationMs')),
       left: Duration(seconds: whole('secondsLeft')),
+      bytes: whole('bytes'),
+      rate: whole('rate'),
       part: whole('part'),
       stalled: Duration(milliseconds: whole('stalledMs')),
       ended: m['ended'] as String?,
@@ -295,12 +310,14 @@ class VaultCamera {
   }
 
   /// Stops and finishes the staged files; of a video that ended by itself,
-  /// what it came to. [error] says why it ended early.
-  static Future<({String id, Duration duration, String? error})?> stopVideo() async {
+  /// what it came to. [ids]: of all its parts, in order. [error] says why
+  /// it ended early.
+  static Future<({String id, List<String> ids, Duration duration, String? error})?> stopVideo() async {
     final m = await _channel.invokeMapMethod<String, Object?>('stopVideo');
     if (m == null) return null;
     return (
       id: m['id'] as String,
+      ids: [...((m['ids'] as List?) ?? [m['id']]).cast<String>()],
       duration: Duration(milliseconds: (m['durationMs'] as num?)?.toInt() ?? 0),
       error: m['error'] as String?,
     );

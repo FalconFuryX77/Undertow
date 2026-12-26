@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
+import '../camera/camera_quality.dart';
+import '../camera/time_left.dart';
 import '../camera/vault_camera.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
@@ -48,6 +50,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _flash = false;
   DateTime? _recordingSince;
   Timer? _tick;
+
+  /// How long a video can still be; null: not known (yet), or for photos.
+  TimeLeft? _left;
+  ({VaultRoom room, int? phoneFree})? _room;
+  int _looks = 0;
+  bool _looking = false;
   Completer<void>? _holdLock;
 
   /// The opening of the camera going on now, if any.
@@ -123,7 +131,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         _front = c.front;
         _torch = false;
         _message = null;
+        _left = null;
       });
+      if (_video) unawaited(_showRoom());
       // The press can still be forgotten while this waits.
       if (_opening == opening && _pressedEarly != null && !_video) await VaultCamera.settle();
       ready = true;
@@ -143,6 +153,47 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (!identical(context.read<VaultService>().session, pressedIn)) return;
     if (ModalRoute.of(context)?.isCurrent != true) return;
     await _shutter();
+  }
+
+  /// Before a video: how long one can be.
+  Future<void> _showRoom() async {
+    final c = _camera, v = c?.offers.videoLevels[CameraQuality.standard.video];
+    if (v == null) return;
+    try {
+      final now = await _vault.roomNow();
+      if (!mounted || now == null || _recording || !_video || !identical(_camera, c)) return;
+      setState(() => _left = TimeLeft.of(rate: v.rate, phone: v.left, room: now.room, phoneFree: now.phoneFree));
+    } catch (e) {
+      debugPrint('no time left to show: $e');
+    }
+  }
+
+  /// Every second of a video: how long it can go on; and if it ended by
+  /// itself, what there is of it moves in.
+  Future<void> _look() async {
+    if (_looking) return;
+    _looking = true;
+    try {
+      final st = await VaultCamera.videoStatus();
+      // The vault's room, less often: a large one takes a moment to count.
+      if (_looks++ % 10 == 0) {
+        final now = await _vault.roomNow();
+        final free = now?.phoneFree;
+        _room = now == null ? null : (room: now.room, phoneFree: free == null ? null : free + st.bytes);
+      }
+      if (!mounted || !_recording || _busy) return;
+      if (st.ended != null) {
+        unawaited(_stopVideo());
+        return;
+      }
+      final r = _room;
+      if (r == null) return;
+      setState(() => _left = TimeLeft.of(rate: st.rate, phone: st.left, room: r.room, phoneFree: r.phoneFree, recorded: st.bytes));
+    } catch (e) {
+      debugPrint('no time left to show: $e');
+    } finally {
+      _looking = false;
+    }
   }
 
   Future<void> _setMode(bool video) async {
@@ -214,9 +265,13 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       setState(() {
         _recording = true;
         _recordingSince = DateTime.now();
+        _left = null;
       });
+      _looks = 0;
       _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
+        if (!mounted) return;
+        setState(() {});
+        unawaited(_look());
       });
       _say(started.audio ? Tx.recordingEncryptedAsItGoes : 'Recording without sound (the microphone is busy or not allowed).');
     } catch (e) {
@@ -231,21 +286,38 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _tick?.cancel();
     try {
       final r = await VaultCamera.stopVideo();
-      if (mounted) setState(() => _recording = false);
+      if (mounted) {
+        setState(() {
+          _recording = false;
+          _left = null;
+        });
+      }
       _say(Tx.savingTheVideoToTheVault);
       final moved = await _vault.importRecordings(startedHere: true);
-      final waits = _vault.waitingForRoom.value.count > 0;
+      // Of this video only: others may wait as well.
+      final parts = r?.ids.length ?? 1, waits = _vault.waitingOf(r?.ids ?? const []);
+      if (waits > 0 && waits == parts) {
+        _say(Tx.noRoomItWaits, error: true);
+        return;
+      }
       if (moved == 0) {
-        _say(waits ? Tx.noRoomItWaits : Tx.theVideoWasnTMovedIn, error: true);
+        _say(Tx.theVideoWasnTMovedIn, error: true);
         return;
       }
       _saved++;
-      if (waits) {
-        _say(Tx.noRoomRestWaits, error: true);
+      if (waits > 0) {
+        final there = parts - waits;
+        _say(Tx.noRoomRestWaits(there, parts, there == 1 ? 'is' : 'are', waits == 1 ? Tx.oneWaits : Tx.xWait(waits)), error: true);
         return;
       }
-      _say(r?.error == null ? Tx.videoSavedToTheVault : 'Video saved (it stopped early: ${r!.error}).',
-          error: r?.error != null);
+      _say(
+        switch (r?.error) {
+          null => parts > 1 ? Tx.videoSavedInXParts(parts) : Tx.videoSavedToTheVault,
+          'storage almost full' => Tx.thePhoneIsFullVideoKept,
+          final why => 'Video saved (it stopped early: $why).',
+        },
+        error: r?.error != null,
+      );
     } catch (e) {
       _say(Tx.theVideoWasnTMovedIn, error: true);
     } finally {
@@ -255,6 +327,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           _busy = false;
           _recording = false;
         });
+        if (_video) unawaited(_showRoom());
       }
     }
   }
@@ -388,6 +461,16 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                     key: const Key('camera-status'),
                     textAlign: TextAlign.center,
                     style: AppFonts.ui(fontSize: 12, color: _messageIsError ? Ui.alert : Ui.ink2),
+                  ),
+                ),
+              if (_left case final left? when _video)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Text(
+                    left.text(recording: _recording),
+                    key: const Key('camera-time-left'),
+                    textAlign: TextAlign.center,
+                    style: AppFonts.ui(fontSize: 12, color: left.soon(recording: _recording) ? Ui.signal : Ui.ink2),
                   ),
                 ),
               Row(

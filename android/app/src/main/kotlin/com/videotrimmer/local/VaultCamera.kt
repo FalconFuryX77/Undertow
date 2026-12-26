@@ -358,7 +358,7 @@ class VaultCamera(
                 val sound = l.sounds(false).first()
                 l.id to mapOf(
                     "width" to v.width, "height" to v.height, "fps" to v.fps, "hevc" to v.hevc, "tenBit" to v.tenBit,
-                    "bitRate" to v.bitRate, "stereo" to (sound.channels == 2),
+                    "bitRate" to v.bitRate, "stereo" to (sound.channels == 2), "rate" to (v.bitRate + sound.bitRate) / 8L,
                     "secondsLeft" to RecordingRoom.secondsLeft(dir.usableSpace, 0, 0, (v.bitRate + sound.bitRate) / 8L),
                 )
             }.toMap(),
@@ -888,6 +888,8 @@ class VaultCamera(
             "recording" to (rec != null && ended == null),
             "durationMs" to (rec?.durationMs ?: finished?.get("durationMs") ?: 0L),
             "secondsLeft" to (rec?.secondsLeft() ?: 0L),
+            "bytes" to (rec?.bytes ?: 0L),
+            "rate" to (rec?.rate ?: 0L),
             "part" to (rec?.part ?: 0),
             "stalledMs" to (rec?.stalledMs ?: 0L),
             "ended" to ended,

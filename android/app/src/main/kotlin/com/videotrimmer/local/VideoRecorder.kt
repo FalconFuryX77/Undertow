@@ -85,9 +85,14 @@ class VideoRecorder(
 
     val part: Int get() = out.part
 
+    /** Bytes of all its files so far. */
+    val bytes: Long get() = out.total
+
+    /** What it is told to write, in bytes a second; a still picture takes less. */
+    val rate: Long get() = (plan.bitRate + (sound?.bitRate ?: 0)) / 8L
+
     /** Seconds until the storage is too full to go on, at this plan's rate. */
     fun secondsLeft(): Long {
-        val rate = (plan.bitRate + (sound?.bitRate ?: 0)) / 8L
         return RecordingRoom.secondsLeft(room(), out.largest, out.current, rate, partBytes)
     }
 
