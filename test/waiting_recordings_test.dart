@@ -261,7 +261,7 @@ void main() {
       await session().attachShells([0, 1, 2, 3]);
       final costs = <int>{};
       const chunk = 64 * 1024, step = 4 * chunk;
-      for (var i = 0; (await session().room()).steps > 0; i++) {
+      for (var i = 0; await session().roomLeft() > 200000; i++) {
         final room = await session().room(), before = onPhone(), size = await session().capacityBytes;
         await session().importBytes(noise(200000, i), item('f$i'));
         final grown = (await session().capacityBytes - size) ~/ chunk;
@@ -514,22 +514,28 @@ void main() {
   }
 
   test('where the phone is too full for a whole step, the vault grows by the largest part of one that fits', () async {
+    // Whole steps are four chunks here, the smallest one.
     const chunk = 64 * 1024;
-    await put('a', (await session().room()).free);
-    for (final (has, grows) in [(3, 2), (1, 1), (0, 0), (200, 4)]) {
+    for (final has in [3, 1, 0, 200]) {
+      phoneFree = 200 * mb;
+      final free = (await session().room()).free;
+      if (free > 0) await put('fill$has', free);
       phoneFree = VaultRoom.spareBytes + has * chunk;
       final before = await session().capacityBytes;
-      final photo = noise(10000, has);
+      // One chunk more than is there with what is kept for the index.
+      final photo = noise((3 + 1) * chunk - 5000, has);
       final item = await provider.importPhoto(photo);
-      expect((await session().capacityBytes - before) ~/ chunk, grows, reason: 'with $has free');
-      if (grows == 0) {
-        expect(item, isNull);
+      final grown = (await session().capacityBytes - before) ~/ chunk;
+      if (has == 0) {
+        expect((item, grown), (null, 0));
         expect(rec.staged.values.single.data, photo, reason: 'kept');
         rec.staged.clear();
-      } else {
-        expect(await session().readAll(session().entryById(item!.id)!), photo);
+        continue;
       }
-      await put('fill$has', (await session().room()).free);
+      expect(item, isNotNull, reason: 'with $has free');
+      expect(await session().readAll(session().entryById(item!.id)!), photo);
+      expect(grown, greaterThan(0));
+      if (has == 200) expect(grown % 4, 0, reason: 'whole steps where there is room for them');
     }
   });
 

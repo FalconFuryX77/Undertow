@@ -94,6 +94,14 @@ class TimeLeft {
     return low ? Tx.storageAlmostFullX(what) : what;
   }
 
+  /// At the top, between the buttons: "about 34 min", and during a video,
+  /// after how long it has been, "32 min left".
+  String short({required bool recording}) =>
+      recording ? Tx.xLeft(about(left).replaceFirst(RegExp('^about '), '')) : about(left);
+
+  /// [text] says more than [short] does.
+  bool worthSaying({required bool recording}) => vaultFull || almostFull(recording: recording);
+
   /// How much it should stand out.
   LeftTone tone({required bool recording}) => left < last
       ? LeftTone.last

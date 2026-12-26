@@ -134,8 +134,11 @@ void main() {
       expect(s(3600 + 25 * 60), 'about 1 h 20 min');
       expect(s(2 * 3600 + 3000), 'about 2 h');
       expect(s(10 * 3600), 'more than 10 h');
-      expect(const TimeLeft(Duration(seconds: 190)).text(recording: false), 'Room for about 3 min');
-      expect(const TimeLeft(Duration(seconds: 70)).text(recording: true), 'about 1 min left');
+      expect(const TimeLeft(Duration(minutes: 34)).text(recording: false), 'Room for about 34 min');
+      expect(const TimeLeft(Duration(minutes: 32)).text(recording: true), 'about 32 min left');
+      expect(const TimeLeft(Duration(minutes: 34)).short(recording: false), 'about 34 min');
+      expect(const TimeLeft(Duration(minutes: 32)).short(recording: true), '32 min left');
+      expect(const TimeLeft(Duration(seconds: 5)).short(recording: true), 'less than 10 s left');
     });
 
     test('warns early enough to make room, and once more at the end', () {

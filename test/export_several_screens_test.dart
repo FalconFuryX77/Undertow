@@ -188,6 +188,13 @@ void main() {
     await settle(t, 5);
   }
 
+  /// As [go], with the switch on that asks for the PIN.
+  Future<void> toThePin(WidgetTester t) async {
+    await t.runAsync(() => ExportPin.set(vault.session!, true));
+    await go(t);
+    expect(key('confirm-pin-ok'), findsOneWidget, reason: 'the PIN is asked for');
+  }
+
   Future<void> ownPin(WidgetTester t, [String pin = realPin]) async {
     await typePin(t, pin);
     await t.tap(key('confirm-pin-ok'));
