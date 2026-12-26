@@ -58,8 +58,12 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   (or its menu, Select), pick others, and export them into one folder chosen
   in Android's own folder picker, with progress and Cancel. Each copy is
   byte for byte what the vault holds, whatever its size.
-- It asks for the vault's PIN first. (Exporting a single item asks for
-  none, as before.)
+- Settings, "Ask for the PIN when exporting": off at first, so an export asks
+  for no PIN, one file or several. Switched on, both ask for it before the
+  place is chosen, and a wrong one counts towards the lockout. Switching it
+  off needs the PIN. Each vault has its own switch, kept inside it; it is not
+  part of the backup. Moving the whole vault out always asks. "Copy to phone"
+  in a note never does.
 - Each copy is read back when it is complete. One whose size or SHA-256
   differs is deleted, and the report names it.
 - Nothing is overwritten: a name that is taken gets " (2)" and so on.

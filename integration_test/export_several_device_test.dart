@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/services/security_channel_service.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -59,6 +60,8 @@ void main() {
     final provider = VaultProvider(vaultService: svc);
     const ch = MethodChannel('app.media/out');
 
+    Future<ExportLeave> leave() async => (await ExportPin.leave(svc.session!, () => fail('not asked')))!;
+
     Future<VaultItem> put(String id, String title, Uint8List data) async {
       final now = DateTime.now();
       final item = VaultItem(id: id, title: title, category: ItemKind.document, mimeType: 'application/octet-stream',
@@ -86,7 +89,7 @@ void main() {
     ];
     final items = [for (final (id, title, _, bytes) in data) await put(id, title, bytes)];
     final clock = Stopwatch()..start();
-    final r = await provider.exportFiles(items, folder);
+    final r = await provider.exportFiles(items, folder, await leave());
     say('exported in ${clock.elapsedMilliseconds} ms');
     expect([for (final x in r) (x.item.id, x.error, x.left)], [for (final (id, _, _, _) in data) (id, null, false)]);
     expect({for (final x in ExportLog.records(svc.session!)) x.title}, {for (final (_, _, name, _) in data) name});
@@ -135,7 +138,7 @@ void main() {
 
     // 4. A lock while writing.
     final watched = _Watched(folder);
-    final export = provider.exportFiles([items[3], items[2]], watched);
+    final export = provider.exportFiles([items[3], items[2]], watched, await leave());
     final late = DateTime.now().add(const Duration(seconds: 20));
     while (watched.last?.name != 'interview (2).m4a' || watched.last!.writes < 2) {
       if (DateTime.now().isAfter(late)) fail('the export never got going');
@@ -191,7 +194,7 @@ void main() {
         final checking = Completer<void>();
         var written = 0;
         clock.reset();
-        final going = provider.exportFiles([item], folder, stop: stop, onProgress: (p) {
+        final going = provider.exportFiles([item], folder, await leave(), stop: stop, onProgress: (p) {
           if (!p.checking || checking.isCompleted) return;
           written = clock.elapsedMilliseconds;
           checking.complete();

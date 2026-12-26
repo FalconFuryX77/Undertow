@@ -1,6 +1,7 @@
-// Exporting several items, on screen: selecting them in the vault, what is
-// asked and said, the PIN, and a lock at each step: nothing of it may stay
-// on the cover, nor any unfinished copy in the folder.
+// Exporting on screen: selecting several items in the vault, what is asked
+// and said, the PIN for those who want it asked (one file or several), and a
+// lock at each step: nothing of it may stay on the cover, nor any unfinished
+// copy in the folder.
 // (The export itself: export_several_test.dart.)
 @Timeout(Duration(minutes: 3))
 library;
@@ -16,11 +17,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/screens/export_dialog.dart';
 import 'package:gesture_unlock/screens/export_log_screen.dart';
 import 'package:gesture_unlock/screens/export_several.dart';
 import 'package:gesture_unlock/screens/fetch_dialog.dart';
+import 'package:gesture_unlock/screens/file_viewer_screen.dart';
+import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -50,6 +55,8 @@ void main() {
   late int picked;
   final defaultPick = pickExportFolder;
   final defaultFetch = fetchOriginal;
+  final defaultPlace = pickExportDestination;
+  final defaultSink = exportSinkFor;
 
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
@@ -60,6 +67,11 @@ void main() {
       picked++;
       return folder;
     };
+    pickExportDestination = (name, _) async {
+      picked++;
+      return '${folder.location}/$name';
+    };
+    exportSinkFor = (place) => FileExportSink(File(place));
     vault = VaultService(
       crypto: VaultCrypto(binding: FixedDeviceBinding(), pinParams: KdfParams.testing, growChunks: 8),
       storageDir: () async => tmp,
@@ -75,6 +87,8 @@ void main() {
   tearDown(() async {
     pickExportFolder = defaultPick;
     fetchOriginal = defaultFetch;
+    pickExportDestination = defaultPlace;
+    exportSinkFor = defaultSink;
     unlock.dispose();
     try {
       await tmp.delete(recursive: true);
@@ -111,7 +125,7 @@ void main() {
 
   /// The vault's list over the cover: a.pdf and b.pdf, a note, and r.pdf,
   /// of which only the backup has the full size.
-  Future<void> home(WidgetTester t) async {
+  Future<void> home(WidgetTester t, {bool pin = false}) async {
     t.view.physicalSize = const Size(1080, 4800);
     t.view.devicePixelRatio = 3;
     addTearDown(t.view.reset);
@@ -133,6 +147,7 @@ void main() {
         ),
         macKey: macKey,
       );
+      if (pin) await ExportPin.set(s, true);
       await vault.lock();
       for (var i = 0; i < 50 && !unlock.stateKnown; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -166,7 +181,7 @@ void main() {
     }
   }
 
-  Future<void> toThePin(WidgetTester t) async {
+  Future<void> go(WidgetTester t) async {
     await t.tap(key('export-selected'));
     await settle(t, 5);
     await t.tap(key('export-several-go'));
@@ -227,7 +242,7 @@ void main() {
     await done(t);
   });
 
-  testWidgets('says what an export is, takes the PIN, and writes the copies as stored', (t) async {
+  testWidgets('says what an export is, asks for no PIN, and writes the copies as stored', (t) async {
     await home(t);
     await t.longPress(find.text('a.pdf'));
     await settle(t, 3);
@@ -238,10 +253,8 @@ void main() {
     expect(find.text(Tx.exportSeveralWhatXX('2 items', '283 KB')), findsOneWidget, reason: 'the note and the item in the backup are not in it');
     expect(find.text(Tx.exportSeveralNotesX(1)), findsOneWidget);
     expect(t.widget<SwitchListTile>(key('export-several-fetch')).value, isFalse, reason: 'nothing goes over the network unasked');
+    expect(picked, 0, reason: 'nothing is picked before the yes');
     await t.tap(key('export-several-go'));
-    await settle(t, 5);
-    expect(picked, 0, reason: 'the PIN comes first');
-    await ownPin(t);
     await until(t, () => key('export-several-report').evaluate().isNotEmpty, 'it finished');
     expect(picked, 1);
     expect(find.text(Tx.exportSeveralAllX('2 items')), findsOneWidget);
@@ -253,25 +266,11 @@ void main() {
     await done(t);
   });
 
-  testWidgets('a wrong PIN opens no picker and writes nothing', (t) async {
-    await home(t);
-    await select(t, ['a.pdf']);
-    await toThePin(t);
-    await ownPin(t, '11112222');
-    await settle(t);
-    expect(find.text('Not recognised.'), findsOneWidget);
-    expect(picked, 0);
-    expect(folder.files, isEmpty);
-    expect(key('selecting'), findsOneWidget, reason: 'what was selected stays so');
-    await done(t);
-  });
-
   testWidgets('no folder chosen: nothing is written', (t) async {
     pickExportFolder = () async => null;
     await home(t);
     await select(t, ['a.pdf']);
-    await toThePin(t);
-    await ownPin(t);
+    await go(t);
     await settle(t);
     expect(key('export-several-dialog'), findsNothing);
     expect(listed(), isEmpty);
@@ -293,8 +292,6 @@ void main() {
     await t.tap(key('export-several-fetch'));
     await settle(t, 5);
     await t.tap(key('export-several-go'));
-    await settle(t, 5);
-    await ownPin(t);
     await until(t, () => key('export-several-report').evaluate().isNotEmpty, 'it finished');
     expect(find.text(Tx.exportSeveralZero), findsOneWidget);
     expect(find.text(Tx.exportWhyNotFetched), findsOneWidget);
@@ -311,8 +308,7 @@ void main() {
     };
     await home(t);
     await select(t, ['a.pdf', 'b.pdf']);
-    await toThePin(t);
-    await ownPin(t);
+    await go(t);
     await until(t, () => key('export-several-report').evaluate().isNotEmpty, 'it finished');
     expect(find.text(Tx.exportSeveralSomeXX(1, 2)), findsOneWidget);
     expect(find.text(Tx.exportWhyDiffers), findsOneWidget);
@@ -364,6 +360,194 @@ void main() {
       await settle(t);
       expect(calls.where((c) => c == 'releaseFolder'), hasLength(last ? 1 : 0));
     }
+    await done(t);
+  });
+
+  /// Every way to an export of a.pdf, as far as the yes to it.
+  final ways = <String, Future<void> Function(WidgetTester t)>{
+    'several': (t) async {
+      await select(t, ['a.pdf']);
+      await go(t);
+    },
+    'one, from the list': (t) async {
+      final row = find.ancestor(of: find.text('a.pdf'), matching: find.byWidgetPredicate((w) => w is InkWell && w.onLongPress != null));
+      await t.tap(find.descendant(of: row, matching: find.byIcon(Icons.more_horiz_rounded)));
+      await settle(t);
+      await t.tap(find.text('Export'));
+      await settle(t);
+      await t.tap(key('export-confirm'));
+      await settle(t, 5);
+    },
+    'one, from the viewer': (t) async {
+      final a = vault.session!.entries.firstWhere((e) => e.item.id == 'a').item;
+      unawaited(pushVaultScreen(FileViewerScreen(item: a)));
+      await settle(t);
+      await t.tap(find.byTooltip('Export'));
+      await settle(t);
+      await t.tap(key('export-confirm'));
+      await settle(t, 5);
+    },
+  };
+  final pinAsked = find.byKey(const Key('confirm-pin'));
+
+  for (final MapEntry(key: way, value: export) in ways.entries) {
+    group('$way:', () {
+      Future<void> written(WidgetTester t) async {
+        await until(t, () => listed().isNotEmpty && (way == 'several' ? key('export-several-report') : key('export-done')).evaluate().isNotEmpty, 'it finished');
+        expect(picked, 1);
+        expect(folder.files, {'a.pdf': data['a']});
+        expect(listed(), ['a.pdf']);
+      }
+
+      void nothing() {
+        expect(picked, 0, reason: 'no place is asked for');
+        expect(folder.files, isEmpty);
+        expect(listed(), isEmpty);
+      }
+
+      testWidgets('asks for no PIN unless the vault wants it', (t) async {
+        await home(t);
+        await export(t);
+        expect(pinAsked, findsNothing);
+        await written(t);
+        await done(t);
+      });
+
+      testWidgets('with the switch on, the PIN comes after the yes and before the place', (t) async {
+        await home(t, pin: true);
+        await export(t);
+        expect(pinAsked, findsOneWidget);
+        nothing();
+        await ownPin(t);
+        await written(t);
+        expect(unlock.failedAttempts, 0);
+        await done(t);
+      });
+
+      testWidgets('with the switch on, a wrong PIN ends it, and counts', (t) async {
+        await home(t, pin: true);
+        await export(t);
+        await ownPin(t, '11112222');
+        await until(t, () => find.text('Not recognised.').evaluate().isNotEmpty, 'it is refused');
+        await settle(t);
+        nothing();
+        expect(unlock.failedAttempts, 1);
+        await done(t);
+      });
+
+      testWidgets('with the switch on, Cancel ends it', (t) async {
+        await home(t, pin: true);
+        await export(t);
+        await t.tap(find.text('Cancel'));
+        await settle(t);
+        expect(pinAsked, findsNothing);
+        nothing();
+        expect(unlock.failedAttempts, 0);
+        await done(t);
+      });
+
+      for (final away in [true, false]) {
+        testWidgets('a lock while the PIN is asked, ${away ? 'as the app is left' : 'on screen'}', (t) async {
+          await home(t, pin: true);
+          await export(t);
+          expect(pinAsked, findsOneWidget);
+          await (away ? lockInBackground(t, unlock) : lockOnScreen(t, unlock));
+          await settle(t);
+          if (away) returnToApp(t);
+          await settle(t, 10);
+          expectOnlyTheCover();
+          expect(picked, 0);
+          expect(folder.files, isEmpty);
+          await done(t);
+        });
+      }
+    });
+  }
+
+  group('the switch in Settings', () {
+    final toggle = find.byKey(const Key('settings-export-pin'));
+    bool on(WidgetTester t) => t.widget<Switch>(toggle).value;
+
+    Future<void> settings(WidgetTester t) async {
+      unawaited(pushVaultScreen(const SettingsScreen()));
+      await settle(t);
+    }
+
+    testWidgets('goes on with a tap, and off only with the PIN', (t) async {
+      await home(t);
+      await settings(t);
+      expect(on(t), isFalse, reason: 'off at first');
+      await t.tap(toggle);
+      await until(t, () => on(t), 'on');
+      expect(pinAsked, findsNothing);
+      expect(ExportPin.asks(vault.session!), isTrue);
+
+      await t.tap(toggle);
+      await settle(t);
+      expect(pinAsked, findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await settle(t);
+      expect(on(t), isTrue);
+
+      await t.tap(toggle);
+      await settle(t);
+      await ownPin(t, '11112222');
+      await until(t, () => find.text('Not recognised.').evaluate().isNotEmpty, 'it is refused');
+      expect(on(t), isTrue);
+      expect(ExportPin.asks(vault.session!), isTrue);
+
+      await t.tap(toggle);
+      await settle(t);
+      await ownPin(t);
+      await until(t, () => !on(t), 'off');
+      expect(ExportPin.asks(vault.session!), isFalse);
+      await done(t);
+    });
+
+    testWidgets('is of one vault: the other keeps its own', (t) async {
+      await home(t);
+      await t.runAsync(() async {
+        final real = vault.session!;
+        await real.createDecoy(pin: pb('groceries'));
+        await ExportPin.set(real, true);
+        await vault.lock();
+        final decoy = (await vault.unlockWithPin(pb('groceries')))!;
+        expect(ExportPin.asks(decoy), isFalse, reason: 'and nothing in it says that another one asks');
+        await ExportPin.set(decoy, true);
+        await ExportPin.set(decoy, false);
+        await vault.lock();
+        expect(ExportPin.asks((await vault.unlockWithPin(pb(realPin)))!), isTrue);
+      });
+      await done(t);
+    });
+
+    testWidgets('that can\'t be read asks', (t) async {
+      await home(t);
+      await t.runAsync(() => vault.session!.putExtra(ExportPin.key, {'a': 1}));
+      expect(ExportPin.asks(vault.session!), isTrue);
+      final s = vault.session!;
+      await done(t);
+      expect(ExportPin.asks(s), isTrue, reason: 'locked');
+    });
+  });
+
+  testWidgets('leave is for one export out of the vault it was given for', (t) async {
+    await home(t);
+    await t.runAsync(() async {
+      final provider = VaultProvider(vaultService: vault);
+      final a = vault.session!.entries.firstWhere((e) => e.item.id == 'a').item;
+      final leave = (await ExportPin.leave(vault.session!, () => fail('not asked')))!;
+      expect((await provider.exportFiles([a], folder, leave)).single.ok, isTrue);
+      await expectLater(provider.exportFiles([a], folder, leave), throwsStateError);
+      await expectLater(provider.exportFile(a, FileExportSink(File('${tmp.path}/x')), leave, location: 'x'), throwsStateError);
+
+      final old = (await ExportPin.leave(vault.session!, () => fail('not asked')))!;
+      await vault.lock();
+      await vault.unlockWithPin(pb(realPin));
+      await expectLater(provider.exportFiles([a], folder, old), throwsStateError);
+      expect(folder.files, hasLength(1));
+      provider.dispose();
+    });
     await done(t);
   });
 

@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 import '../camera/camera_quality.dart';
 import '../models/vault_item.dart';
 import '../recorder/vault_recorder.dart';
+import '../services/export_pin.dart';
 import '../services/export_store.dart';
 import '../services/vault_service.dart';
 import '../sync/sealed_mode.dart';
@@ -813,8 +814,9 @@ class VaultProvider extends ChangeNotifier {
   /// before a byte is written, so no copy exists that the vault doesn't
   /// know of; on failure, or if the vault locks meanwhile, the half-written
   /// copy is deleted and the entry removed, before the lock completes.
-  Future<bool> exportFile(VaultItem item, ExportSink destination, {required String location}) async {
+  Future<bool> exportFile(VaultItem item, ExportSink destination, ExportLeave leave, {required String location}) async {
     final session = _session;
+    leave.take(session);
     final entry = session.entryById(item.id);
     if (entry == null || entry.fileKey == null) return false;
     final record = ExportRecord(
@@ -849,11 +851,13 @@ class VaultProvider extends ChangeNotifier {
   /// refused one by one with [NoFileDataException].
   Future<List<ExportResult>> exportFiles(
     List<VaultItem> items,
-    ExportFolder folder, {
+    ExportFolder folder,
+    ExportLeave leave, {
     void Function(ExportProgress progress)? onProgress,
     Future<void>? stop,
   }) async {
     final session = _session;
+    leave.take(session);
     final results = <ExportResult>[];
     FolderCopy? running;
     var ended = false;

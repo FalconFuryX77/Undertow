@@ -9,6 +9,7 @@ import '../models/vault_item.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
+import '../services/export_pin.dart';
 import '../services/export_store.dart';
 import '../services/security_channel_service.dart';
 import '../services/vault_service.dart';
@@ -25,9 +26,9 @@ import 'pin_dialogs.dart';
 Future<ExportFolder?> Function() pickExportFolder = SafExportFolder.pick;
 
 /// Exports [items] into one folder: says what that means, asks for this
-/// vault's PIN, then for the folder, and writes each copy as it is stored,
-/// with progress and Cancel ([VaultProvider.exportFiles]). True once it got
-/// as far as writing.
+/// vault's PIN if it is set to ([mayExport]), then for the folder, and
+/// writes each copy as it is stored, with progress and Cancel
+/// ([VaultProvider.exportFiles]). True once it got as far as writing.
 ///
 /// Notes are not files and are left out. Items whose full size is only in
 /// the backup are fetched first or left out, as the user says.
@@ -44,7 +45,8 @@ Future<bool> exportSeveral(BuildContext context, List<VaultItem> items) async {
     builder: (_) => _Confirm(files: files, released: released, notes: items.length - files.length),
   );
   if (fetch == null || !context.mounted) return false;
-  if (!await typedOwnPin(context) || !context.mounted) return false;
+  final leave = await mayExport(context);
+  if (leave == null || !context.mounted) return false;
 
   // Asked now: a locked vault can't say what it has in a folder.
   final listed = [for (final r in ExportLog.records(session)) r.location];
@@ -78,7 +80,7 @@ Future<bool> exportSeveral(BuildContext context, List<VaultItem> items) async {
   await showVaultDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => _ExportDialog(vaults: vaults, provider: provider, items: go, missing: missing, folder: folder),
+    builder: (_) => _ExportDialog(vaults: vaults, provider: provider, items: go, missing: missing, folder: folder, leave: leave),
   );
   return true;
 }
@@ -157,12 +159,14 @@ class _ExportDialog extends StatefulWidget {
   /// Wanted, but their full size could not be fetched.
   final List<VaultItem> missing;
   final ExportFolder folder;
+  final ExportLeave leave;
   const _ExportDialog({
     required this.vaults,
     required this.provider,
     required this.items,
     required this.missing,
     required this.folder,
+    required this.leave,
   });
 
   @override
@@ -204,6 +208,7 @@ class _ExportDialogState extends State<_ExportDialog> {
       results = await widget.provider.exportFiles(
         widget.items,
         widget.folder,
+        widget.leave,
         stop: _stop.future,
         onProgress: (p) {
           if (mounted) setState(() => _at = p);

@@ -17,6 +17,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
@@ -73,6 +74,9 @@ void main() {
     return item;
   }
 
+  /// For one export; asked for on screen (export_several_screens_test.dart).
+  Future<ExportLeave> leave() async => (await ExportPin.leave(vault.session!, () => fail('not asked')))!;
+
   List<ExportRecord> listed([VaultSession? s]) => ExportLog.records(s ?? vault.session!);
   Set<String> names(Iterable<ExportRecord> r) => {for (final x in r) x.title};
 
@@ -81,7 +85,7 @@ void main() {
     final data = {for (final n in sizes) 'f$n.bin': noise(n, n)};
     final items = [for (final n in sizes) await put('i$n', 'f$n.bin', data['f$n.bin']!)];
     final seen = <ExportProgress>[];
-    final r = await provider.exportFiles(items, folder, onProgress: seen.add);
+    final r = await provider.exportFiles(items, folder, await leave(), onProgress: seen.add);
 
     expect([for (final x in r) (x.item.id, x.ok, x.left)], [for (final n in sizes) ('i$n', true, false)]);
     expect(folder.files.keys.toSet(), data.keys.toSet());
@@ -107,7 +111,7 @@ void main() {
       await put('b', 'photo.jpg', noise(10, 2)),
       await put('c', 'PHOTO.JPG', noise(10, 3)),
     ];
-    final r = await provider.exportFiles(items, folder);
+    final r = await provider.exportFiles(items, folder, await leave());
     expect(r.every((x) => x.ok), isTrue);
     expect(folder.files, {
       'photo.jpg': 'the user\'s own'.codeUnits,
@@ -125,7 +129,7 @@ void main() {
     folder.onWrite = (copy, written) {
       if (written == 0) wasListed.add(listed().any((r) => r.location == copy.made!.location));
     };
-    final r = await provider.exportFiles([await put('a', 'a', noise(5, 1)), await put('b', 'b', noise(5, 2))], folder);
+    final r = await provider.exportFiles([await put('a', 'a', noise(5, 1)), await put('b', 'b', noise(5, 2))], folder, await leave());
     expect(wasListed, [true, true]);
     expect(r.every((x) => x.ok), isTrue);
   });
@@ -141,7 +145,7 @@ void main() {
       if (!cancel.isCompleted) cancel.complete();
       await copy.stopped;
     };
-    final r = await provider.exportFiles(items, folder, stop: cancel.future);
+    final r = await provider.exportFiles(items, folder, await leave(), stop: cancel.future);
     expect([for (final x in r) (x.item.id, x.ok)], [('0', true)]);
     expect(pieces, 2, reason: 'nothing was written after it');
     expect(folder.files.keys, ['f0']);
@@ -168,7 +172,7 @@ void main() {
       } else {
         folder.onCheck = lockNow;
       }
-      await provider.exportFiles(items, folder);
+      await provider.exportFiles(items, folder, await leave());
       await locked.future;
       expect(atLock, {'f0'});
       expect(folder.releases, 0, reason: 'the finished copy is deleted through it later');
@@ -185,7 +189,7 @@ void main() {
       bytes[70000] ^= 1;
       copy.file.writeAsBytesSync(bytes);
     };
-    final r = await provider.exportFiles(items, folder);
+    final r = await provider.exportFiles(items, folder, await leave());
     expect([for (final x in r) x.ok], [true, false, true]);
     expect(r[1].error, isA<ExportDiffers>());
     expect(r[1].left, isFalse);
@@ -196,7 +200,7 @@ void main() {
   test('a failed copy that can\'t be deleted stays on the list, and is said to be there', () async {
     folder.stuck = true;
     folder.onCheck = (copy) => throw const FileSystemException('taken away');
-    final r = await provider.exportFiles([await put('a', 'a', noise(10, 1))], folder);
+    final r = await provider.exportFiles([await put('a', 'a', noise(10, 1))], folder, await leave());
     expect((r.single.ok, r.single.left), (false, true));
     expect(folder.files.keys, ['a']);
     expect(names(listed()), {'a'});
@@ -210,7 +214,7 @@ void main() {
       cancel.complete();
       await copy.stopped;
     };
-    final r = await provider.exportFiles([await put('a', 'a', noise(10, 1))], folder, stop: cancel.future);
+    final r = await provider.exportFiles([await put('a', 'a', noise(10, 1))], folder, await leave(), stop: cancel.future);
     expect((r.single.ok, r.single.left), (false, true));
     expect(names(listed()), {'a'});
   });
@@ -233,7 +237,7 @@ void main() {
       ),
       macKey: macKey,
     );
-    final r = await provider.exportFiles([released, note, await put('a', 'a', noise(10, 1))], folder);
+    final r = await provider.exportFiles([released, note, await put('a', 'a', noise(10, 1))], folder, await leave());
     expect([for (final x in r) (x.item.id, x.error.runtimeType)], [
       ('r', NoFileDataException),
       ('n', NoFileDataException),
@@ -246,14 +250,14 @@ void main() {
   test('the folder is given back when none of the vault\'s copies is in it, and kept while one is', () async {
     final a = await put('a', 'a', noise(10, 1));
     folder.onCheck = (copy) => throw const FileSystemException('taken away');
-    await provider.exportFiles([a], folder);
+    await provider.exportFiles([a], folder, await leave());
     expect(listed(), isEmpty);
     expect(folder.releases, 1);
 
     folder.onCheck = null;
-    await provider.exportFiles([a], folder);
+    await provider.exportFiles([a], folder, await leave());
     folder.onCheck = (copy) => throw const FileSystemException('taken away');
-    await provider.exportFiles([a], folder);
+    await provider.exportFiles([a], folder, await leave());
     expect(names(listed()), {'a'});
     expect(folder.releases, 1);
   });

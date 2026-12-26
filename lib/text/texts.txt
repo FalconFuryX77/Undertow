@@ -435,3 +435,5 @@ exportWhyNoRoom: There is no room left there.
 exportWhyLeft: An incomplete copy could not be deleted. It is still in the folder, and listed under What I exported.
 selectForExport: Select
 exportSelected: Export the selected
+askForThePinWhenExporting: Ask for the PIN when exporting
+askForThePinWhenExportingDetail: Before a file, or several, are saved outside the vault. Moving the whole vault out always asks; "Copy to phone" in a note never does.
