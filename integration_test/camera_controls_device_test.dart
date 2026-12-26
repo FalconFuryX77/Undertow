@@ -1,0 +1,304 @@
+// The vault camera's quality levels and controls on a phone or emulator,
+// without a screen: every photo and video level the camera offers is taken
+// and looked at (size, codec, sound), zoom, brightness, focus, flash and
+// light are compared with what the camera itself reports for the pictures
+// it then takes, a raw photo and a recording cut into parts move into the
+// vault, nothing on the storage is readable meanwhile, and a camera another
+// app takes away leaves the recording kept.
+//
+// What this camera doesn't offer isn't tested; the lines "[ctl] ..." say
+// what was. Run through tool/camera_controls_test.sh, which opens the
+// phone's own camera app when this prints "[ctl] take".
+//
+// Uses a throwaway vault in the app's temp folder.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/camera/camera_quality.dart';
+import 'package:gesture_unlock/camera/vault_camera.dart';
+import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/recorder/vault_recorder.dart';
+import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/vault/vault_index.dart';
+import 'package:gesture_unlock/viewers/image_view.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+
+import 'support/pins.dart';
+
+// ignore: avoid_print
+void say(Object? s) => print('[ctl] $s');
+
+/// Width and height as the JPEG's own header says.
+(int, int) jpegSize(Uint8List j) {
+  for (var i = 2; i + 9 < j.length;) {
+    final m = j[i + 1];
+    if (m >= 0xC0 && m <= 0xC2) return ((j[i + 7] << 8) | j[i + 8], (j[i + 5] << 8) | j[i + 6]);
+    i += 2 + ((j[i + 2] << 8) | j[i + 3]);
+  }
+  return (0, 0);
+}
+
+/// The first directory of a TIFF (which a DNG is): tag to value or offset.
+Map<int, int> tiffTags(Uint8List t) {
+  final d = ByteData.sublistView(t);
+  final e = t[0] == 0x49 ? Endian.little : Endian.big;
+  expect(d.getUint16(2, e), 42, reason: 'a TIFF');
+  final at = d.getUint32(4, e);
+  return {
+    for (var i = 0; i < d.getUint16(at, e); i++)
+      d.getUint16(at + 2 + 12 * i, e): switch (d.getUint16(at + 4 + 12 * i, e)) {
+        3 => d.getUint16(at + 10 + 12 * i, e),
+        1 => d.getUint8(at + 10 + 12 * i),
+        _ => d.getUint32(at + 10 + 12 * i, e),
+      },
+  };
+}
+
+bool holds(Uint8List hay, List<int> needle) {
+  outer:
+  for (var i = 0; i + needle.length <= hay.length; i++) {
+    for (var j = 0; j < needle.length; j++) {
+      if (hay[i + j] != needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  const camera = MethodChannel('app.media/camera');
+
+  testWidgets('camera: levels, controls, raw, parts', (t) async {
+    expect(await Permission.camera.isGranted, isTrue, reason: 'the script grants the camera');
+    final base = await getTemporaryDirectory();
+    final dir = await Directory('${base.path}/controls_it_${DateTime.now().microsecondsSinceEpoch}').create();
+    final staging = Directory(await VaultRecorder.stagingPath());
+    final before = staging.listSync().map((e) => e.path).toSet();
+    List<File> staged() => [for (final f in staging.listSync().whereType<File>()) if (!before.contains(f.path)) f];
+
+    final svc = VaultService(storageDir: () async => dir);
+    await svc.create(pin: pb('control-t1'), initialChunks: 512);
+    final vault = VaultProvider(vaultService: svc);
+    final s = svc.session!;
+    final pub = await RecordingKeys.publicKey(s);
+
+    Future<CameraInfo> open({bool video = false, CameraQuality quality = CameraQuality.standard, bool front = false}) async {
+      final c = await VaultCamera.open(video: video, quality: quality, front: front);
+      await t.pumpWidget(MaterialApp(home: Texture(textureId: c.textureId)));
+      await VaultCamera.settle();
+      return c;
+    }
+
+    Future<Map<String, Object?>> applied() async => (await camera.invokeMapMethod<String, Object?>('applied'))!;
+
+    // ── 1. What it offers ──
+    var c = await open(quality: const CameraQuality(photo: 'full', raw: true));
+    final o = c.offers;
+    say('photo sizes ${o.photoLevels}, raw ${o.raw}');
+    say('zoom ${o.zoomMin} to ${o.zoomMax}, stops ${o.zoomStops}, other lenses ${o.lenses}');
+    say('light levels ${o.lightLevels}, flash ${c.hasFlash}, focus ${o.canFocus}, '
+        'brightness ${o.brightnessMin}..${o.brightnessMax} by ${o.brightnessStep}, 10 bit ${o.tenBit}, less processing ${o.lessProcessed}');
+    for (final e in o.videoLevels.entries) {
+      final v = e.value;
+      say('video ${e.key}: ${v.width}x${v.height} ${v.fps} fps, H.265 ${v.hevc}, ${v.bitRate} bit/s, stereo ${v.stereo}, room for ${v.left}');
+      expect(v.left, greaterThan(Duration.zero));
+    }
+    expect(o.videoLevels.keys, containsAll(<String>['small', 'standard']));
+    expect(o.photoLevels.keys, CameraQuality.photoLevels);
+    expect(o.zoomStops, contains(1.0));
+    expect(c.raw, o.raw != null, reason: 'raw photos are on if this camera makes any');
+
+    // ── 2. The controls, by the camera's own account ──
+    var a = await applied();
+    say('at first $a');
+    expect(a['flashMode'], 0, reason: 'flash and light are off when it opens');
+    if (o.zoomMax > 1) {
+      await VaultCamera.zoom(1.3);
+      await VaultCamera.zoom(o.zoomMax); // only the last counts
+      final z = await applied();
+      final crop = (z['crop'] as List).cast<int>(), whole = (a['crop'] as List).cast<int>();
+      final by = z['zoom'] != null && (z['zoom'] as double) > 1.01
+          ? z['zoom'] as double
+          : (whole[2] - whole[0]) / (crop[2] - crop[0]);
+      say('zoomed: ${z['zoom']}, crop $crop');
+      expect(by, closeTo(o.zoomMax, o.zoomMax * .03));
+      await VaultCamera.zoom(1);
+      expect((await applied())['zoom'] ?? 1.0, closeTo(1, .01));
+    }
+    if (o.brightnessMax > 0) {
+      expect(await VaultCamera.brightness(o.brightnessMax + 50), o.brightnessMax, reason: 'no more than there is');
+      expect((await applied())['brightness'], o.brightnessMax);
+      expect(await VaultCamera.brightness(0), 0);
+      expect((await applied())['brightness'], 0);
+    }
+    if (o.canFocus) {
+      final found = await VaultCamera.focus(.25, .25, hold: true);
+      final f = await applied();
+      say('held at a quarter: found focus $found, $f');
+      await Future<void>.delayed(const Duration(seconds: 6));
+      final later = await applied();
+      expect(later['aeRegions'], f['aeRegions'], reason: 'held: still there after six seconds');
+      expect(later['aeLock'], f['aeLock']);
+      await VaultCamera.followFocus();
+      final free = await applied();
+      expect(free['afMode'], a['afMode']);
+      expect(free['aeLock'], isNot(true));
+      await VaultCamera.focus(.75, .75);
+      await Future<void>.delayed(const Duration(seconds: 6));
+      expect((await applied())['afMode'], a['afMode'], reason: 'tapped: it follows the scene again after five seconds');
+    }
+    if (o.lightLevels > 0) {
+      expect(await VaultCamera.torch(true, strength: .4), isTrue);
+      expect((await applied())['flashMode'], 2, reason: 'the light is on');
+      expect(await VaultCamera.torch(false), isFalse);
+      expect((await applied())['flashMode'], 0);
+      for (final (mode, ae) in [('on', 3), ('auto', 2)]) {
+        expect(await VaultCamera.flash(mode), mode);
+        expect((await applied())['aeMode'], ae);
+        expect((await VaultCamera.photo()).data.length, greaterThan(1000));
+      }
+      // Opened again: off, whatever it was.
+      c = await open(quality: const CameraQuality(photo: 'full', raw: true));
+      expect((await applied())['aeMode'], 1);
+    } else {
+      expect(await VaultCamera.flash('on'), 'off', reason: 'there is none');
+      expect(await VaultCamera.torch(true), isFalse);
+    }
+
+    // ── 3. A raw photo beside the JPEG ──
+    if (o.raw != null) {
+      final p = await VaultCamera.photo(publicKey: pub);
+      expect(p.rawError, isNull);
+      expect(p.raw, isNotNull);
+      final file = staged().single;
+      final sealed = await file.readAsBytes();
+      // A DNG's values are plain 16-bit numbers and its tags plain text.
+      expect(holds(sealed, latin1.encode('Exif')), isFalse);
+      expect(holds(sealed, [0x49, 0x49, 42, 0]) && holds(sealed, latin1.encode(Platform.operatingSystem)), isFalse);
+      expect(await vault.importRecordings(startedHere: true), 1);
+      expect(staged(), isEmpty);
+      final e = s.entries.singleWhere((e) => e.item.title.endsWith('.dng'));
+      expect(e.item.category, ItemKind.image);
+      final dng = await s.readAll(e);
+      final tags = tiffTags(dng);
+      say('raw ${e.item.title}: ${dng.length} bytes sealed as ${sealed.length}, tags ${tags.keys.length}, located ${p.located}');
+      expect((tags[256], tags[257]), (o.raw!.width, o.raw!.height));
+      expect(tags.containsKey(50706), isTrue, reason: 'its DNG version');
+      expect(tags.containsKey(274), isTrue, reason: 'which way up');
+      expect(tags.containsKey(34853), p.located, reason: 'where, exactly if the JPEG says so too');
+      try {
+        final img = await ImageSandbox.decode(Uint8List.fromList(dng));
+        say('the viewer shows it as ${img.width}x${img.height}');
+        img.dispose();
+      } catch (err) {
+        say('the viewer cannot show it: $err');
+      }
+      // Without a key there is only the JPEG.
+      expect((await VaultCamera.photo()).raw, isNull);
+      expect(staged(), isEmpty);
+    } else {
+      say('no raw photos with this camera: not tested');
+    }
+
+    // ── 4. Every photo size ──
+    for (final level in CameraQuality.photoLevels) {
+      c = await open(quality: CameraQuality(photo: level, lessProcessed: level == 'full'));
+      final p = await VaultCamera.photo();
+      final (w, h) = jpegSize(p.data);
+      say('photo $level: ${w}x$h, ${p.data.length} bytes');
+      expect({w, h}, {c.photo!.width, c.photo!.height}, reason: 'as large as it said');
+      expect(c.photo, o.photoLevels[level], reason: 'as offered');
+    }
+    if (o.lessProcessed) {
+      a = await applied();
+      say('less processing: noise reduction ${a['noiseReduction']}, edges ${a['edge']}');
+      expect(a['noiseReduction'] == 0 || a['edge'] == 0, isTrue);
+    }
+
+    // ── 5. Every video level, and one cut into parts ──
+    Future<List<(IndexEntry, Map<String, Object?>)>> record(String level, {int seconds = 3, int? partBytes}) async {
+      c = await open(video: true, quality: CameraQuality(video: level));
+      final had = s.entries.map((e) => e.item.id).toSet();
+      final r = (await camera.invokeMapMethod<String, Object?>('startVideo', {'key': pub, 'audio': true, 'partBytes': ?partBytes}))!;
+      await Future<void>.delayed(Duration(seconds: seconds));
+      final st = await VaultCamera.videoStatus();
+      expect(st.recording, isTrue);
+      expect(st.ended, isNull);
+      expect(st.duration, greaterThan(const Duration(seconds: 1)));
+      expect(st.left, greaterThan(const Duration(minutes: 1)));
+      if (partBytes == null) {
+        expect((await VaultRecorder.pending()).map((p) => p.id), isNot(contains(r['id'])),
+            reason: 'a file being written is never offered for import');
+      }
+      for (final f in staged()) {
+        final head = await f.openRead(0, 1 << 16).expand((b) => b).toList();
+        expect(holds(Uint8List.fromList(head), latin1.encode('video/')), isFalse, reason: 'sealed');
+      }
+      say('$level: ${st.duration.inMilliseconds} ms, part ${st.part}, stalled ${st.stalled.inMilliseconds} ms, hot ${st.hot}');
+      expect((await VaultCamera.stopVideo())!.error, isNull);
+      await vault.importRecordings(startedHere: true);
+      expect(staged(), isEmpty);
+      final v = [for (final e in s.entries) if (!had.contains(e.item.id)) e]
+        ..sort((x, y) => x.item.title.length.compareTo(y.item.title.length));
+      return [for (final e in v) (e, await VaultRecorder.probeMedia(await s.readAll(e)))];
+    }
+
+    for (final e in o.videoLevels.entries) {
+      final want = e.value;
+      final (entry, probe) = (await record(e.key)).single;
+      final tracks = (probe['tracks'] as List).cast<Map<Object?, Object?>>();
+      final v = tracks.firstWhere((x) => '${x['mime']}'.startsWith('video/'));
+      final snd = tracks.where((x) => '${x['mime']}'.startsWith('audio/')).firstOrNull;
+      say('${e.key}: ${entry.byteLength} bytes, $probe');
+      expect(v['mime'], want.hevc ? 'video/hevc' : 'video/avc');
+      expect((v['width'], v['height']), (want.width, want.height));
+      expect(probe['frame'], isNotNull, reason: 'a frame decodes');
+      expect(snd, isNotNull, reason: 'with sound');
+      if (want.stereo) expect(snd!['rate'], 48000);
+    }
+
+    final parts = await record('small', seconds: 8, partBytes: 200000);
+    for (final (e, probe) in parts) {
+      say('${e.item.title}: ${e.byteLength} bytes, ${probe['durationMs']} ms, a frame ${probe['frame']}');
+      expect(probe['frame'], isNotNull, reason: 'each part plays by itself');
+    }
+    expect(parts.length, greaterThan(1));
+    expect(parts.last.$1.item.title, contains('(part '));
+
+    // ── 6. Another app takes the camera away ──
+    await open(video: true);
+    await VaultCamera.startVideo(pub);
+    await Future<void>.delayed(const Duration(seconds: 2));
+    say('take');
+    var st = await VaultCamera.videoStatus();
+    for (var i = 0; i < 60 && st.ended == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      st = await VaultCamera.videoStatus();
+    }
+    say('taken away: ${st.ended}, after ${st.duration.inMilliseconds} ms');
+    if (st.ended != null) {
+      final had = s.entries.length;
+      final r = await VaultCamera.stopVideo();
+      expect(r!.error, 'the camera was taken away');
+      expect(await vault.importRecordings(startedHere: true), 1);
+      expect(s.entries.length, had + 1, reason: 'what there was of it is kept');
+      final probe = await VaultRecorder.probeMedia(await s.readAll(s.entries.reduce((x, y) => x.item.createdAt.isAfter(y.item.createdAt) ? x : y)));
+      expect(probe['frame'], isNotNull);
+    }
+
+    await VaultCamera.close();
+    await vault.importRecordings(startedHere: true);
+    expect(staged(), isEmpty);
+    await svc.lock();
+    await dir.delete(recursive: true);
+    say('done');
+  }, timeout: const Timeout(Duration(minutes: 6)));
+}
