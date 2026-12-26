@@ -207,12 +207,17 @@ after forcing an unlock of the phone itself, with time and tools.
   or freeze such an app too, and whether the motion sensor reports with the
   screen off depends on the phone. **This is visible:** somebody looking at
   the phone during a restore can see that the app is running, in the
-  notification if notifications are allowed for it, and otherwise in the
+  notification (and by its small icon in the status bar, two arrows) if
+  notifications are allowed for it, and otherwise in the
   system's list of active apps (Android 13 and later), which shows it as
   "Pictures" whatever name the launcher shows. Neither says what it is
   doing. Other apps with notification access see the notification too. If
-  the restore ends under the cover with the app on screen,
-  the keys are wiped at once, and the process ends when the app is left. A
+  the restore ends under the cover with the app on screen, the vault closes
+  and the keys held as bytes are wiped at once, but the process ends only
+  when the app is left or the screen goes off (ending it at once would make
+  the screen flicker with nobody touching the phone). Until then what Dart
+  can't wipe stays in its memory: the backup and recording keys kept as text
+  in the vault's settings, note text and the PIN as typed. A
   decoy's PIN on that cover ends the process before the decoy can be
   opened, so the two vaults are never in one process; it has to be typed a
   second time. **Somebody who watches that, and knows this app, can tell**
