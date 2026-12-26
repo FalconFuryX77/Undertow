@@ -305,13 +305,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Widget _body() {
-    if (context.read<VaultProvider>().nothingHere(_currentItem)) {
+    final s = context.read<VaultService>().session;
+    // (A sealed item can't be fetched here, only read on the computer.)
+    if (context.read<VaultProvider>().nothingHere(_currentItem) && !(s != null && SealedSettings.isSealedItem(s, _currentItem.id))) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
           child: Text(
             fetchFirst(_currentItem),
-            key: const Key('fetch-first'),
+            key: const Key('nothing-here'),
             style: AppFonts.ui(color: Ui.ink2),
             textAlign: TextAlign.center,
           ),
