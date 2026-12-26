@@ -264,6 +264,30 @@ takes a photo, so nothing that is not a tap may count as one:
 The price: a finger of the hand that holds the phone, resting on the picture,
 keeps the buttons from working until it is lifted, Stop too.
 
+### 3.3 The seconds before the tap
+
+A switch, **off at first**. A video then begins five seconds before it was
+started, two at Best.
+
+- For that the camera's picture and the microphone are encoded from the moment
+  the camera opens, **before anything is pressed**. The switch says so.
+- What is encoded is only in memory. What is older is overwritten with zeros
+  and let go of; all of it is when the camera closes or the app is no longer in
+  front. No file exists before a video is started.
+- Encoded pictures depend on the ones before them, so what is kept begins at
+  one that stands on its own. They come every second: up to a second more is
+  kept than said.
+- Memory: about 6 MB at Standard, 19 at High, 45 at Best, worked out from the
+  bit rates and not measured. Never more than 64 MB or a quarter of what
+  Android gives the app; then it is less time.
+- It costs battery and heat like a recording that is not written. How much is
+  not measured.
+- A phone that is hot or short of memory gives them up, and so does the camera
+  while the capture keys record. The screen says so.
+- Photos are then taken as during a video (2.1). With flash or raw, or where
+  the phone takes no photos during a video, the seconds are given up for the
+  photo and begin anew.
+
 ## 4. What a file gives away
 
 | | JPEG | MP4 | DNG |

@@ -3,6 +3,7 @@ package com.videotrimmer.local
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
@@ -179,6 +180,18 @@ class VaultCamera(
     private var focus: Focus? = null
     private var recorder: VideoRecorder? = null
 
+    /**
+     * The seconds before a video: wanted, and what keeps them (in memory,
+     * [EarlySeconds]) with the plan and photos of the video it would become.
+     */
+    private var wantsEarly = false
+    private var early: VideoRecorder? = null
+    private var earlySeconds: EarlySeconds? = null
+    private var earlyPhotos: Snapshot? = null
+
+    /** Why they are off although they are wanted; null: they aren't. */
+    private var earlyOff: String? = null
+
     /** What [stopVideo] would have said of a video that ended by itself. */
     private var finished: Map<String, Any?>? = null
 
@@ -211,15 +224,34 @@ class VaultCamera(
                 if (located && device != null) place.start(cbThread.looper)
                 place.allowed
             }
+            "early" -> op(result) {
+                wantsEarly = call.argument<Boolean>("on") == true && both
+                earlyOff = null
+                if (recorder == null && device != null) {
+                    if (wantsEarly != (early != null)) rest()
+                }
+                earlyStatus()
+            }
+            "earlyStatus" -> op(result) {
+                checkEarly()
+                earlyStatus()
+            }
             "videoPhoto" -> op(result) { videoPhoto(VideoLevel.of(call.argument<String>("level"))) }
             "startPlainVideo" -> op(result) { startPlainVideo(call.argument<Boolean>("audio") == true) }
             "stopPlainVideo" -> op(result) { stopPlainVideo() }
             "settle" -> op(result) { settle() }
             "photo" -> shoot {
                 try {
-                    if (recorder == null) {
+                    if (recorder == null && !(early != null && snap != null && flash == "off" && raw == null)) {
+                        // The seconds before are given up for a photo that
+                        // can't be taken beside them, and begin anew after it.
+                        if (early != null) {
+                            endEarly()
+                            idle()
+                        }
                         val p = photo(call.argument<ByteArray>("key"))
                         main.post { result.success(p) }
+                        if (wantsEarly && earlyOff == null) rest()
                     } else {
                         photoDuringVideo(result, if (debug) call.argument<String>("spoil") else null)
                     }
@@ -306,6 +338,8 @@ class VaultCamera(
         }
         stopRecordingIfAny()
         finished = null
+        wantsEarly = false
+        earlyOff = null
         closeCamera()
         val ids = manager.cameraIdList
         val facing = if (wantFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
@@ -414,6 +448,12 @@ class VaultCamera(
         resizePreview(idleSize)
         startSession(idleStreams())
         repeatPreview()
+    }
+
+    /** When no video is recording: with the seconds before one, or without. */
+    private fun rest() {
+        endEarly()
+        if (!(wantsEarly && earlyOff == null && startEarly())) idle()
     }
 
     private fun resizePreview(size: Pair<Int, Int>) {
@@ -531,6 +571,7 @@ class VaultCamera(
         device = null
         session = null
         shot.get()?.end(null, "the camera was taken away")
+        endEarly()
         if (plain != null) stopPlainVideo()
         val rec = recorder ?: return
         recorder = null
@@ -595,19 +636,22 @@ class VaultCamera(
             ?.maxByOrNull { it.lower }
 
     /** Pictures are for a video, or for one that may begin. */
-    private val forVideo get() = videoOnly || recorder != null
+    private val forVideo get() = videoOnly || encoding != null
+
+    /** What pictures go to beside the screen: a video, or the seconds before one. */
+    private val encoding get() = recorder ?: early
 
     /** A running picture, onto the screen and into the video if one is recording. */
     private fun running(
         d: CameraDevice,
-        template: Int = if (recorder != null || plainSurface != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW,
+        template: Int = if (encoding != null || plainSurface != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW,
     ): CaptureRequest.Builder {
-        val into = recorder?.inputSurface ?: plainSurface
+        val into = encoding?.inputSurface ?: plainSurface
         val b = d.createCaptureRequest(template)
         previewSurface?.let { b.addTarget(it) }
         into?.let { b.addTarget(it) }
         controls(b)
-        if (forVideo) fpsRange(recorder?.plan?.fps ?: 30)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        if (forVideo) fpsRange(encoding?.plan?.fps ?: 30)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         return b
     }
 
@@ -1112,25 +1156,17 @@ class VaultCamera(
         check(recorder == null) { "already recording" }
         finished = null
         check(previewSurface != null) { "camera closed" }
-        val bootClock = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
-            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+        fromEarly(key, partBytes)?.let { return it }
+        endEarly()
         // Never take the microphone from a hidden recording in progress.
-        // (The recorder runs in a process of its own: ask it.)
-        val hiddenRecording = try {
-            RecorderState.query(activity).getBoolean("recording")
-        } catch (_: Exception) {
-            false
-        }
-        val mic = audio && !hiddenRecording &&
-            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val sounds = if (mic) quality.video.sounds(PhoneOffer.unprocessedSound(activity)) else emptyList()
+        val hiddenRecording = hiddenRecording()
+        val sounds = if (audio && !hiddenRecording) sounds() else emptyList()
         var failed: Throwable? = null
         // A camera can refuse what it lists: then without photos, then the
         // next lower one.
-        val tries = plans.flatMap { p -> listOf(if (both) snapshotFor(p) else null, null).distinct().map { p to it } }
-        for ((plan, photos) in tries) {
+        for ((plan, photos) in ways()) {
             val rec = VideoRecorder(
-                RecorderService.stagingDir(activity), key, plan, sounds, captureRotation(), bootClock, place.now(),
+                RecorderService.stagingDir(activity), key, plan, sounds, captureRotation(), bootClock(), place.now(),
                 onWriting = inUse.writer(),
                 partBytes = partBytes,
             )
@@ -1138,24 +1174,13 @@ class VaultCamera(
                 val from = System.nanoTime()
                 rec.prepare()
                 val prepared = System.nanoTime()
-                resizePreview(if (photos?.shared == true) plan.width to plan.height else idleSize)
-                val screen = previewSurface!!
-                startSession(
-                    (if (photos?.shared == true) listOf(Stream(screen, also = rec.inputSurface))
-                    else listOf(Stream(screen), Stream(rec.inputSurface, plan.tenBit))) +
-                        listOfNotNull(photos?.let { Stream(readyForSnaps(it).surface) }),
-                    fps = plan.fps,
-                )
+                sessionFor(rec, photos)
                 val opened = System.nanoTime()
                 recorder = rec
                 repeatPreview()
                 rec.start()
-                return mapOf(
-                    "photo" to photos?.let { listOf(it.width, it.height) }, "shared" to (photos?.shared == true),
-                    "prepareMs" to (prepared - from) / 1_000_000, "sessionMs" to (opened - prepared) / 1_000_000,
-                    "id" to rec.files.first().name, "audio" to rec.hasAudio, "stereo" to (rec.sound?.channels == 2),
-                    "width" to plan.width, "height" to plan.height, "fps" to plan.fps, "hevc" to plan.hevc, "tenBit" to plan.tenBit,
-                )
+                return started(rec, photos) +
+                    mapOf("prepareMs" to (prepared - from) / 1_000_000, "sessionMs" to (opened - prepared) / 1_000_000)
             } catch (e: Throwable) {
                 recorder = null
                 rec.abort()
@@ -1171,6 +1196,139 @@ class VaultCamera(
         throw failed ?: IllegalStateException("no video size this phone can encode")
     }
 
+    /** The plans to try, each with photos beside the video and without. */
+    private fun ways() = plans.flatMap { p -> listOf(if (both) snapshotFor(p) else null, null).distinct().map { p to it } }
+
+    /** Whether camera timestamps run on the boot clock. */
+    private fun bootClock() = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
+        CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
+
+    /** The sound to try; none without the permission. */
+    private fun sounds(): List<SoundPlan> =
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) emptyList()
+        else quality.video.sounds(PhoneOffer.unprocessedSound(activity))
+
+    /** (The recorder of the capture keys runs in a process of its own: ask it.) */
+    private fun hiddenRecording() = try {
+        RecorderState.query(activity).getBoolean("recording")
+    } catch (_: Exception) {
+        false
+    }
+
+    /** The screen, [rec], and photos beside it. */
+    private fun sessionFor(rec: VideoRecorder, photos: Snapshot?) {
+        val plan = rec.plan
+        resizePreview(if (photos?.shared == true) plan.width to plan.height else idleSize)
+        val screen = previewSurface!!
+        startSession(
+            (if (photos?.shared == true) listOf(Stream(screen, also = rec.inputSurface))
+            else listOf(Stream(screen), Stream(rec.inputSurface, plan.tenBit))) +
+                listOfNotNull(photos?.let { Stream(readyForSnaps(it).surface) }),
+            fps = plan.fps,
+        )
+    }
+
+    /** What is said of [rec] once it records. */
+    private fun started(rec: VideoRecorder, photos: Snapshot?): Map<String, Any?> = mapOf(
+        "photo" to photos?.let { listOf(it.width, it.height) }, "shared" to (photos?.shared == true),
+        "id" to rec.files.first().name, "audio" to rec.hasAudio, "stereo" to (rec.sound?.channels == 2),
+        "width" to rec.plan.width, "height" to rec.plan.height, "fps" to rec.plan.fps, "hevc" to rec.plan.hevc, "tenBit" to rec.plan.tenBit,
+    )
+
+    // ─── The seconds before a video ────────────────────────────────
+
+    /** Encodes from now on, into memory only. Whether it does; if not, [earlyOff] says why. */
+    private fun startEarly(): Boolean {
+        earlyOff = tooMuch()
+        if (earlyOff != null) return false
+        val sounds = sounds()
+        for ((plan, photos) in ways()) {
+            if (device == null) break
+            val seconds = EarlySeconds(EarlySeconds.usFor(quality.video), EarlySeconds.bytesFor(Runtime.getRuntime().maxMemory()))
+            val rec = VideoRecorder(
+                RecorderService.stagingDir(activity), null, plan, sounds, 0, bootClock(),
+                onWriting = inUse.writer(),
+                early = seconds,
+            )
+            try {
+                rec.prepare()
+                sessionFor(rec, photos)
+                early = rec
+                earlySeconds = seconds
+                earlyPhotos = photos
+                repeatPreview()
+                rec.start()
+                return true
+            } catch (_: Throwable) {
+                early = null
+                earlySeconds = null
+                earlyPhotos = null
+                rec.abort()
+                endOfSnaps()
+            }
+        }
+        earlyOff = "camera"
+        return false
+    }
+
+    /** What speaks against it now: the phone is hot or short of memory, or the capture keys need the microphone. */
+    private fun tooMuch(): String? {
+        if (tooHot()) return "hot"
+        val m = ActivityManager.MemoryInfo()
+        activity.getSystemService(ActivityManager::class.java).getMemoryInfo(m)
+        if (m.lowMemory) return "memory"
+        return if (hiddenRecording()) "microphone" else null
+    }
+
+    /** Asked every few seconds: gives them up if the phone can't afford them any more. */
+    private fun checkEarly() {
+        val rec = early ?: return
+        earlyOff = if (rec.runs) tooMuch() else "camera"
+        if (earlyOff != null) rest()
+    }
+
+    private fun earlyStatus(): Map<String, Any?> = mapOf(
+        "on" to (early != null),
+        "keepsMs" to EarlySeconds.usFor(quality.video) / 1000,
+        "sound" to (early?.hasAudio == true),
+        "off" to earlyOff,
+        "bytes" to (earlySeconds?.bytes ?: 0L),
+        "lengthMs" to (earlySeconds?.lengthUs ?: 0L) / 1000,
+    )
+
+    /** Throws them away. */
+    private fun endEarly() {
+        val rec = early ?: return
+        early = null
+        earlySeconds = null
+        earlyPhotos = null
+        try {
+            session?.stopRepeating()
+        } catch (_: Exception) {
+        }
+        rec.discard()
+    }
+
+    /** The video that begins with them; null: there are none, and it begins now. */
+    private fun fromEarly(key: ByteArray, partBytes: Long): Map<String, Any?>? {
+        val rec = early ?: return null
+        val before = earlySeconds?.lengthUs ?: 0
+        try {
+            rec.begin(key, captureRotation(), place.now(), partBytes)
+        } catch (_: Throwable) {
+            return null
+        }
+        val said = started(rec, earlyPhotos) + mapOf("beforeMs" to before / 1000)
+        recorder = rec
+        early = null
+        earlySeconds = null
+        earlyPhotos = null
+        return said
+    }
+
+    private fun tooHot() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        activity.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+
     /** What is said of [rec] once it has ended. */
     private fun result(rec: VideoRecorder, error: String?): Map<String, Any?> = mapOf(
         "id" to rec.files.first().name,
@@ -1183,8 +1341,6 @@ class VaultCamera(
     private fun videoStatus(): Map<String, Any?> {
         val rec = recorder
         val ended = finished?.get("error") ?: rec?.ended
-        val hot = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            activity.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
         return mapOf(
             "recording" to (rec != null && ended == null),
             "durationMs" to (rec?.durationMs ?: finished?.get("durationMs") ?: 0L),
@@ -1194,7 +1350,7 @@ class VaultCamera(
             "part" to (rec?.part ?: 0),
             "stalledMs" to (rec?.stalledMs ?: 0L),
             "ended" to ended,
-            "hot" to hot,
+            "hot" to tooHot(),
         )
     }
 
@@ -1217,7 +1373,7 @@ class VaultCamera(
         session = null
         val error = rec.stop()
         try {
-            idle()
+            rest()
         } catch (_: Exception) {
             // The camera went away meanwhile; the video is saved regardless.
         }
@@ -1313,6 +1469,7 @@ class VaultCamera(
     private fun stopRecordingIfAny() {
         if (plain != null) stopPlainVideo()
         lastShot()
+        endEarly()
         val rec = recorder ?: return
         recorder = null
         try {

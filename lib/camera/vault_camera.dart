@@ -176,6 +176,27 @@ class VideoStatus {
   });
 }
 
+/// The seconds before a video, kept in memory while the camera is open.
+class SecondsBefore {
+  final bool on;
+
+  /// How many there are at most, at the level chosen.
+  final Duration keeps;
+  final bool sound;
+
+  /// Why they are off although they were asked for: 'hot', 'memory',
+  /// 'microphone' (the capture keys are recording) or 'camera'.
+  final String? off;
+  const SecondsBefore({this.on = false, this.keeps = Duration.zero, this.sound = false, this.off});
+
+  factory SecondsBefore._fromMap(Map<String, Object?> m) => SecondsBefore(
+        on: m['on'] == true,
+        keeps: Duration(milliseconds: (m['keepsMs'] as num?)?.toInt() ?? 0),
+        sound: m['sound'] == true,
+        off: m['off'] as String?,
+      );
+}
+
 /// What the opened camera offers (from VaultCamera.kt).
 class CameraInfo {
   final int textureId;
@@ -281,6 +302,17 @@ class VaultCamera {
     }
   }
 
+  /// Keeps the last seconds of picture and sound from now on, in memory
+  /// only, or stops doing so. The next video begins with them. Off again at
+  /// every opening.
+  static Future<SecondsBefore> secondsBefore(bool on) async =>
+      SecondsBefore._fromMap((await _channel.invokeMapMethod<String, Object?>('early', {'on': on})) ?? const {});
+
+  /// Asked every few seconds while they are kept: a phone that is hot or
+  /// short of memory gives them up.
+  static Future<SecondsBefore> secondsBeforeStatus() async =>
+      SecondsBefore._fromMap((await _channel.invokeMapMethod<String, Object?>('earlyStatus')) ?? const {});
+
   /// How large a photo during a video of this [level] will be; null: the
   /// phone takes none. (Not while one is recording: [startVideo] says it.)
   static Future<({int width, int height})?> videoPhoto(String level) async =>
@@ -324,10 +356,12 @@ class VaultCamera {
 
   /// Starts recording video, encrypted to [publicKey] (the vault's
   /// recording key). Returns the staged file's id, whether there's sound,
-  /// and how large photos during it are (null: this phone takes none).
-  static Future<({String id, bool audio, ({int width, int height})? photo})> startVideo(Uint8List publicKey, {bool audio = true}) async {
+  /// how large photos during it are (null: this phone takes none), and how
+  /// much it has from [before] now ([secondsBefore]).
+  static Future<({String id, bool audio, ({int width, int height})? photo, Duration before})> startVideo(Uint8List publicKey,
+      {bool audio = true}) async {
     final m = (await _channel.invokeMapMethod<String, Object?>('startVideo', {'key': publicKey, 'audio': audio}))!;
-    return (id: m['id'] as String, audio: m['audio'] == true, photo: _size(m['photo']));
+    return (id: m['id'] as String, audio: m['audio'] == true, photo: _size(m['photo']), before: Duration(milliseconds: (m['beforeMs'] as num?)?.toInt() ?? 0));
   }
 
   /// How the video being recorded is doing; asked for about once a second.

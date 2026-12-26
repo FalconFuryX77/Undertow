@@ -148,6 +148,14 @@ startsAVideo: Starts a video
 takesAPhoto: Takes a photo
 onlyFocuses: Only focuses
 whileRecordingATapTakesAPhoto: While a video runs a tap takes a photo, if this phone can. It never stops the video.
+secondsBefore: The seconds before the tap
+secondsBeforeDetail: A video then begins 5 seconds before you started it, 2 at Best. For that the camera and the microphone run from the moment the camera opens, before you press anything, and the battery empties faster. Those seconds are only in memory, and thrown away unless you start a video. Photos are then as large as during a video, except with flash or a raw one.
+secondsBeforeOffHot: The seconds before the tap are off: the phone is too hot.
+secondsBeforeOffMemory: The seconds before the tap are off: the phone is short of memory.
+secondsBeforeOffMicrophone: The seconds before the tap are off while the capture keys record.
+secondsBeforeOffCamera: The seconds before the tap are off: the camera refused.
+recordingWithXBefore: Recording, with the {0} s before. Encrypted as it goes.
+xSBefore: {0} s before
 atOnce: Record as soon as the camera opens
 atOnceDetail: Begins once there is a picture and the microphone is allowed. A full vault doesn't stop it: the video is kept, encrypted, and moves in when there is room.
 atOnceNoMicrophone: Not recording: the microphone isn't allowed yet. Press Video, and Android asks.

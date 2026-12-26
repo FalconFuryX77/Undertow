@@ -86,6 +86,10 @@ The new screen:
   and keep it.
 - Dark: the picture goes black and the recording goes on.
 - Can be switched on: recording as soon as the camera opens.
+- Can be switched on: a video begins five seconds before it was started (two
+  at the best level). **security** The camera and the microphone then run from
+  the moment the camera opens; those seconds are kept in memory only, and
+  thrown away unless a video is started.
 - A buzz when a video starts and ends, which can be switched off.
 - "Make room", on the camera and in the vault, while something waits: delete
   something, the largest first, or add storage pieces.

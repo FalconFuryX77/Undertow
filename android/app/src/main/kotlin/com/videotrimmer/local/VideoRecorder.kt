@@ -17,27 +17,36 @@ import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.ArrayDeque
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 
 /**
  * Camera frames (through an encoder input surface) and the microphone →
  * H.264 or H.265 and AAC → encrypted records (see [RecordingFormat] and
  * [MediaScan]), about a second at a time, in parts no larger than 2 GB
  * ([PartWriter]). How large and how fast is [plan]'s business.
+ *
+ * With [early] it first runs without any file, or key: what it records stays
+ * in there, in memory, until [begin] makes a video of it, or [discard]
+ * throws it away.
  */
 class VideoRecorder(
     private val dir: File,
-    private val recKey: ByteArray,
+    private var recKey: ByteArray?,
     val plan: VideoPlan,
     /** The sound to try, best first; empty for none. */
     private val sounds: List<SoundPlan>,
-    private val rotation: Int,
+    private var rotation: Int,
     /** Whether camera timestamps run on the boot clock (else monotonic). */
     private val bootClock: Boolean,
     /** Where the recording starts, if known: kept with it, encrypted. */
-    private val where: Location? = null,
+    private var where: Location? = null,
     /** Hears which staged files are being written; none once the last is closed. */
     private val onWriting: (List<File>) -> Unit,
-    private val partBytes: Long = RecordingRoom.PART_BYTES,
+    private var partBytes: Long = RecordingRoom.PART_BYTES,
+    private val early: EarlySeconds? = null,
 ) {
     companion object {
         private const val VIDEO_TRACK = 1
@@ -55,7 +64,12 @@ class VideoRecorder(
         private set
     val hasAudio: Boolean get() = sound != null
 
-    private lateinit var out: PartWriter
+    /** Where it goes; null while it is only kept in [early]. */
+    @Volatile private var out: PartWriter? = null
+
+    /** Asked for by [begin], and done by the thread that has the samples. */
+    @Volatile private var beginning: FutureTask<Unit>? = null
+    @Volatile private var quit = false
     private lateinit var video: MediaCodec
     private var audio: MediaCodec? = null
     private var mic: AudioRecord? = null
@@ -64,10 +78,10 @@ class VideoRecorder(
     @Volatile private var stopping = false
     @Volatile private var error: String? = null
 
-    private val startedAtMs = System.currentTimeMillis()
+    private var startedAtMs = System.currentTimeMillis()
 
-    /** The track records so far: every part begins with them. */
-    private val tracks = ByteArrayOutputStream()
+    /** The tracks so far: every part begins with their records. */
+    private val tracks = LinkedHashMap<Int, MediaFormat>()
     private var askedForKeyFrame = false
     private var firstPts = -1L
     @Volatile private var lastPts = -1L
@@ -75,30 +89,30 @@ class VideoRecorder(
     val durationMs: Long get() = if (firstPts < 0) 0 else (lastPts - firstPts) / 1000
 
     /** Its staged files, in order. */
-    val files: List<File> get() = out.files.toList()
+    val files: List<File> get() = out?.files?.toList().orEmpty()
 
     /** Why it ended by itself; null while it runs, and if it didn't. */
     val ended: String? get() = error
 
     /** The storage held the encoder up this long in all: pictures are missing. */
-    val stalledMs: Long get() = out.stalledMs
+    val stalledMs: Long get() = out?.stalledMs ?: 0
 
-    val part: Int get() = out.part
+    val part: Int get() = out?.part ?: 0
 
     /** Bytes of all its files so far. */
-    val bytes: Long get() = out.total
+    val bytes: Long get() = out?.total ?: 0
 
     /** What it is told to write, in bytes a second; a still picture takes less. */
     val rate: Long get() = (plan.bitRate + (sound?.bitRate ?: 0)) / 8L
 
     /** Seconds until the storage is too full to go on, at this plan's rate. */
     fun secondsLeft(): Long {
-        return RecordingRoom.secondsLeft(room(), out.largest, out.current, rate, partBytes)
+        return RecordingRoom.secondsLeft(room(), out?.largest ?: 0, out?.current ?: 0, rate, partBytes)
     }
 
-    private fun room() = dir.usableSpace - out.waiting
+    private fun room() = dir.usableSpace - (out?.waiting ?: 0)
 
-    /** Opens the encoders and the first file. */
+    /** Opens the encoders, and the first file unless there are [early] seconds. */
     fun prepare() {
         val f = MediaFormat.createVideoFormat(PhoneOffer.mime(plan.hevc), plan.width, plan.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -118,15 +132,57 @@ class VideoRecorder(
         video.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         inputSurface = video.createInputSurface()
         for (s in sounds) if (prepareAudio(s)) break
-        out = PartWriter(
-            recKey,
-            { RecordingFormat.newFile(dir) },
-            onWriting,
-            partBytes,
-            // Four times a second at most: each is flushed to the storage.
-            segmentBytes = (plan.bitRate / 8 / 4).coerceIn(512 * 1024, 8 * 1024 * 1024),
-            prologue = ::prologue,
-        )
+        if (early == null) out = file()
+    }
+
+    private fun file() = PartWriter(
+        recKey!!,
+        { RecordingFormat.newFile(dir) },
+        onWriting,
+        partBytes,
+        // Four times a second at most: each is flushed to the storage.
+        segmentBytes = (plan.bitRate / 8 / 4).coerceIn(512 * 1024, 8 * 1024 * 1024),
+        prologue = ::prologue,
+    )
+
+    /** Records, and nothing went wrong so far. */
+    val runs: Boolean get() = error == null && !stopping && drain?.isAlive == true
+
+    /**
+     * Makes a video of the [early] seconds and all that follows. Throws if
+     * it can't, and then nothing is written; [discard] it.
+     */
+    fun begin(recKey: ByteArray, rotation: Int, where: Location?, partBytes: Long) {
+        check(runs && out == null) { "the seconds before are not there" }
+        val task = FutureTask<Unit> {
+            this.recKey = recKey
+            this.rotation = rotation
+            this.where = where
+            this.partBytes = partBytes
+            val before = ArrayDeque(early!!.take())
+            startedAtMs = before.firstOrNull { it.video }?.atMs ?: throw IllegalStateException("no picture yet")
+            val o = file()
+            out = o
+            while (true) { // each is let go of once it is handed on
+                val s = before.poll() ?: break
+                write(o, s)
+                s.data.fill(0)
+            }
+        }
+        beginning = task
+        try {
+            task.get(3, TimeUnit.SECONDS)
+        } catch (e: ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    /** Stops without a video: the [early] seconds are wiped, or what [begin] left half done is removed. */
+    fun discard() {
+        stopping = true
+        audioThread?.join(1000)
+        quit = true
+        drain?.join(3000)
     }
 
     /** The one that says it can do all of [f]; the phone's first choice may not. */
@@ -233,15 +289,20 @@ class VideoRecorder(
         var lastSpace = 0L
         var deadline = Long.MAX_VALUE
         try {
-            while (!(videoDone && audioDone)) {
+            while (!(videoDone && audioDone) && !quit) {
+                beginning?.let {
+                    beginning = null
+                    it.run()
+                }
                 if (!videoDone) videoDone = drainOne(video, VIDEO_TRACK, info)
                 val a = audio
                 if (!audioDone && a != null) audioDone = drainOne(a, AUDIO_TRACK, info)
-                out.flushIfDue()
+                val o = out
+                o?.flushIfDue()
                 val now = SystemClock.elapsedRealtime()
-                if (!stopping && now - lastSpace > 1000) {
+                if (!stopping && o != null && now - lastSpace > 1000) {
                     lastSpace = now
-                    if (RecordingRoom.mustStop(room(), out.largest)) {
+                    if (RecordingRoom.mustStop(room(), o.largest)) {
                         error = "storage almost full"
                         requestStop()
                     }
@@ -254,11 +315,13 @@ class VideoRecorder(
             if (error == null) error = e.message ?: e.toString()
             stopping = true
         } finally {
+            early?.wipe()
             try {
-                out.finish()
+                out?.finish()
             } catch (e: Throwable) {
                 if (error == null) error = e.message ?: e.toString()
             }
+            if (quit) files.forEach { RecordingFormat.shred(it) }
             onWriting(emptyList())
             release()
         }
@@ -268,9 +331,9 @@ class VideoRecorder(
     private fun drainOne(codec: MediaCodec, track: Int, info: MediaCodec.BufferInfo): Boolean {
         val idx = codec.dequeueOutputBuffer(info, 5_000)
         if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-            val t = trackRecord(track, codec.outputFormat)
-            tracks.write(t)
-            out.record(t)
+            val f = codec.outputFormat
+            tracks[track] = f
+            out?.record(trackRecord(track, f))
             return false
         }
         if (idx < 0) return false
@@ -281,25 +344,35 @@ class VideoRecorder(
             buf.get(raw)
             val data = if (track == VIDEO_TRACK) Mp4Writer.toLengthPrefixed(raw, 0, raw.size) else raw
             val key = track == AUDIO_TRACK || info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-            if (track == VIDEO_TRACK) {
-                if (firstPts < 0) firstPts = info.presentationTimeUs
-                lastPts = maxOf(lastPts, info.presentationTimeUs)
-                if (out.full) nextPartAt(key)
+            val s = Sample(track == VIDEO_TRACK, key, info.presentationTimeUs, data, System.currentTimeMillis())
+            val o = out
+            if (o == null) {
+                early!!.add(s) // wipes it, sooner or later
+            } else {
+                write(o, s)
+                data.fill(0)
             }
-            out.record(
-                ByteBuffer.allocate(15).put(RecordingFormat.REC_SAMPLE.toByte()).put(track.toByte())
-                    .put(if (key) 1 else 0).putLong(info.presentationTimeUs).putInt(data.size).array(),
-                data,
-            )
-            raw.fill(0)
-            if (data !== raw) data.fill(0)
+            if (data !== raw) raw.fill(0)
         }
         codec.releaseOutputBuffer(idx, false)
         return info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
     }
 
+    private fun write(out: PartWriter, s: Sample) {
+        if (s.video) {
+            if (firstPts < 0) firstPts = s.ptsUs
+            lastPts = maxOf(lastPts, s.ptsUs)
+            if (out.full) nextPartAt(out, s.key)
+        }
+        out.record(
+            ByteBuffer.allocate(15).put(RecordingFormat.REC_SAMPLE.toByte()).put((if (s.video) VIDEO_TRACK else AUDIO_TRACK).toByte())
+                .put(if (s.key) 1 else 0).putLong(s.ptsUs).putInt(s.data.size).array(),
+            s.data,
+        )
+    }
+
     /** The part is full: the next one begins with a picture that stands on its own. */
-    private fun nextPartAt(key: Boolean) {
+    private fun nextPartAt(out: PartWriter, key: Boolean) {
         if (key) {
             out.nextPart()
             askedForKeyFrame = false
@@ -326,7 +399,7 @@ class VideoRecorder(
                     .putFloat(if (l.hasAccuracy()) l.accuracy else Float.NaN).array(),
             )
         }
-        b.write(tracks.toByteArray())
+        for ((track, f) in tracks) b.write(trackRecord(track, f))
         return b.toByteArray()
     }
 
@@ -378,12 +451,12 @@ class VideoRecorder(
     /** Before [start] succeeded: undo everything, leave no file. */
     fun abort() {
         stopping = true
-        if (::out.isInitialized) {
+        out?.let { o ->
             try {
-                out.finish()
+                o.finish()
             } catch (_: Throwable) {
             }
-            out.files.forEach { RecordingFormat.shred(it) }
+            o.files.forEach { RecordingFormat.shred(it) }
             onWriting(emptyList())
         }
         release()

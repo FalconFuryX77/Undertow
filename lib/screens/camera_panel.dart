@@ -252,6 +252,8 @@ class CameraPanel extends StatelessWidget {
               _heading('Recording'),
               _switch('camera-at-once', Tx.atOnce, Tx.atOnceDetail, choices.recordAtOnce,
                   (v) => onChoices(choices.copyWith(recordAtOnce: v))),
+              _switch('camera-before', Tx.secondsBefore, Tx.secondsBeforeDetail, choices.secondsBefore,
+                  (v) => onChoices(choices.copyWith(secondsBefore: v))),
               _switch('camera-buzz', Tx.buzzAtStartAndStop, '', choices.buzz, (v) => onChoices(choices.copyWith(buzz: v))),
             ]),
           ),

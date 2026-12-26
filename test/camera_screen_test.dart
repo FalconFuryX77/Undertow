@@ -109,6 +109,8 @@ void main() {
   /// kept outside the vault, as the phone was asked to.
   Completer<void>? photoComes;
   late List<Map<Object?, Object?>> kept;
+  var early = false;
+  String? earlyOff;
   var picture = true;
 
   /// The permissions that are not given yet, and those that were asked for.
@@ -140,6 +142,8 @@ void main() {
     starting = null;
     photoComes = null;
     kept = [];
+    early = false;
+    earlyOff = null;
     picture = true;
     missing = {};
     asked = [];
@@ -177,7 +181,16 @@ void main() {
           return photoDuring;
         case 'startVideo':
           await starting?.future;
-          return {'id': 'v1', 'audio': (call.arguments as Map)['audio'], 'photo': photoDuring};
+          return {
+            'id': 'v1', 'audio': (call.arguments as Map)['audio'], 'photo': photoDuring, //
+            if (early) 'beforeMs': 5300,
+          };
+        case 'early':
+          early = (call.arguments as Map)['on'] == true;
+          continue status;
+        status:
+        case 'earlyStatus':
+          return {'on': early && earlyOff == null, 'keepsMs': 5000, 'sound': true, 'off': earlyOff};
         case 'videoStatus':
           return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1};
         case 'stopVideo':
@@ -650,7 +663,7 @@ void main() {
       await locked(t);
       await enter(t, '73519428');
       final other = CameraChoices.of(service.session!);
-      expect((other.tap, other.recordAtOnce, other.buzz), (PictureTap.video, false, true));
+      expect((other.tap, other.recordAtOnce, other.secondsBefore, other.buzz), (PictureTap.video, false, false, true));
       await locked(t);
       await enter(t, '12345678');
       expect(CameraChoices.of(service.session!).tap, PictureTap.photo);
@@ -755,6 +768,70 @@ void main() {
       await show(t, choices: atOnce);
       await until(t, () => find.text(Tx.atOnceNoPicture).evaluate().isNotEmpty);
       expect(count('startVideo'), 0);
+      await done(t);
+    });
+  });
+
+  group('the seconds before the tap', () {
+    const before = CameraChoices(secondsBefore: true);
+
+    testWidgets('are not kept unless chosen; switched on, the microphone is asked for there', (t) async {
+      missing = {microphone};
+      await show(t);
+      await t.pump(const Duration(seconds: 10));
+      expect(count('early'), 0);
+      expect(there('camera-before-on'), isFalse);
+      await settings(t);
+      await choose(t, 'camera-before');
+      expect(asked, contains(microphone));
+      expect(early, isTrue);
+      expect(CameraChoices.of(service.session!).secondsBefore, isTrue);
+      await choose(t, 'camera-panel-done');
+      expect(t.widget<Text>(key('camera-before-on')).data, '5 s before');
+      await settings(t);
+      await choose(t, 'camera-before');
+      expect(early, isFalse);
+      expect(there('camera-before-on'), isFalse);
+      await done(t);
+    });
+
+    testWidgets('are in the video, and it says so', (t) async {
+      await show(t, choices: before);
+      expect(early, isTrue);
+      await record(t);
+      expect(t.widget<Text>(key('camera-timer')).data, '00:05');
+      expect(find.text(Tx.recordingWithXBefore(5)), findsOneWidget);
+      expect(there('camera-before-on'), isFalse);
+      await stop(t);
+      expect(there('camera-before-on'), isTrue, reason: 'the next ones');
+      await done(t);
+    });
+
+    testWidgets('are given up by a phone that is too hot, and that is said once', (t) async {
+      await show(t, choices: before);
+      earlyOff = 'hot';
+      await t.pump(const Duration(seconds: 4));
+      await settle(t);
+      expect(find.text(Tx.secondsBeforeOffHot), findsOneWidget);
+      expect(there('camera-before-on'), isFalse);
+      final asked = count('earlyStatus');
+      await t.pump(const Duration(seconds: 20));
+      expect(count('earlyStatus'), asked, reason: 'they stay off');
+      await done(t);
+    });
+
+    testWidgets('are not kept while the app is not in front', (t) async {
+      await show(t, choices: before);
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await settle(t);
+      expect(early, isFalse);
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await settle(t);
+      expect(early, isTrue);
       await done(t);
     });
   });

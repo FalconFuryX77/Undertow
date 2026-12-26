@@ -440,6 +440,43 @@ void main() {
       }
     }
 
+    // ── 5c. The seconds before a video ──
+    c = await open(both: true, quality: const CameraQuality(video: 'standard'));
+    var b = await VaultCamera.secondsBefore(true);
+    say('seconds before: on ${b.on}, keeps ${b.keeps.inMilliseconds} ms, sound ${b.sound}, off ${b.off}');
+    if (b.on) {
+      await Future<void>.delayed(const Duration(seconds: 8));
+      final kept = (await camera.invokeMapMethod<String, Object?>('earlyStatus'))!;
+      say('kept after eight seconds: $kept');
+      expect(staged(), isEmpty, reason: 'nothing of it is on the storage');
+      expect(kept['lengthMs'], inInclusiveRange(3500, 6500));
+      final had = ids();
+      final w = Stopwatch()..start();
+      final r = await VaultCamera.startVideo(pub);
+      say('a video with ${r.before.inMilliseconds} ms before it began within ${w.elapsedMilliseconds} ms');
+      expect(r.before, greaterThan(const Duration(seconds: 3)));
+      final pressedAt = DateTime.now();
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect((await VaultCamera.stopVideo())!.error, isNull);
+      final (e, mp4) = await newest(had);
+      final probe = await VaultRecorder.probeMedia(mp4);
+      say('$probe');
+      expect(int.parse(probe['durationMs'] as String), greaterThan(r.before.inMilliseconds + 1000));
+      expect(probe['frame'], isNotNull, reason: 'it begins with a picture that stands on its own');
+      expect((probe['tracks'] as List).length, r.audio ? 2 : 1);
+      expect(pressedAt.difference(e.item.createdAt).inMilliseconds, greaterThan(2500), reason: 'it says when it began, not when it was pressed');
+      // The next ones are kept by themselves; a photo is taken beside them.
+      b = await VaultCamera.secondsBeforeStatus();
+      expect(b.on, isTrue);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect((await VaultCamera.photo()).data.length, greaterThan(1000));
+      expect((await VaultCamera.secondsBeforeStatus()).on, isTrue);
+      b = await VaultCamera.secondsBefore(false);
+      expect(b.on, isFalse);
+      expect(staged(), isEmpty, reason: 'thrown away');
+      expect((await VaultCamera.photo()).data.length, greaterThan(1000));
+    }
+
     // ── 6. A vault without room: what does not fit waits, over a restart too ──
     final smallDir = await Directory('${dir.path}/small').create();
     VaultService small() => VaultService(

@@ -100,6 +100,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   int _looks = 0;
   bool _looking = false;
 
+  /// The seconds before a video, being kept or not.
+  SecondsBefore _before = const SecondsBefore();
+  Timer? _beforeCheck;
+
   bool _panel = false;
   bool _dark = false;
   bool _darkHint = false;
@@ -154,12 +158,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _away = state != AppLifecycleState.resumed;
     if (_away) _pressedEarly = null;
+    // Nothing is listened to or filmed while the app isn't in front.
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.resumed) unawaited(_keepBefore());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    for (final t in [_tick, _quiet, _focusedFor, _darkHintFor, _messageFor]) {
+    for (final t in [_beforeCheck, _tick, _quiet, _focusedFor, _darkHintFor, _messageFor]) {
       t?.cancel();
     }
     final wasRecording = _recording || _starting;
@@ -214,6 +220,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     setState(() {
       _held = _focused = null;
       _light = false;
+      _before = const SecondsBefore();
     });
     try {
       final c = await VaultCamera.open(front: _front, both: true, quality: _quality, lens: _lens);
@@ -261,6 +268,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     // A lock closes the vault first and takes this screen away after; a
     // screen being closed is still mounted while it slides out.
     if (pressed != null && _isOn(pressed.vault)) await _press(pressed.shot);
+    // (After the press: there is nothing before it.)
+    unawaited(_keepBefore());
     if (atOnce && pressed?.shot != _Shot.video && mounted) await _beginByItself(openedIn);
   }
 
@@ -288,6 +297,43 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (!_isOn(s) || _away || _panel || _opening != null) return;
     if (!picture) return _say(Tx.atOnceNoPicture, error: true);
     await _startVideo();
+  }
+
+  // ─── The seconds before ──────────────────────────────────────────
+
+  /// Keeps them if the vault's owner wants it and the app is in front.
+  Future<void> _keepBefore() async {
+    if (_camera == null || _opening != null || _recording || _starting || !mounted) return;
+    final want = _choices.secondsBefore && WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
+    if (want == _before.on && _before.off == null) return;
+    await _askBefore(() => VaultCamera.secondsBefore(want));
+  }
+
+  Future<void> _askBefore(Future<SecondsBefore> Function() ask) async {
+    final c = _camera;
+    try {
+      final b = await ask();
+      if (!mounted || !identical(_camera, c) || _opening != null) return;
+      final off = b.off != _before.off ? b.off : null;
+      setState(() => _before = b);
+      _beforeCheck?.cancel();
+      if (b.on) _beforeCheck = Timer(const Duration(seconds: 3), _checkBefore);
+      if (off != null) {
+        _say(switch (off) {
+          'hot' => Tx.secondsBeforeOffHot,
+          'memory' => Tx.secondsBeforeOffMemory,
+          'microphone' => Tx.secondsBeforeOffMicrophone,
+          _ => Tx.secondsBeforeOffCamera,
+        }, error: true);
+      }
+    } on PlatformException catch (e) {
+      debugPrint('no seconds before: ${e.message}');
+    }
+  }
+
+  void _checkBefore() {
+    if (!mounted || _recording || _starting || _opening != null) return;
+    unawaited(_askBefore(VaultCamera.secondsBeforeStatus));
   }
 
   // ─── The time left ───────────────────────────────────────────────
@@ -482,7 +528,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       setState(() {
         _recording = true;
         _photoDuring = started.photo;
-        _recordingSince = DateTime.now();
+        _recordingSince = DateTime.now().subtract(started.before);
+        _before = const SecondsBefore();
         _left = null;
         _hot = false;
       });
@@ -497,10 +544,13 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
         setState(() {});
         unawaited(_look());
       });
+      final before = started.before.inSeconds;
       _say(
           !started.audio
               ? 'Recording without sound (the microphone is busy or not allowed).'
-              : Tx.recordingEncryptedAsItGoes,
+              : before > 0
+                  ? Tx.recordingWithXBefore(before)
+                  : Tx.recordingEncryptedAsItGoes,
           error: !started.audio);
     } catch (e) {
       _say("The video couldn't start: ${_why(e)}", error: true);
@@ -529,6 +579,8 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           _left = null;
         });
         unawaited(_showRoom());
+        // The camera has begun to keep the next ones by itself.
+        if (_choices.secondsBefore) unawaited(_askBefore(VaultCamera.secondsBeforeStatus));
       }
     }
     // The next one can begin while this one moves in.
@@ -674,10 +726,15 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   }
 
   Future<void> _setChoices(CameraChoices c) async {
-    final s = _session;
+    final s = _session, before = c.secondsBefore != _choices.secondsBefore;
     setState(() => _choices = c);
     try {
       if (s != null) await c.save(s);
+      if (before && mounted) {
+        // Asked for here, where it is switched on, and not at the first video.
+        if (c.secondsBefore) await ensurePermission(context, Permission.microphone);
+        await _keepBefore();
+      }
     } catch (e) {
       _say("The setting wasn't saved: ${_why(e)}", error: true);
     }
@@ -765,7 +822,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _round('camera-close', Icons.close_rounded, 'Close camera', () => popVaultRoute(context)),
       Expanded(
         child: Center(
-          child: !_recording && left == null
+          child: !_recording && left == null && !_before.on
               ? const SizedBox.shrink()
               : Container(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
@@ -776,6 +833,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
                       Container(width: 9, height: 9, decoration: const BoxDecoration(color: Ui.alert, shape: BoxShape.circle)),
                       const SizedBox(width: 8),
                       Text(_elapsed, key: const Key('camera-timer'), style: Ui.data(color: Ui.ink, size: 14)),
+                      if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
+                    ],
+                    if (_before.on && !_recording) ...[
+                      const Icon(Icons.history_rounded, size: 15, color: Ui.signal),
+                      const SizedBox(width: 4),
+                      Text(Tx.xSBefore(_before.keeps.inSeconds), key: const Key('camera-before-on'), style: Ui.data(color: Ui.signal, size: 14)),
                       if (left != null) Text(' · ', style: Ui.data(color: Ui.ink2, size: 14)),
                     ],
                     if (left != null)
