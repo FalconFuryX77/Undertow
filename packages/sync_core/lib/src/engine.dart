@@ -934,22 +934,27 @@ class SyncEngine {
         return;
       }
       final k = await journal.load();
-      _markCommitted(k, fileId);
+      _markCommitted(k, fileId, manifestId);
       await journal.save(k);
       return;
     }
     j['chain'] = chain.toJson();
     await _confirmAppend(j, counter, sealed);
-    _markCommitted(j, fileId);
+    _markCommitted(j, fileId, manifestId);
     await journal.save(j);
   }
 
-  void _markCommitted(Map<String, dynamic> j, String fileId) {
+  /// The manifest's id stays: with it the file can be fetched again without
+  /// reading the log, also if the phone gave up its copy without a
+  /// connection. So does the time: the backup had all of it then.
+  void _markCommitted(Map<String, dynamic> j, String fileId, String manifestId) {
     final jobs = (j['jobs'] as Map).cast<String, dynamic>();
     // The manifest on the server holds the piece list now; keeping it here
     // would bloat the journal (thousands of entries for one long video).
     (jobs[fileId] as Map)
       ..['state'] = 'committed'
+      ..['manifest'] = manifestId
+      ..['at'] = DateTime.now().toUtc().toIso8601String()
       ..remove('plan')
       ..remove('abandoned');
   }
@@ -1498,7 +1503,7 @@ class SyncEngine {
       // Resumed after the record went in: then the head is this version.
       if (resuming && heads.length == 1 && heads.single.version == job['version']) {
         final k = await journal.load(); // reading the history moved its heads on
-        _markCommitted(k, fileId);
+        _markCommitted(k, fileId, heads.single.manifestId);
         ((k['jobs'] as Map)[fileId] as Map).remove('metaOnly');
         await journal.save(k);
         final m = await manifestOf(heads.single.manifestId);

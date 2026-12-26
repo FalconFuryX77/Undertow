@@ -471,7 +471,8 @@ Releasing runs only right after an online backup with the full login,
 inside its lock, one item at a time, every condition checked again before
 each: a backup connected, no alarm about the server standing, no alarm
 hold (rollback, junk, untrusted, unserved and changed stop releasing until
-the setting is chosen again, which survives a lock; a refused pin,
+the setting is chosen again, which survives a lock, and so does `gave-way`,
+see CAMERA_DESIGN; a refused pin,
 certificate or Orbot doesn't, since nothing was sent), no
 "Start over" pending, not a vault file found rolled back (until Stage 4d
 also: not a session opened by the duress PIN, which now opens nothing), `verifyForRelease` passed, and the container's own
