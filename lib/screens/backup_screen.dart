@@ -20,6 +20,7 @@ import 'backup_history_screen.dart';
 import 'fetch_dialog.dart';
 import 'other_phones.dart';
 import 'pin_dialogs.dart';
+import 'settings_visit.dart';
 import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 
@@ -86,7 +87,7 @@ class _BackupScreenState extends State<BackupScreen> {
         return;
       }
     }
-    if (!mounted) return;
+    if (!mounted || !await mayChangeSetting(context) || !mounted) return;
     var secret = _confirmedSecret;
     if (secret == null) {
       final fresh = VaultSync.newRecoverySecret();
@@ -215,7 +216,7 @@ class _BackupScreenState extends State<BackupScreen> {
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted || !await mayChangeSetting(context)) return;
     await _sync.disconnect(session);
     if (mounted) {
       setState(() {
@@ -223,6 +224,14 @@ class _BackupScreenState extends State<BackupScreen> {
         _error = null;
       });
     }
+  }
+
+  /// Runs [change], which changes a setting, if it may (see
+  /// [mayChangeSetting]), and shows what is set then.
+  Future<void> _change(Future<void> Function() change) async {
+    if (!await mayChangeSetting(context) || !mounted) return;
+    await change();
+    if (mounted) setState(() {});
   }
 
   /// Runs a long backup operation with the progress bar, keeping the vault
@@ -366,7 +375,7 @@ class _BackupScreenState extends State<BackupScreen> {
         ),
       ),
     );
-    if (go != true || !mounted) return;
+    if (go != true || !mounted || !await mayChangeSetting(context)) return;
     await _sync.setRetentionDays(session, days);
     final secret = await _askRecoveryCode(
       Tx.removingAnythingFromTheBackupNeeds,
@@ -392,7 +401,8 @@ class _BackupScreenState extends State<BackupScreen> {
 
   /// Stage 4d: keep, revoke now, or revoke after it has sent what it
   /// holds, for one other phone; a phone already being revoked can only be
-  /// revoked now. Needs the recovery code, asked after the choice.
+  /// revoked now. Needs the PIN and the recovery code, asked after the
+  /// choice.
   Future<void> _choose(BackupDevice d) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
@@ -403,6 +413,7 @@ class _BackupScreenState extends State<BackupScreen> {
     final choices = decision.choices;
     final choice = choices[d.id];
     if (choice == null || choice == PhoneChoice.keep) return;
+    if (!await mayChangeSetting(context) || !mounted) return;
     final secret = await _askRecoveryCode(choice == PhoneChoice.revokeNow
         ? Tx.revokingNeedsTheRecoveryCodeThe
         : Tx.thisNeedsTheRecoveryCodeFrom);
@@ -426,6 +437,7 @@ class _BackupScreenState extends State<BackupScreen> {
       setState(() => _error = ReleasedItemsException(released, 'starting over').message);
       return;
     }
+    if (!await mayChangeSetting(context) || !mounted) return;
     final pending = _sync.startOverPending(session);
     // Stage 4d: an erase order not yet received by its phone outlives the
     // old account, but its confirmation can't be shown after it.
@@ -582,10 +594,7 @@ class _BackupScreenState extends State<BackupScreen> {
           value: on,
           onChanged: _busy
               ? null
-              : (v) async {
-                  await auto.setEnabled(session, v);
-                  if (mounted) setState(() {});
-                },
+              : (v) => _change(() => auto.setEnabled(session, v)),
         );
       },
     );
@@ -794,12 +803,7 @@ class _BackupScreenState extends State<BackupScreen> {
             title: 'Small previews first',
             detail: 'New photos, videos and recordings go up small first, then in full.',
             value: VaultSync.previewsFirst(s),
-            onChanged: _busy
-                ? null
-                : (v) async {
-                    await _sync.setPreviewsFirst(s, v);
-                    if (mounted) setState(() {});
-                  },
+            onChanged: _busy ? null : (v) => _change(() => _sync.setPreviewsFirst(s, v)),
           ),
           UiSwitchRow(
             switchKey: const Key('originals-wifi'),
@@ -807,12 +811,7 @@ class _BackupScreenState extends State<BackupScreen> {
             title: 'Full size only on Wi-Fi',
             detail: 'Large originals wait for Wi-Fi.',
             value: VaultSync.originalsOnWifiOnly(s),
-            onChanged: _busy
-                ? null
-                : (v) async {
-                    await _sync.setOriginalsOnWifiOnly(s, v);
-                    if (mounted) setState(() {});
-                  },
+            onChanged: _busy ? null : (v) => _change(() => _sync.setOriginalsOnWifiOnly(s, v)),
           ),
           _lockedCard(s),
           _torSwitch(VaultSync.usesTor(s), (v) async {
@@ -823,8 +822,10 @@ class _BackupScreenState extends State<BackupScreen> {
                 return;
               }
             }
-            await _sync.setTor(s, v);
-            if (mounted) setState(() => _error = null);
+            await _change(() async {
+              await _sync.setTor(s, v);
+              _error = null;
+            });
           }),
         ]),
       if (s != null) UiGroup(label: 'On this phone', children: _keepRows(s)),
@@ -906,22 +907,12 @@ class _BackupScreenState extends State<BackupScreen> {
             Row(children: [
               TextButton(
                 key: Key(Tx.sealedAccept),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await _sync.acceptReaderKey(s);
-                        if (mounted) setState(() {});
-                      },
+                onPressed: _busy ? null : () => _change(() => _sync.acceptReaderKey(s)),
                 child: Text(offer['on'] == true ? 'Seal to this key' : 'Stop sealing'),
               ),
               TextButton(
                 key: Key(Tx.sealedDecline),
-                onPressed: _busy
-                    ? null
-                    : () async {
-                        await _sync.declineReaderKey(s);
-                        if (mounted) setState(() {});
-                      },
+                onPressed: _busy ? null : () => _change(() => _sync.declineReaderKey(s)),
                 child: const Text('Not now'),
               ),
             ]),
@@ -1046,8 +1037,7 @@ class _BackupScreenState extends State<BackupScreen> {
       );
       if (ok != true || !mounted) return;
     }
-    await _sync.setKeep(s, mode, capBytes: capBytes);
-    if (mounted) setState(() {});
+    await _change(() => _sync.setKeep(s, mode, capBytes: capBytes));
   }
 
   Future<void> _fetchAll() async {
@@ -1128,7 +1118,8 @@ class _BackupScreenState extends State<BackupScreen> {
   }
 
   /// What the checks found wrong with the server, until the user says
-  /// they have seen it.
+  /// they have seen it. Anyone may read it; putting it away takes the PIN,
+  /// as a setting does, so that nobody else hides it from the owner.
   Widget _alarmCard(VaultSession s, BackupAlarm a) => Container(
         key: Key(Tx.backupAlarmX(a.kind)),
         padding: const EdgeInsets.fromLTRB(12, 12, 8, 4),
@@ -1151,10 +1142,10 @@ class _BackupScreenState extends State<BackupScreen> {
               key: Key(Tx.backupAlarmDismiss),
               onPressed: _busy
                   ? null
-                  : () async {
-                      await _sync.dismissAlarm(s, a.kind);
-                      if (mounted) setState(() {});
-                    },
+                  : () => _change(() async {
+                        await _sync.dismissAlarm(s, a.kind);
+                        if (mounted) setState(() {});
+                      }),
               child: const Text('I have read this'),
             ),
           ),
@@ -1199,12 +1190,7 @@ class _BackupScreenState extends State<BackupScreen> {
               title: 'Keep uploading while locked',
               detail: line,
               value: on,
-              onChanged: _busy
-                  ? null
-                  : (v) async {
-                      await _sync.setLockedUpload(s, v);
-                      if (mounted) setState(() {});
-                    },
+              onChanged: _busy ? null : (v) => _change(() => _sync.setLockedUpload(s, v)),
             ),
             if (on) ...[
               const Divider(height: 0.6, thickness: 0.6, indent: 52),
@@ -1224,6 +1210,7 @@ class _BackupScreenState extends State<BackupScreen> {
   /// The stop code: typed on the lock screen, it looks like a wrong PIN
   /// and wipes the queue and its login.
   Future<void> _setStopCode(VaultSession s) async {
+    if (!await mayChangeSetting(context) || !mounted) return;
     final had = VaultSync.hasStopCode(s);
     // Typed on the lock screen's keypad, so set on the same keypad.
     final result = await askNewPin(

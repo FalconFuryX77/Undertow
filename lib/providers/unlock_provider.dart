@@ -323,8 +323,8 @@ class UnlockProvider extends ChangeNotifier {
     keystoreTrouble = false;
     state = AccessState.authenticating;
     notifyListeners();
-    // A lockout may have started while a vault was open (refused PIN
-    // changes count too); honour it before checking anything.
+    // A lockout may have started since this was read last (PINs refused
+    // inside the vault count too); honour it before checking anything.
     DateTime? lockoutEnd;
     try {
       lockoutEnd = await _authService.getLockoutEndTime();
@@ -467,16 +467,25 @@ class UnlockProvider extends ChangeNotifier {
     }
   }
 
-  /// A PIN change refused because the PIN is taken (or unusable) tells
-  /// whoever tried it something, so it costs the same as a wrong PIN at the
-  /// lock screen. The current screen is left alone; a lockout it starts
-  /// applies to the next unlock.
+  /// A PIN typed inside the open vault was refused: it is not this vault's,
+  /// or, as a new one, it is taken (or unusable). Either tells whoever tried
+  /// it something, so it costs the same as a wrong PIN at the lock screen and
+  /// counts together with those. The [maxFailedAttempts]th locks the vault,
+  /// as any lock does (what is running in it is cut off, a restore too), and
+  /// the lockout runs. The one place for it: whatever asks for a PIN inside
+  /// the vault comes here when it refuses one.
   Future<void> registerRefusedPin() async {
     _failedAttempts = await _authService.recordFailure();
-    if (_failedAttempts >= maxFailedAttempts) {
-      await _authService.beginLockout();
+    if (_failedAttempts < maxFailedAttempts) return;
+    int? seconds;
+    try {
+      // Kept before the lock, which ends the process.
+      seconds = await _authService.beginLockout();
       _failedAttempts = 0;
       await _authService.setFailedAttempts(0);
+    } finally {
+      lockVault();
+      if (seconds != null) _startLockoutCountdown(seconds);
     }
   }
 

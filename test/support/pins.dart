@@ -50,3 +50,11 @@ Future<void> typePin(WidgetTester t, String pin) async {
     if (!typed) throw StateError('no key for "$c" on the keypad');
   }
 }
+
+/// Answers the question for the open vault's PIN (askCurrentPin), which must
+/// be showing.
+Future<void> answerPin(WidgetTester t, String pin) async {
+  expect(find.byKey(const Key('confirm-pin')), findsOneWidget, reason: 'it asks for the PIN');
+  await typePin(t, pin);
+  await t.tap(find.byKey(const Key('confirm-pin-ok')));
+}

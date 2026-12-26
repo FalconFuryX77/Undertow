@@ -402,7 +402,7 @@ the guarantee rests on the key being gone.
   the phone's keystore could open the file and count the slots holding small
   numbers. Old slots are still read, and rewritten at the vault's next
   commit. Once an older copy has been noticed, the number stored is 1000
-  ahead of the vault's own until the warning has been closed in that vault,
+  ahead of the vault's own until the warning is put away in that vault,
   so every unlock until then notices it again.
 - **Superblock extent list** is capped by its 2 KiB plaintext (roughly 100+
   extents). A very fragmented index fails to commit with `index too fragmented`.

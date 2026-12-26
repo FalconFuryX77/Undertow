@@ -3,6 +3,42 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## Settings ask for the PIN (unreleased)
+
+- **security** Changing a setting about getting into the vault, locking it,
+  or what happens to its data now asks for the PIN of the vault that is
+  open. Before, whoever held the phone with the vault open could turn the
+  locks off, set another way in, disconnect the backup or turn off being
+  erased remotely, with a tap. It asks for: "Lock when I leave the app"
+  and "Lock when idle"; the way in from the cover; on the Backup screen
+  connecting, disconnecting, starting over, automatic backup, uploading
+  while locked, previews first, full size only on Wi-Fi, Tor, what this
+  phone keeps, how long old versions are kept, the stop code, sealed mode,
+  and revoking a phone; remote erase; adding storage pieces and their
+  size.
+- **security** The fifth PIN refused inside an open vault now locks it. That
+  is a wrong one where the app asks for the PIN, or a new PIN that is
+  already taken. They count together with the wrong ones at the lock
+  screen, and the same lockout runs. In v2.1.0 to v3.2.1 the fifth started
+  the lockout, but the vault stayed open, and whoever held the phone could
+  go on trying which PINs are taken. What is running is cut off, as by any
+  lock: an export, a move, a restore. As at the lock screen, wrong PINs are
+  remembered for 24 hours after the last one, and the right PIN doesn't
+  start the count again.
+- **security** Putting away a backup alarm, or the warning that an older
+  copy of the vault file was put back ("I have read this"), asks for the
+  PIN too, so that nobody else can hide it from you. Anyone who has the
+  vault open can still read them. "Later" closes the warning until the next
+  unlock.
+- It asks once for each visit to Settings, and again after the vault locks,
+  the app is left or the phone's screen goes off, or two minutes pass
+  without a touch. Changing the PIN, the decoy, the duress PIN, erasing and
+  moving out ask every time, as before.
+- A cancelled or wrong PIN leaves the setting as it was. It is the same in
+  every vault.
+- Not asked for: looking at settings, the launcher name and icon, the
+  capture keys, backing up now, fetching and restoring.
+
 ## A lock while something is still running (unreleased)
 
 - **security** The check that notices an older copy of the vault file put
@@ -16,7 +52,7 @@ Security-relevant changes are marked **security**.
 - **security** The warning that an older copy of the vault file was put
   back could be lost: it was given once, even if the app was left while the
   PIN was being checked, or the vault locked before it was read. It is now
-  given at each unlock of that vault until it has been closed there, and
+  given at each unlock of that vault until it has been put away there, and
   nothing outside that vault shows that it is due. **In released versions
   too: v3.0.0 to v3.2.1.**
 - **security** A lock waited for the backup server. While an item's full

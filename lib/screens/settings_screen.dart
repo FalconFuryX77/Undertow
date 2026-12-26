@@ -24,6 +24,7 @@ import 'phone_screen.dart';
 import 'storage_screen.dart';
 import 'cover_choices_screen.dart';
 import 'pin_dialogs.dart';
+import 'settings_visit.dart';
 
 /// Security & Preferences Settings Screen.
 ///
@@ -41,13 +42,21 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final AuthService _authService = AuthService();
+  late final SettingsVisit _visit;
   bool _autoLockOnSwitch = true;
   int _inactivityTimeout = 30;
 
   @override
   void initState() {
     super.initState();
+    _visit = SettingsVisit(context.read<UnlockProvider>());
     _loadSettings();
+  }
+
+  @override
+  void dispose() {
+    _visit.dispose();
+    super.dispose();
   }
 
   Future<void> _loadSettings() async {
@@ -76,6 +85,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Runs [change], which changes a setting, if it may (see
+  /// [mayChangeSetting]).
+  Future<void> _change(Future<void> Function() change) async {
+    if (await mayChangeSetting(context, _visit) && mounted) await change();
+  }
+
   /// A PIN that is taken can't be used, and saying so tells whoever tried
   /// it that it opens something. The message is the same as for any other
   /// refused PIN, and the refusal counts as a failed unlock attempt.
@@ -85,35 +100,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   /// Runs [action] only after the PIN of the vault that is open has been
-  /// typed again. An open vault proves only that someone, or an app driving
-  /// the screen, has it open; changing the PIN, the decoy or the duress
-  /// PIN, or copying the whole vault out, needs the person who knows it.
-  /// Any other PIN is refused like a wrong one at the lock screen, and
-  /// counts towards a lockout the same way.
+  /// typed again (see [typedOwnPin]).
   Future<void> _guarded(Future<void> Function() action) async {
-    final session = _session;
-    if (session == null) return;
-    final pin = await askCurrentPin(context);
-    if (pin == null) return;
-    if (!mounted) {
-      CryptoPrimitives.wipe(pin);
-      return;
-    }
-    final bool ok;
-    try {
-      ok = await session.isOwnPin(pin);
-    } catch (_) {
-      return; // the vault locked while the PIN was being checked
-    } finally {
-      CryptoPrimitives.wipe(pin);
-    }
-    if (!mounted) return;
-    if (!ok) {
-      await context.read<UnlockProvider>().registerRefusedPin();
-      _toast('Not recognised.', error: true);
-      return;
-    }
-    await action();
+    if (await _visit.askNow(context) && mounted) await action();
   }
 
   /// Asks for a new PIN twice (as bytes; wiped by the caller). Returns null
@@ -260,11 +249,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _remoteEraseGroup(VaultSession session) {
     final e = VaultSync.eraseSettings(session);
     final hasKey = VaultSync.recoveryPublicKeyOf(session) != null;
-    Future<void> save(EraseSettings next) async {
-      await VaultSync().setEraseSettings(session, next);
-      if (mounted) setState(() {});
-      _toast(Tx.savedItTakesEffectAtThe);
-    }
+    Future<void> save(EraseSettings next) => _change(() async {
+          if (next.notify && !e.notify) await SecurityChannelService.askNotifications();
+          await VaultSync().setEraseSettings(session, next);
+          if (mounted) setState(() {});
+          _toast(Tx.savedItTakesEffectAtThe);
+        });
 
     Future<void> pick<T>(String title, List<(T, String)> options, T current, void Function(T) chosen) async {
       final got = await showVaultDialog<T>(
@@ -339,10 +329,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           chevron: false,
           trailing: Switch(
             value: e.notify,
-            onChanged: (v) async {
-              if (v) await SecurityChannelService.askNotifications();
-              await save(e.copyWith(notify: v));
-            },
+            onChanged: (v) => save(e.copyWith(notify: v)),
           ),
         ),
       ],
@@ -548,7 +535,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final session = context.read<VaultService>().session;
     // Every vault shows the same decoy section, so it can't tell them apart.
     final hasDecoy = session?.showsDecoy ?? false;
-    void open(Widget screen) => pushVaultRoute(context, MaterialPageRoute(builder: (_) => screen));
+    // The screens it opens belong to the same visit.
+    void open(Widget screen) => pushVaultRoute(context,
+        MaterialPageRoute(builder: (_) => Provider<SettingsVisit>.value(value: _visit, child: screen)));
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -699,11 +688,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               icon: Icons.swap_horiz_rounded,
               title: 'Lock when I leave the app',
               value: _autoLockOnSwitch,
-              onChanged: (val) async {
+              onChanged: (val) => _change(() async {
                 setState(() => _autoLockOnSwitch = val);
                 await _authService.setAutoLockOnSwitch(val);
                 if (context.mounted) await context.read<UnlockProvider>().reloadSettings();
-              },
+              }),
             ),
             UiRow(
               icon: Icons.timer_outlined,
@@ -723,12 +712,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   DropdownMenuItem(value: 60, child: Text('60s')),
                   DropdownMenuItem(value: 120, child: Text('2m')),
                 ],
-                onChanged: (val) async {
+                onChanged: (val) => _change(() async {
                   if (val == null) return;
                   setState(() => _inactivityTimeout = val);
                   await _authService.setInactivityTimeout(val);
                   if (context.mounted) await context.read<UnlockProvider>().reloadSettings();
-                },
+                }),
               ),
             ),
           ]),
