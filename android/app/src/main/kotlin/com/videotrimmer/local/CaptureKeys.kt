@@ -20,6 +20,21 @@ package com.videotrimmer.local
  * missed one.
  */
 class CaptureKeys(private val actions: Actions) {
+    /** What is known when a key asks for a photo, before the camera is even open. */
+    object PhotoAtPress {
+        /**
+         * Why none can be taken now; null: it is tried. [size]: how large it
+         * will be, null if that isn't known, or during a video if the camera
+         * takes none beside it. [free]: what the phone has left, in bytes.
+         */
+        fun refusal(mayUseCamera: Boolean, duringVideo: Boolean, size: Pair<Int, Int>?, free: Long): String? = when {
+            !mayUseCamera -> "camera permission missing"
+            size == null -> if (duringVideo) "this camera takes no photos during such a video" else null
+            !RecordingRoom.holdsPhoto(free, size.first, size.second) -> "storage full, no photo taken"
+            else -> null
+        }
+    }
+
     interface Actions {
         /**
          * Takes a photo. False if that can't even be tried (no storage, no

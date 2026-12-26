@@ -49,6 +49,56 @@ class CaptureKeysTest {
     }
 
     @Test
+    fun `whether the phone can hold the photo is decided at the press`() {
+        val size = 4080 to 3060
+        val need = RecordingRoom.photoBytes(size.first, size.second)
+        var free = need
+        var may = true
+        var video = false
+        var next: Pair<Int, Int>? = size
+        val log = mutableListOf<String>()
+        var why: String? = null
+        val k = CaptureKeys(object : CaptureKeys.Actions {
+            override fun photo(): Boolean {
+                why = CaptureKeys.PhotoAtPress.refusal(may, video, next, free)
+                return why == null
+            }
+            override fun startVideo() = true
+            override fun startAudio() = true
+            override fun stop() = Unit
+            override fun buzz(kind: CaptureKeys.Buzz) { log += kind.name }
+        })
+        var at = 0L
+        fun press(): Pair<String, String?> {
+            log.clear()
+            at += 2000
+            k.press(-1, at)
+            return log.single() to why
+        }
+        assertEquals("just enough", "PHOTO" to null, press())
+        free = need - 1
+        assertEquals("a byte too little", "FAILED" to "storage full, no photo taken", press())
+        free = 0
+        assertEquals("FAILED" to "storage full, no photo taken", press())
+        // During a video photos are smaller, and what counts is their size.
+        video = true
+        next = 1280 to 720
+        free = need - 1
+        assertEquals("PHOTO" to null, press())
+        free = RecordingRoom.photoBytes(1280, 720) - 1
+        assertEquals("FAILED" to "storage full, no photo taken", press())
+        // A camera that takes none beside this video.
+        next = null
+        free = Long.MAX_VALUE
+        assertEquals("FAILED" to "this camera takes no photos during such a video", press())
+        // Not known how large: tried, and the camera says what is wrong.
+        video = false
+        assertEquals("PHOTO" to null, press())
+        may = false
+        assertEquals("FAILED" to "camera permission missing", press())
+    }
+
+    @Test
     fun `a failed photo feels like nothing else, and is no longer or stronger than the others`() {
         fun parts(b: CaptureKeys.Buzz) = b.pattern.size / 2
         fun on(b: CaptureKeys.Buzz) = b.pattern.filterIndexed { i, _ -> i % 2 == 1 }.sum()

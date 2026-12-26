@@ -254,6 +254,9 @@ object RecordingRoom {
     fun photoBytes(width: Int, height: Int): Long =
         minOf(width.toLong() * height * 3 / 2, RecordingFormat.MAX_PHOTO.toLong()) + 1024 * 1024
 
+    /** Whether [free] bytes hold a photo of this size, whatever is on it. */
+    fun holdsPhoto(free: Long, width: Int, height: Int): Boolean = free >= photoBytes(width, height)
+
     /**
      * Seconds until [mustStop], at [rate] bytes a second. [current]: the
      * size of the part being written; [largest]: of the largest so far.

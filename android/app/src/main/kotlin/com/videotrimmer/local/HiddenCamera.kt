@@ -70,7 +70,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     private var session: CameraCaptureSession? = null
     private var chars: CameraCharacteristics? = null
     private var still: PhotoReader<ByteArray>? = null
-    private var snapshot: PhotoReader<ByteArray>? = null
+    @Volatile private var snapshot: PhotoReader<ByteArray>? = null
     private var texture: SurfaceTexture? = null
     private var sink: Surface? = null
     private var plans: List<VideoPlan> = emptyList()
@@ -80,14 +80,14 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         set(value) {
             if (field == value) return
             field = value
-            photoSize = null
+            stillSize = null
             // Opened for the old one: the next press opens it anew.
             ops.execute { if (recorder == null) closeCamera() }
         }
-    private var recorder: VideoRecorder? = null
+    @Volatile private var recorder: VideoRecorder? = null
 
-    /** How large the next photo will be; null: not worked out yet. */
-    @Volatile private var photoSize: Pair<Int, Int>? = null
+    /** How large a photo is when no video is recording; null: not worked out yet. */
+    @Volatile private var stillSize: Pair<Int, Int>? = null
 
     @Volatile private var deviceOrientation = 0
     private var orientation: OrientationEventListener? = null
@@ -107,16 +107,23 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
     // ─── What the service asks for ─────────────────────────────────
 
     /**
-     * Whether the phone can hold another photo, as large as it can get.
-     * Known without opening the camera, so that a press is answered at once.
+     * Why no photo can be taken now; null: it is tried. Known without opening
+     * the camera, so that a press is answered at once.
      */
-    fun hasRoomForPhoto(): Boolean {
-        val (w, h) = photoSize ?: try {
-            quality.photo.pick(PhoneOffer.usualJpegs(manager.getCameraCharacteristics(backCamera()))).also { photoSize = it }
-        } catch (_: Exception) {
-            return true // the camera itself will say what is wrong
-        }
-        return stagingDir.usableSpace >= RecordingRoom.photoBytes(w, h)
+    fun photoRefusal(): String? {
+        val video = recorder != null
+        return CaptureKeys.PhotoAtPress.refusal(
+            mayUseCamera = ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
+            duringVideo = video,
+            size = if (video) snapshot?.let { it.width to it.height } else sizeOfStills(),
+            free = stagingDir.usableSpace,
+        )
+    }
+
+    private fun sizeOfStills(): Pair<Int, Int>? = stillSize ?: try {
+        quality.photo.pick(PhoneOffer.usualJpegs(manager.getCameraCharacteristics(backCamera()))).also { stillSize = it }
+    } catch (_: Exception) {
+        null // the camera itself will say what is wrong
     }
 
     /** Takes one photo and stages it for [recKey]. Returns at once; [onDone] says whether it was staged. */
@@ -188,7 +195,6 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                     repeat(record = true, extra = rec.inputSurface, fps = plan.fps)
                     rec.start()
                     recorder = rec
-                    photoSize = snap?.let { it.width to it.height }
                     return
                 } catch (e: Throwable) {
                     failed = e
@@ -224,7 +230,6 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
                 if (error != null) lastError = "video: $error"
                 snapshot?.close()
                 snapshot = null
-                photoSize = null
                 recordingVideo = false
                 closeCamera()
             }
@@ -442,7 +447,7 @@ class HiddenCamera(private val ctx: Context, private val stagingDir: File) {
         val reader = (if (video != null) snapshot else still)
             ?: throw IllegalStateException(if (video != null) "this camera takes no photos during such a video" else "camera closed")
         // Asked first: a photo that nothing can hold would be lost.
-        check(stagingDir.usableSpace >= RecordingRoom.photoBytes(reader.width, reader.height)) { "storage full, no photo taken" }
+        check(RecordingRoom.holdsPhoto(stagingDir.usableSpace, reader.width, reader.height)) { "storage full, no photo taken" }
         val latch = CountDownLatch(1)
         var bytes: ByteArray? = null
         val b = d.createCaptureRequest(if (video != null) CameraDevice.TEMPLATE_VIDEO_SNAPSHOT else CameraDevice.TEMPLATE_STILL_CAPTURE)

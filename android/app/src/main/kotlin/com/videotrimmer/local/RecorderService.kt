@@ -422,12 +422,8 @@ class RecorderService : Service() {
             triggers++
             val key = armedKey ?: return false
             val c = camera ?: return false
-            if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                lastError = "camera permission missing"
-                return false
-            }
-            if (!c.hasRoomForPhoto()) {
-                lastError = "storage full, no photo taken"
+            c.photoRefusal()?.let {
+                lastError = it
                 return false
             }
             c.photo(key) { ok ->

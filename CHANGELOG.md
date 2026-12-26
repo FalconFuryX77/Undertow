@@ -39,6 +39,8 @@ What changes now:
 - With the capture keys, a photo that failed or was refused has a buzz of its
   own, a short rattle. Before, it felt like one that was taken. With vibration
   off it still isn't noticed until the vault is opened.
+- Stop pressed while a photo is still on its way: the video runs until the
+  photo is there, 1.5 seconds at most, its pictures and its sound alike.
 - The late picture of a photo that had failed can no longer be taken for the
   next photo. (By the code; never seen.)
 - When something waits because the phone, and not the vault, is full, the

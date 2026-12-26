@@ -100,10 +100,15 @@ promised by nobody there.
 
 One photo at a time, with a request of its own; the one that keeps the video
 going is not touched. A photo that is refused, or has not come after five
-seconds, is said to have failed, and the video goes on. Stop waits at most
-1.5 seconds for the last one, and so does closing the camera, for example
-when the vault locks; until then both the video's pictures and its sound go
-on. No raw photos and no flash during a video.
+seconds, is said to have failed, and the video goes on. No raw photos and no
+flash during a video.
+
+**Stop with a photo still on its way** waits for it, 1.5 seconds at most.
+Until then both the video's pictures and its sound go on, so **such a video
+runs up to 1.5 seconds past the press**, with what was seen and said in that
+time. The same holds when the camera is closed, for example because the vault
+locks. With the capture keys a video goes on until the photos pressed before
+Stop are there, ten seconds at most for each; mostly that is far less.
 
 The picture of a photo that was given up may still come, and must not be
 taken for the next one. While that is possible, a picture only counts if its
