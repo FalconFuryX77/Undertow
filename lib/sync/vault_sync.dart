@@ -939,6 +939,7 @@ class VaultSync implements BackupOfItems {
     final trusted = !(keep.hold && keep.mode != KeepMode.everything) &&
         !SealedSettings.needsStartOver(s) &&
         !startOverPending(s) &&
+        !_refused(s) &&
         !alarms(s).any((a) => holdKinds.contains(a.kind));
     return (e) {
       final job = jobs[e.item.id];
@@ -952,6 +953,24 @@ class VaultSync implements BackupOfItems {
           jsonEncode(job['meta']) == jsonEncode(_metaFor(e));
       return whole ? InBackup.had : InBackup.unsure;
     };
+  }
+
+  /// Whether the backup account lets this phone in no longer, or only to
+  /// finish sending (Stage 4d): it could fetch nothing back from there. The
+  /// phone hears of it once, and that stays true after the alarm was read.
+  static bool _refused(VaultSession s) {
+    final c = _locked(s), all = alarms(s);
+    return _refusedKinds.any((k) => c['seen.$k'] == true || all.any((a) => a.kind == k));
+  }
+
+  static const Set<String> _refusedKinds = {'revoked', 'restricted'};
+
+  /// Another account, or none, says nothing of that one. True if there was
+  /// something to forget.
+  static bool _forgetRefused(Map<String, dynamic> c) {
+    final had = c.length;
+    c.removeWhere((k, _) => _refusedKinds.any((r) => k == 'seen.$r'));
+    return c.length < had;
   }
 
   @override
@@ -2445,6 +2464,7 @@ class VaultSync implements BackupOfItems {
         c
           ..remove('arm')
           ..remove('revoke');
+        _forgetRefused(c);
         await session.putExtra(_lockedKey, c.isEmpty ? null : c);
         // The new account needs the server's invite code, if it asks for
         // one: the one given, or the one kept when this vault connected.
@@ -2624,8 +2644,8 @@ class VaultSync implements BackupOfItems {
         ..remove('listenUntil')
         ..remove('listenUnsupported')
         ..remove('upload');
-      await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     }
+    if (_forgetRefused(c) || hadQueue) await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     await session.putExtra(VaultJournalStore.key, null);
     await session.putExtra(_lastKey, null);
     await session.putExtra(_configKey, null);

@@ -403,6 +403,8 @@ only when the item is fetched, renamed, tagged or made a favourite.
 
 An item stays as well if it can't be told what the backup has of it: half sent,
 renamed since, still in the queue, or while an alarm about the server stands.
+So does all that the backup has once it has told this phone that its access is
+revoked, or that it may only finish sending: it could fetch nothing back.
 Backups made by earlier versions lack one note this needs; the first backup with
 a connection after the switch was turned on fills it in. Until then those items
 stay.

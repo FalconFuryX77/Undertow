@@ -267,6 +267,44 @@ void main() {
     await s.close();
   });
 
+  for (final kind in ['revoked', 'restricted']) {
+    test('what this phone can not fetch any more ($kind) stays on it, though the server is not asked', () async {
+      final (sync, s, rs) = await connected();
+      final video = await put(s, 'v', daysOld: 9);
+      await sync.backupAll(s);
+      final other = await VaultContainer.create(File('${tmp.path}/other.bin'), crypto, pin: pb('111222'), initialChunks: 64);
+      final otherSync = VaultSync(outbox: MemoryOutbox(), previews: previews, retry: fast);
+      await otherSync.recoverInto(other, server: serverUrl.toString(), recoverySecret: rs);
+      final me = (await otherSync.devices(other)).firstWhere((d) => !d.isThisPhone);
+      await otherSync.applyChoices(
+          other, rs, {me.id: kind == 'revoked' ? PhoneChoice.revokeNow : PhoneChoice.revokeAfterSending});
+      await expectLater(sync.backupAll(s), throwsA(isA<PhoneRefusedException>()));
+      expect(VaultSync.alarms(s).single.kind, kind);
+
+      await s.putExtra('sync.auto', false); // backed up by hand: nobody asks the server
+      expect(await replace(sync, s), isFalse);
+      await sync.dismissAlarm(s);
+      expect(await replace(sync, s), isFalse, reason: 'it is no less so once the alarm was read');
+      expect(await s.readAll(s.entryById('v')!), video);
+      expect(Overwrite.log(s), isEmpty);
+
+      // What the backup never had is no part of that.
+      await put(s, 'never sent', seed: 2);
+      expect(await replace(sync, s), isTrue);
+      expect(s.entryById('never sent'), isNull);
+      expect(s.entryById('v')!.isReleased, isFalse);
+
+      // Nor does it say anything of another account.
+      await sync.disconnect(s);
+      await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
+      await sync.backupAll(s);
+      expect(await replace(sync, s), isTrue);
+      expect(s.entryById('v')!.isReleased, isTrue);
+      await s.close();
+      await other.close();
+    });
+  }
+
   test('a note without the release says nothing', () async {
     final (sync, s, _) = await connected();
     await put(s, 'v');
