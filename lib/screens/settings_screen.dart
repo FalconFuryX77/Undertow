@@ -1,9 +1,11 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../theme/app_fonts.dart';
 import 'package:provider/provider.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/auth_service.dart';
 import '../services/vault_mover.dart';
@@ -17,7 +19,10 @@ import '../theme/hidden_code.dart';
 import '../theme/ui.dart';
 import '../vault/crypto_primitives.dart';
 import 'export_log_screen.dart';
+import '../services/security_channel_service.dart';
 import 'phone_screen.dart';
+import 'storage_screen.dart';
+import 'cover_choices_screen.dart';
 import 'pin_dialogs.dart';
 
 /// Security & Preferences Settings Screen.
@@ -60,7 +65,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _toast(String msg, {bool error = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
+    sayInVault(
+      context,
       SnackBar(
         backgroundColor: error
             ? Ui.alert
@@ -116,9 +122,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _runPinChange({required bool decoy}) async {
     final pin = await _askNewPin(
-      decoy ? 'Change decoy PIN' : 'Change PIN',
+      decoy ? Tx.changeDecoyPin : 'Change PIN',
       decoy
-          ? 'The PIN you can hand over if forced. It opens only the decoy vault.'
+          ? Tx.thePinYouCanHandOver
           : 'Your files are re-protected under the new PIN immediately.',
     );
     final session = _session;
@@ -147,10 +153,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _createDecoy() async {
     final pin = await _askNewPin(
-      'Set up a decoy vault',
-      'If someone forces you to unlock, give them this PIN instead. It opens a separate, '
-          'ordinary-looking vault; nothing on the phone shows a second one exists. '
-          'Fill it with believable files after creating it.',
+      Tx.setUpADecoyVault,
+      Tx.ifSomeoneForcesYouToUnlock,
     );
     final session = _session;
     if (pin == null) return;
@@ -165,7 +169,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final timer = Timer(const Duration(milliseconds: 400), () {
       if (!mounted) return;
       shown = true;
-      showDialog<void>(
+      showVaultDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (_) => PopScope(
@@ -176,9 +180,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
               builder: (_, v, _) => Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text('Making room for the decoy…', style: AppFonts.ui(color: Ui.ink)),
+                  Text(Tx.makingRoomForTheDecoy, style: AppFonts.ui(color: Ui.ink)),
                   const SizedBox(height: 16),
-                  LinearProgressIndicator(key: const Key('decoy-progress'), value: v > 0 ? v : null),
+                  LinearProgressIndicator(key: Key(Tx.decoyProgress), value: v > 0 ? v : null),
                 ],
               ),
             ),
@@ -194,16 +198,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       if (mounted) setState(() {});
       _toast(
-        'Decoy vault created. Lock and open it with its PIN to add content.',
+        Tx.decoyVaultCreatedLockAndOpen,
       );
     } on CredentialInUseException {
       await _refused();
     } catch (e) {
-      _toast('Could not create decoy: $e', error: true);
+      _toast(Tx.couldNotCreateDecoyX(e), error: true);
     } finally {
       CryptoPrimitives.wipe(pin);
       timer.cancel();
-      if (shown && mounted) Navigator.of(context).pop();
+      if (shown && mounted) popVaultRoute(context);
       progress.dispose();
     }
   }
@@ -211,19 +215,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// The duress PIN (Stage 4d): typed at the lock screen it erases
   /// everything on this phone, and nothing opens.
   Future<void> _setDuressPin() async {
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Duress PIN'),
+        title: Text(Tx.duressPin),
         content: Text(
           duressExplanation,
-          key: const Key('duress-explanation'),
+          key: Key(Tx.duressExplanation),
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
-            key: const Key('duress-understood'),
+            key: Key(Tx.duressUnderstood),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('I understand', style: TextStyle(color: Ui.alert)),
           ),
@@ -232,9 +236,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (go != true || !mounted) return;
     final pin = await _askNewPin(
-      'Set up a duress PIN',
-      'Different from every other PIN on this phone. Typed at the lock screen, it erases everything on this '
-          'phone; nothing opens.',
+      Tx.setUpADuressPin,
+      Tx.differentFromEveryOtherPinOn,
     );
     final session = _session;
     if (pin == null) return;
@@ -242,11 +245,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (session == null) return;
       await session.setDuressPin(pin);
       if (mounted) setState(() {});
-      _toast('Duress PIN set.');
+      _toast(Tx.duressPinSet);
     } on CredentialInUseException {
       await _refused();
     } catch (e) {
-      _toast('Could not set the duress PIN: $e', error: true);
+      _toast(Tx.couldNotSetTheDuressPin(e), error: true);
     } finally {
       CryptoPrimitives.wipe(pin);
     }
@@ -260,18 +263,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Future<void> save(EraseSettings next) async {
       await VaultSync().setEraseSettings(session, next);
       if (mounted) setState(() {});
-      _toast('Saved. It takes effect at the next backup.');
+      _toast(Tx.savedItTakesEffectAtThe);
     }
 
     Future<void> pick<T>(String title, List<(T, String)> options, T current, void Function(T) chosen) async {
-      final got = await showDialog<T>(
+      final got = await showVaultDialog<T>(
         context: context,
         builder: (ctx) => SimpleDialog(
           title: Text(title),
           children: [
             for (final (v, label) in options)
               SimpleDialogOption(
-                key: Key('erase-option-$v'),
+                key: Key(Tx.eraseOptionX(v)),
                 onPressed: () => Navigator.pop(ctx, v),
                 child: Text(v == current ? '$label  (now)' : label),
               ),
@@ -287,12 +290,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
         : e.notErasable
             ? remoteEraseOff
             : remoteEraseOn;
-    return UiGroup(label: 'Remote erase', children: [
-      UiRow(key: const Key('erase-status'), icon: Icons.phonelink_erase_outlined, title: status, chevron: false),
+    return UiGroup(label: Tx.remoteErase, children: [
+      UiRow(key: Key(Tx.eraseStatus), icon: Icons.mobile_off_outlined, title: status, chevron: false),
       UiRow(
-        key: const Key('erase-off'),
+        key: Key(Tx.eraseOff),
         icon: Icons.block_outlined,
-        title: 'This phone cannot be erased remotely',
+        title: Tx.thisPhoneCannotBeErasedRemotely,
         detail: remoteEraseOffDetail,
         chevron: false,
         trailing: Switch(
@@ -302,80 +305,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
       if (!e.notErasable) ...[
         UiRow(
-          key: const Key('erase-checkin'),
+          key: Key(Tx.eraseCheckin),
           icon: Icons.schedule_outlined,
-          title: 'Ask for an erase order every',
+          title: Tx.askForAnEraseOrderEvery,
           value: hours(e.checkinHours),
           detail: remoteEraseCheckinDetail,
-          onTap: () => pick<int>('Ask for an erase order every', [for (final h in EraseSettings.checkinChoices) (h, hours(h))],
+          onTap: () => pick<int>(Tx.askForAnEraseOrderEvery, [for (final h in EraseSettings.checkinChoices) (h, hours(h))],
               e.checkinHours, (h) => save(e.copyWith(checkinHours: h))),
         ),
         UiRow(
-          key: const Key('erase-retry'),
+          key: Key(Tx.eraseRetry),
           icon: Icons.replay_outlined,
-          title: 'Keep trying to confirm an erase for',
+          title: Tx.keepTryingToConfirmAnErase,
           value: hours(e.retryHours),
           detail: remoteEraseRetryDetail,
-          onTap: () => pick<int>('Keep trying to confirm an erase for', [for (final h in const [12, 24, 72, 168, 720, 2160]) (h, hours(h))],
+          onTap: () => pick<int>(Tx.keepTryingToConfirmAnErase, [for (final h in EraseSettings.retryChoices) (h, hours(h))],
               e.retryHours, (h) => save(e.copyWith(retryHours: h))),
         ),
         UiRow(
-          key: const Key('erase-listen'),
+          key: Key(Tx.eraseListen),
           icon: Icons.hearing_outlined,
-          title: 'Keep listening without the vault opened for',
+          title: Tx.keepListeningWithoutTheVaultOpened,
           value: hours(e.listenDays * 24),
           detail: remoteEraseListenDetail,
-          onTap: () => pick<int>('Keep listening without the vault opened for',
+          onTap: () => pick<int>(Tx.keepListeningWithoutTheVaultOpened,
               [for (final d in const [30, 90, 180, 365]) (d, hours(d * 24))], e.listenDays, (d) => save(e.copyWith(listenDays: d))),
+        ),
+        UiRow(
+          key: Key(Tx.eraseNotify),
+          icon: Icons.notifications_none_outlined,
+          title: Tx.phoneNotificationAboutEraseOrdersNot,
+          detail: remoteEraseNotifyDetail,
+          chevron: false,
+          trailing: Switch(
+            value: e.notify,
+            onChanged: (v) async {
+              if (v) await SecurityChannelService.askNotifications();
+              await save(e.copyWith(notify: v));
+            },
+          ),
         ),
       ],
     ]);
   }
 
-  static const String remoteEraseOn = 'This phone can be erased remotely, by an order made with your recovery code on '
-      'another phone.';
-  static const String remoteEraseOff = 'This phone cannot be erased remotely: switched off below.';
-  static const String remoteEraseNoKey = 'This phone cannot be erased remotely yet: type your recovery code once (the '
-      'line on the vault\'s main screen).';
-  static const String remoteEraseOffDetail = 'With this on, an erase order from another phone is never carried out '
-      'here, and this phone stops asking for one.';
-  static const String remoteEraseCheckinDetail = 'While the vault is locked, this phone asks your backup server whether '
-      'an erase was ordered, about this often, whenever it has a network. It does so even if it never sends anything '
-      'else while locked (also with "Upload while locked" off): one small request each time, which anyone who can see '
-      'this phone\'s network traffic can see too. Android may stretch the time when the phone is idle.';
-  static const String remoteEraseRetryDetail = 'After an erase, how long this phone keeps trying to tell your other '
-      'phone that it is done, if there is no network then. Meanwhile one small sealed file waits on it.';
-  static const String remoteEraseListenDetail = 'After this long without the vault being opened online, the phone stops '
-      'asking until the vault is next opened online.';
+  static final String remoteEraseOn = Tx.thisPhoneCanBeErasedRemotely;
+  static final String remoteEraseOff = Tx.thisPhoneCannotBeErasedRemotely2;
+  static final String remoteEraseNoKey = Tx.thisPhoneCannotBeErasedRemotely3;
+  static final String remoteEraseOffDetail = Tx.withThisOnAnEraseOrder;
+  static final String remoteEraseCheckinDetail = Tx.whileTheVaultIsLockedThis;
+  static final String remoteEraseRetryDetail = Tx.afterAnEraseHowLongThis;
+  static final String remoteEraseNotifyDetail = Tx.offWhenTheLockedPhoneMeets;
+  static final String remoteEraseListenDetail = Tx.afterThisLongWithoutTheVault;
 
   /// What a duress PIN does, shown before one is set.
-  static const String duressExplanation =
-      'Duress PIN: erases everything on this phone; nothing opens.\n\n'
-      'If this PIN is ever typed on the lock screen, everything this app keeps on this phone is erased at '
-      'once: this vault, every decoy vault, recordings waiting to be filed, and the backup queue. No vault '
-      'opens; the app goes back to its cover, as it does when it locks, and there is no way into a vault on '
-      'this phone afterwards. There is no undo, and no warning.\n\n'
-      'A decoy PIN is different: it opens a second vault.\n\n'
-      'Files you exported or shared from the vault are not reached, nor is a copy of the phone made before. '
-      'A backup on your server is not touched: its recovery code can restore it later.';
+  static final String duressExplanation =
+      Tx.duressPinErasesEverythingOnThis;
 
   /// "Erase everything on this phone" (Stage 4d): what it does, then this
   /// vault's PIN typed again (any other PIN is refused, as at the lock
   /// screen), then the erase. The app goes back to its cover.
   Future<void> _eraseEverything() async {
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Erase everything on this phone?'),
+        title: Text(Tx.eraseEverythingOnThisPhone),
         content: Text(
           eraseExplanation,
-          key: const Key('erase-explanation'),
+          key: Key(Tx.eraseExplanation),
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
-            key: const Key('erase-continue'),
+            key: Key(Tx.eraseContinue),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Continue', style: TextStyle(color: Ui.alert)),
           ),
@@ -387,20 +390,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _guarded(() => unlock.eraseEverything());
   }
 
-  static const String eraseExplanation =
-      'Every vault on this phone, decoy vaults included, is erased for good, with recordings waiting to be '
-      'filed and the backup queue. The app then shows only its cover, with no way into a vault. To use a '
-      'vault on this phone again, clear the app\'s data or reinstall it.\n\n'
-      'Files you exported or shared are not reached, nor is a copy of the phone made before. A backup on '
-      'your server is not touched.\n\n'
-      'Type this vault\'s PIN to erase.';
+  static final String eraseExplanation =
+      Tx.everyVaultOnThisPhoneDecoy;
 
   Future<void> _removeDuressPin() async {
     final session = _session;
     if (session == null) return;
     await session.removeDuressPin();
     if (mounted) setState(() {});
-    _toast('Duress PIN removed.');
+    _toast(Tx.duressPinRemoved);
   }
 
   /// Copies this vault (and its decoy) to a file the user picks, with a
@@ -408,17 +406,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _moveOut() async {
     final vaults = context.read<VaultService>();
     final unlock = context.read<UnlockProvider>();
-    final go = await showDialog<bool>(
+    // Stage 4e: a vault spread over storage pieces moves as several files,
+    // none over 3 GB.
+    final partCount = vaults.session?.movePartCount ?? 1;
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Move to another phone or app'),
         content: Text(
-          'This copies the vault file, still encrypted, to a place you choose (a memory card, a USB drive, '
-          'your computer). You then get a one-time transfer code.\n\n'
-          'On the other phone (or after reinstalling the app), choose "Move a vault here" when setting up, '
-          'pick the file and enter the code. You set new PINs there.\n\n'
-          'Anyone with both the file and the code can open what\'s in it without a PIN: keep them apart, and '
-          'delete the file once the move is done. This vault stays as it is.',
+          partCount == 1
+              ? Tx.thisCopiesTheVaultFileStill
+              : '${Tx.thisCopiesTheVaultFileStill}\n\n'
+                  'It is too large for one file: it goes as $partCount files, none over 3 GB. Choose a place for each, '
+                  'one after the other. Keep them together: the other phone needs all of them.',
           style: AppFonts.ui(color: Ui.ink2, fontSize: 13),
         ),
         actions: [
@@ -428,11 +428,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (go != true || !mounted) return;
-    final uri = await unlock.withoutAutoLock(() => VaultMover.pickDestination('trim-projects.bak'));
-    if (uri == null || !mounted) return;
+    final uris = <String>[];
+    for (var k = 0; k < partCount; k++) {
+      final name = partCount == 1 ? 'trim-projects.bak' : 'trim-projects-${k + 1}-of-$partCount.bak';
+      final picked = await unlock.withoutAutoLock(() => VaultMover.pickDestination(name));
+      if (picked == null || !mounted) {
+        // The picker made each document already: none is left behind.
+        for (final u in uris) {
+          try {
+            await VaultMover.deleteCopy(u);
+          } catch (_) {}
+        }
+        return;
+      }
+      uris.add(picked);
+    }
+    final uri = uris.first;
     final progress = ValueNotifier<double?>(null);
     var copying = true;
-    showDialog<void>(
+    showVaultDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (ctx) => PopScope(
@@ -443,7 +457,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             builder: (_, v, _) => Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text('Copying the vault…', style: AppFonts.ui(color: Ui.ink2)),
+                Text(Tx.copyingTheVault, style: AppFonts.ui(color: Ui.ink2)),
                 const SizedBox(height: 14),
                 LinearProgressIndicator(value: v, color: Ui.ink),
               ],
@@ -466,28 +480,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Uint8List? code;
     Object? failure;
     try {
-      code = await vaults.whileBusy(() => VaultMover.moveOut(vaults, uri));
+      code = await vaults.whileBusy(() => partCount == 1
+          ? VaultMover.moveOut(vaults, uri)
+          : VaultMover.moveOutParts(vaults, uris, onProgress: (v) => progress.value = v));
     } catch (e) {
       failure = e;
-      try {
-        await VaultMover.deleteCopy(uri);
-      } catch (_) {}
+      for (final u in uris) {
+        try {
+          await VaultMover.deleteCopy(u);
+        } catch (_) {}
+      }
     } finally {
       copying = false;
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+      if (mounted) popVaultRoute(context);
     }
     if (!mounted) return;
     if (failure != null || code == null) {
-      _toast('The vault could not be copied: $failure', error: true);
+      _toast(Tx.theVaultCouldNotBeCopied(failure), error: true);
       return;
     }
     final text = VaultMover.formatCode(code);
     code.fillRange(0, code.length, 0);
-    await unlock.holdingInactivityLock(() => showDialog<void>(
+    await unlock.holdingInactivityLock(() => showVaultDialog<void>(
           context: context,
           barrierDismissible: false,
           builder: (ctx) => AlertDialog(
-            title: Text('Transfer code'),
+            title: Text(Tx.transferCode),
             content: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -510,8 +528,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _removeDecoy() async {
     final ok = await confirmByHolding(
       context,
-      title: 'Remove the decoy vault?',
-      message: 'Everything in it is erased, along with any vault it holds. This cannot be undone.',
+      title: Tx.removeTheDecoyVault,
+      message: Tx.everythingInItIsErasedAlong,
       action: 'Hold to remove',
     );
     final session = _session;
@@ -522,7 +540,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await session.standInDecoySetup(null, shown: false);
     }
     if (mounted) setState(() {});
-    _toast('Decoy vault removed.');
+    _toast(Tx.decoyVaultRemoved);
   }
 
   @override
@@ -530,7 +548,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final session = context.read<VaultService>().session;
     // Every vault shows the same decoy section, so it can't tell them apart.
     final hasDecoy = session?.showsDecoy ?? false;
-    void open(Widget screen) => Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+    void open(Widget screen) => pushVaultRoute(context, MaterialPageRoute(builder: (_) => screen));
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
@@ -547,71 +565,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
             UiRow(
               icon: Icons.pin_outlined,
               title: 'Change PIN',
-              detail: 'The PIN that opens this vault',
+              detail: Tx.thePinThatOpensThisVault,
               onTap: () => _guarded(() => _runPinChange(decoy: false)),
             ),
           ]),
-          UiGroup(label: 'Decoy vault', children: [
+          UiGroup(label: Tx.decoyVault, children: [
             if (!hasDecoy)
               UiRow(
                 icon: Icons.theater_comedy_outlined,
-                title: 'Set up a decoy vault',
-                detail: 'Decoy PIN: opens a second vault',
+                title: Tx.setUpADecoyVault,
+                detail: Tx.decoyPinOpensASecondVault,
                 onTap: () => _guarded(_createDecoy),
               )
             else if (session?.canManageDecoy == true && session!.decoyDamaged)
               UiRow(
                 icon: Icons.report_problem_outlined,
-                title: 'The decoy vault is damaged',
-                detail: "It can't be opened. Remove it and set it up again; this vault is unaffected.",
+                title: Tx.theDecoyVaultIsDamaged,
+                detail: Tx.itCanTBeOpenedRemove,
                 destructive: true,
                 onTap: () => _guarded(_removeDecoy),
               )
             else ...[
               UiRow(
                 icon: Icons.pin_outlined,
-                title: 'Change decoy PIN',
-                detail: 'Decoy PIN: opens a second vault',
+                title: Tx.changeDecoyPin,
+                detail: Tx.decoyPinOpensASecondVault,
                 onTap: () => _guarded(() => _runPinChange(decoy: true)),
               ),
               UiRow(
                 icon: Icons.delete_outline_rounded,
-                title: 'Remove decoy vault',
-                detail: 'Erases the decoy and everything in it',
+                title: Tx.removeDecoyVault,
+                detail: Tx.erasesTheDecoyAndEverythingIn,
                 destructive: true,
                 onTap: () => _guarded(_removeDecoy),
               ),
             ],
           ]),
           // Stage 4d: no longer tied to a decoy.
-          UiGroup(label: 'Erase', children: [
+          UiGroup(label: Tx.erase, children: [
             if (session?.hasDuressPin == true) ...[
               UiRow(
-                key: const Key('duress-change'),
+                key: Key(Tx.duressChange),
                 icon: Icons.local_fire_department_outlined,
-                title: 'Change duress PIN',
-                detail: 'Duress PIN: erases everything on this phone; nothing opens',
+                title: Tx.changeDuressPin,
+                detail: Tx.duressPinErasesEverythingOnThis2,
                 onTap: () => _guarded(_setDuressPin),
               ),
               UiRow(
-                key: const Key('duress-remove'),
+                key: Key(Tx.duressRemove),
                 icon: Icons.remove_circle_outline_rounded,
-                title: 'Remove duress PIN',
+                title: Tx.removeDuressPin,
                 onTap: () => _guarded(_removeDuressPin),
               ),
             ] else
               UiRow(
-                key: const Key('duress-set'),
+                key: Key(Tx.duressSet),
                 icon: Icons.local_fire_department_outlined,
-                title: 'Set up a duress PIN',
-                detail: 'Duress PIN: erases everything on this phone; nothing opens',
+                title: Tx.setUpADuressPin,
+                detail: Tx.duressPinErasesEverythingOnThis2,
                 onTap: () => _guarded(_setDuressPin),
               ),
             UiRow(
-              key: const Key('erase-everything'),
+              key: Key(Tx.eraseEverything),
               icon: Icons.delete_forever_outlined,
-              title: 'Erase everything on this phone',
-              detail: 'Every vault on this phone, decoys included. Needs your PIN.',
+              title: Tx.eraseEverythingOnThisPhone2,
+              detail: Tx.everyVaultOnThisPhoneDecoys,
               destructive: true,
               onTap: _eraseEverything,
             ),
@@ -626,22 +644,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             UiRow(
               icon: Icons.screen_lock_portrait_outlined,
-              title: 'Hidden recorder',
+              title: Tx.hiddenRecorder,
               detail: 'Record with the screen off',
               onTap: () => open(const HiddenRecorderScreen()),
             ),
           ]),
-          UiGroup(label: 'Backup', children: [
+          UiGroup(label: Tx.backup, children: [
             UiRow(
               icon: Icons.cloud_upload_outlined,
-              title: 'Backup',
-              detail: 'Encrypted copies on a server you trust',
+              title: Tx.backup,
+              detail: Tx.encryptedCopiesOnAServerYou,
               onTap: () => open(const BackupScreen()),
             ),
             UiRow(
               icon: Icons.drive_file_move_outline,
               title: 'Move to another phone or app',
               onTap: () => _guarded(_moveOut),
+            ),
+          ]),
+          UiGroup(label: 'Cover app', children: [
+            UiRow(
+              key: const Key('settings-cover'),
+              icon: Icons.photo_library_outlined,
+              title: 'Cover app',
+              detail: Tx.itsNameAndIconAndThe,
+              onTap: () => open(const CoverChoicesScreen()),
             ),
           ]),
           UiGroup(label: 'This phone', children: [
@@ -653,10 +680,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () => open(const PhoneScreen()),
             ),
             UiRow(
+              key: const Key('settings-storage'),
+              icon: Icons.inventory_2_outlined,
+              title: 'Storage pieces',
+              detail: (session?.lostShells.isNotEmpty ?? false) ? 'Pieces are missing: repair them' : Tx.noFileOverGbALarge,
+              onTap: () => open(const StorageScreen()),
+            ),
+            UiRow(
               key: const Key('settings-exports'),
               icon: Icons.ios_share_rounded,
               title: 'What I exported',
-              detail: 'Decrypted copies outside the vault, and deleting them',
+              detail: Tx.decryptedCopiesOutsideTheVaultAnd,
               onTap: () => open(const ExportLogScreen()),
             ),
           ]),
@@ -698,14 +732,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ]),
-          const UiGroup(label: "How it's protected", dividerIndent: 16, children: [
+          UiGroup(label: "How it's protected", dividerIndent: 16, children: [
             UiRow(title: 'Files', detail: 'AES-256-GCM in 64 KB pieces; any change to them is detected', chevron: false),
             UiRow(
                 title: 'Keys',
-                detail: "Your PIN, stretched with Argon2id, then about a second of work in this phone's secure hardware for every try",
+                detail: Tx.yourPinStretchedWithArgonId,
                 chevron: false),
-            UiRow(title: 'Panic', detail: 'Shake hard, or tap the power icon, to lock at once and clear the keys', chevron: false),
-            UiRow(title: 'Cover', detail: 'A working video trimmer; three taps on its title open this lock screen', chevron: false),
+            UiRow(title: Tx.panic, detail: 'Shake hard, or tap the power icon, to lock at once and clear the keys', chevron: false),
+            UiRow(title: 'Cover', detail: Tx.aWorkingGalleryAndCameraIts, chevron: false),
           ]),
         ],
       ),
@@ -715,6 +749,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 /// Tests: the remote-erase status lines.
 class SettingsScreenTexts {
-  static const String on = _SettingsScreenState.remoteEraseOn;
-  static const String off = _SettingsScreenState.remoteEraseOff;
+  static final String on = _SettingsScreenState.remoteEraseOn;
+  static final String off = _SettingsScreenState.remoteEraseOff;
 }

@@ -1,9 +1,11 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/open_vault.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_mover.dart';
@@ -13,10 +15,9 @@ import '../theme/pin_pad.dart';
 import '../vault/crypto_primitives.dart';
 import '../vault/pin_policy.dart';
 import '../vault/vault_container.dart';
-import '../cover/trimmer_home_screen.dart';
-import 'vault_home_screen.dart';
 import '../theme/ui.dart';
 import '../services/security_channel_service.dart';
+import '../vault/shells/android_shells.dart';
 
 /// First run on a new phone (or after reinstalling or renaming the app):
 /// brings in a vault moved out with "Move to another phone or app". Pick the
@@ -44,6 +45,12 @@ class _MoveInScreenState extends State<MoveInScreen> {
   int _typing = 0;
   File? _copy;
   int? _vaults;
+
+  /// Stage 4e: the copy came in parts (a vault spread over storage pieces).
+  MoveParts? _parts;
+
+  /// Storage pieces this phone still lacks for it.
+  int _missing = 0;
   bool _busy = false;
   double? _progress;
   String? _error;
@@ -96,12 +103,33 @@ class _MoveInScreenState extends State<MoveInScreen> {
     final code = VaultMover.parseCode(_code.text);
     final copy = _copy;
     if (code == null || copy == null) {
-      setState(() => _error = 'Enter the transfer code: 8 groups of 4 characters.');
+      setState(() => _error = Tx.enterTheTransferCodeGroupsOf);
       return;
     }
     try {
-      final n = await VaultContainer.transferVaultCount(copy, code);
+      final vaultsService = context.read<VaultService>();
+      final info = await VaultContainer.transferInfo(copy, code);
+      final n = info.vaults;
+      final parts = info.parts;
+      if (parts != null) {
+        // Told before anything is written: how many storage pieces it
+        // needs here, and whether they are there.
+        final crypto = vaultsService.crypto;
+        final needed = VaultContainer.shellsNeededFor(parts, crypto);
+        final have = (await crypto.shells?.installed())?.length ?? 0;
+        if (!mounted) return;
+        if (have < needed) {
+          setState(() {
+            _missing = needed - have;
+            _error = 'This needs $needed storage pieces on this phone, and $have are there. '
+                'Add the other $_missing (one tap each), then continue.';
+          });
+          return;
+        }
+      }
       setState(() {
+        _parts = parts;
+        _missing = 0;
         _vaults = n;
         _error = null;
         for (final b in _pins) {
@@ -113,10 +141,61 @@ class _MoveInScreenState extends State<MoveInScreen> {
           ..addAll([for (var i = 0; i < n; i++) PinBuffer()]);
       });
     } on FormatException {
-      setState(() => _error = "That transfer code doesn't open this file.");
+      setState(() => _error = Tx.thatTransferCodeDoesnTOpen);
     } catch (e) {
-      setState(() => _error = "This file isn't a moved vault, or it's damaged.");
+      setState(() => _error = Tx.thisFileIsnTAMoved);
     }
+  }
+
+  /// Installs the storage pieces the copy needs, one tap each in Android's
+  /// own dialog, then checks the code again.
+  Future<void> _addPieces() async {
+    final vaults = context.read<VaultService>();
+    final unlock = context.read<UnlockProvider>();
+    const installer = AndroidShellInstaller();
+    if (!await installer.canInstall()) {
+      setState(() => _error = 'Allow this app to install apps, then come back and tap again.');
+      await installer.allowInstalls();
+      return;
+    }
+    final host = vaults.crypto.shells;
+    if (host == null) return;
+    setState(() => _busy = true);
+    try {
+      final have = (await host.installed()).toSet();
+      var left = _missing;
+      for (var i = 0; i < host.count && left > 0; i++) {
+        if (have.contains(i)) continue;
+        final r = await unlock.withoutAutoLock(() => installer.install(i));
+        if (r != 'installed') break;
+        left--;
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (mounted) await _checkCode();
+  }
+
+  /// Asks for part [k] (from 0) of [n] and copies it in.
+  Future<File> _fetchPart(int k, int n) async {
+    final vaults = context.read<VaultService>();
+    final unlock = context.read<UnlockProvider>();
+    final go = await showVaultDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => AlertDialog(
+        title: Text('File ${k + 1} of $n'),
+        content: Text('Choose the file named trim-projects-${k + 1}-of-$n.bak (the name may differ if it was renamed).'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Stop')),
+          TextButton(key: const Key('move-in-part-pick'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Choose')),
+        ],
+      ),
+    );
+    if (go != true) throw StateError('stopped');
+    final uri = await unlock.withoutAutoLock(VaultMover.pickSource);
+    if (uri == null) throw StateError('stopped');
+    return VaultMover.copyPartIn(vaults, uri);
   }
 
   Future<void> _finish() async {
@@ -132,7 +211,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
     for (var i = 0; i < _pins.length; i++) {
       for (var j = i + 1; j < _pins.length; j++) {
         if (_pins[i].sameAs(_pins[j])) {
-          setState(() => _error = 'Each vault needs its own PIN.');
+          setState(() => _error = Tx.eachVaultNeedsItsOwnPin);
           return;
         }
       }
@@ -143,32 +222,36 @@ class _MoveInScreenState extends State<MoveInScreen> {
       _error = null;
     });
     try {
-      await VaultContainer.completeTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins);
+      final parts = _parts;
+      if (parts == null) {
+        await VaultContainer.completeTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins);
+      } else {
+        await VaultContainer.completePartsTransfer(copy, await vaults.containerFile(), vaults.crypto, code, pins, _fetchPart,
+            onProgress: (v) {
+          if (mounted) setState(() => _progress = v);
+        });
+      }
       _vaults = -1; // done: the copy is now the container
       final session = await vaults.unlockWithPin(pins.first);
-      _code.clear();
+      if (mounted) _code.clear();
       await unlock.onSetupComplete();
-      if (!mounted || session == null) return;
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const TrimmerHomeScreen()),
-        (_) => false,
-      );
-      rootNavigatorKey.currentState?.push(
-        MaterialPageRoute(
-          settings: const RouteSettings(name: '${vaultRoutePrefix}home'),
-          builder: (_) => const VaultHomeScreen(),
-        ),
-      );
+      if (session == null) return;
+      final open = vaults.isStillOpen(session);
+      if (mounted) {
+        openAfterSetup(Navigator.of(context), open: open);
+      } else if (!open) {
+        coverAfterSetup();
+      }
     } on CredentialInUseException {
       setState(() {
         _busy = false;
-        _error = 'Each vault needs its own PIN.';
+        _error = Tx.eachVaultNeedsItsOwnPin;
       });
     } catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'The vault could not be moved in: $e';
+          _error = Tx.theVaultCouldNotBeMoved(e);
         });
       }
     } finally {
@@ -210,20 +293,19 @@ class _MoveInScreenState extends State<MoveInScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final n = _vaults ?? 0;
+    final n = _pins.length;
     final step = _copy == null ? 1 : (_vaults == null ? 2 : 3);
     final title = switch (step) {
       1 => 'Choose the moved file',
-      2 => 'Enter the transfer code',
-      _ => n == 1 ? 'Set a PIN' : 'Set a PIN for each vault',
+      2 => Tx.enterTheTransferCode,
+      _ => n == 1 ? 'Set a PIN' : Tx.setAPinForEachVault,
     };
     final detail = switch (step) {
       1 => 'The file made with "Move to another phone or app" on the other phone or app.',
       2 => 'The code that was shown once, when the file was made.',
       _ => n == 1
-          ? 'For the vault on this phone. It can be the old one, if it has at least ${PinPolicy.minLength} digits.'
-          : 'This file holds $n vaults: the one it was moved from, and its decoy. They can keep their old PINs '
-              'if those have at least ${PinPolicy.minLength} digits.',
+          ? Tx.forTheVaultOnThisPhone(PinPolicy.minLength)
+          : Tx.thisFileHoldsXVaultsThe(n, PinPolicy.minLength),
     };
     return Scaffold(
       appBar: AppBar(
@@ -239,7 +321,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Move a vault here  ·  $step of 3', style: Ui.data()),
+              Text(Tx.moveAVaultHereXOf(step), style: Ui.data()),
               const SizedBox(height: 14),
               Text(title, style: Ui.title()),
               const SizedBox(height: 10),
@@ -249,6 +331,10 @@ class _MoveInScreenState extends State<MoveInScreen> {
                 _button('Choose the file', 'move-in-pick', _pick)
               else if (_vaults == null) ...[
                 _field(_code, 'xxxx xxxx xxxx xxxx …', key: 'move-in-code', lines: 2),
+                if (_missing > 0) ...[
+                  _button('Add $_missing storage pieces', 'move-in-add-pieces', _addPieces),
+                  const SizedBox(height: 10),
+                ],
                 _button('Continue', 'move-in-code-ok', _checkCode),
               ] else ...[
                 for (var i = 0; i < n; i++)
@@ -257,7 +343,7 @@ class _MoveInScreenState extends State<MoveInScreen> {
                     child: PinField(
                       key: Key('move-in-pin-$i'),
                       buffer: _pins[i],
-                      hint: i == 0 ? 'PIN for the vault' : (i == 1 ? 'PIN for its decoy' : 'PIN for decoy $i'),
+                      hint: i == 0 ? Tx.pinForTheVault : (i == 1 ? Tx.pinForItsDecoy : Tx.pinForDecoyX(i)),
                       active: _typing == i,
                       onTap: () {
                         FocusScope.of(context).unfocus();

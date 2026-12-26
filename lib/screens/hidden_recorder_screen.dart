@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'camera_screen.dart' show ensurePermission;
 import 'recorder_screen.dart';
+import '../cover/skins.dart';
 import '../theme/ui.dart';
 
 
@@ -232,12 +234,13 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
   String get _assistSubtitle {
     if (!_trigger.assist) {
       return _assist.holder
-          ? 'Off for this vault. The app is still your assistant app; choose another in Android\'s settings.'
-          : 'Uses the phone\'s assistant button (on many phones, a long press on power).';
+          ? Tx.offForThisVaultTheApp
+          : '${_trigger.capture ? 'Records sound only. ' : ''}'
+              'Uses the phone\'s assistant button (on many phones, a long press on power).';
     }
     return _assist.holder
-        ? 'Ready: Video Trimmer is your digital assistant app.'
-        : 'Choose Video Trimmer as the digital assistant app in Android\'s settings.';
+        ? 'Ready: ${Skin.appName} (this app) is your digital assistant app.'
+        : 'Choose ${Skin.appName} (this app) as the digital assistant app in Android\'s settings.';
   }
 
   @override
@@ -250,7 +253,7 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
           tooltip: 'Back',
           onPressed: () => Navigator.pop(context),
         ),
-        title: const Text('Hidden recorder'),
+        title: Text(Tx.hiddenRecorder),
       ),
       body: SafeArea(
         child: ListView(
@@ -263,7 +266,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 icon: _recordingHere ? Icons.fiber_manual_record_rounded : Icons.screen_lock_portrait_outlined,
                 title: _trigger.capture ? 'The volume keys capture' : '${_capitalised(what)} records',
                 detail: _recordingHere
-                    ? (_trigger.capture ? 'Recording now. Volume-up to stop.' : 'Recording now. ${_capitalised(what)} to stop.')
+                    ? (_trigger.capture
+                        ? (_trigger.assist ? 'Recording now. The button that started it stops it.' : 'Recording now. Volume-up to stop.')
+                        : 'Recording now. ${_capitalised(what)} to stop.')
                     : _armedHere
                         ? 'Armed. Works with the screen off.'
                         : 'Off',
@@ -274,7 +279,9 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                 icon: Icons.vibration_rounded,
                 title: 'Buzz to confirm',
                 detail: _trigger.capture
-                    ? 'A tick for a photo, one buzz when a video starts, two when it stops.'
+                    ? (_trigger.assist
+                        ? 'A tick for a photo, one buzz when a video starts, three ticks when sound starts, two buzzes when either stops.'
+                        : 'A tick for a photo, one buzz when a video starts, two when it stops.')
                     : 'One buzz when it starts, two when it stops.',
                 value: _vibrate,
                 onChanged: _busy ? null : _setVibrate,
@@ -324,21 +331,19 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
                     'No place is recorded.'),
               ],
               if (_trigger.usesVolume)
-                _point('Volume', 'With the screen off, press ${_trigger.volumeLabel.toLowerCase()} '
-                    '${_trigger.presses} times quickly (about half a second per press). Do it again to stop. '
-                    'Pressing the other volume button starts the count again. No need to unlock or look at the phone.'),
+                _point('Volume', Tx.withTheScreenOffPressX(_trigger.volumeLabel.toLowerCase(), _trigger.presses)),
               if (_trigger.assist)
                 _point('Assistant button', 'Press whatever opens the assistant on this phone (an assistant key, '
-                    'or holding power or home on many phones) once to start and once to stop. Android shows '
-                    'Video Trimmer as the assistant app in Settings, and the button no longer opens your usual '
+                    'or holding power or home on many phones) once to start and once to stop. '
+                    '${_trigger.capture ? 'It records sound only. During a video it does nothing: the video has the sound. '
+                        'Volume-up while sound records ends that recording and starts a video; volume-down still takes photos. ' : ''}'
+                    'Android shows '
+                    '${Skin.appName} as the assistant app in Settings, and the button no longer opens your usual '
                     'assistant. Volume presses are harder to notice.'),
-              _point('Where it goes', "The audio is encrypted to this vault as it's recorded. The phone can't "
-                  'play it back; it moves into this vault the next time you unlock it. The other vault never sees it.'),
+              _point('Where it goes', Tx.theAudioIsEncryptedToThis),
               _point('Stays armed', 'Until you turn it off, the phone restarts, or Android stops the app. On '
                   "Samsung phones, set the app's battery use to Unrestricted so it isn't stopped."),
-              _point('Unlock soon after', 'Until you unlock this vault, its recordings wait, encrypted, '
-                  "in the app's storage. Nobody can play them, but a forensic examination of the phone could "
-                  "show that recordings exist that the vault you opened can't read."),
+              _point(Tx.unlockSoonAfter, Tx.untilYouUnlockThisVaultIts),
               _point('Android shows it', _trigger.capture
                   ? 'A green dot appears on the screen while the microphone or camera is in use, the system '
                       'lists the app as running, and its privacy log records each use. While armed, the volume '

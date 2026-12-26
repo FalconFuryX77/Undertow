@@ -1,5 +1,7 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
@@ -7,9 +9,12 @@ import '../models/vault_item.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/export_store.dart';
 import '../services/vault_service.dart';
+import '../sync/sealed_mode.dart';
 import '../vault/vault_container.dart';
+import '../vault/vault_index.dart' show IndexEntry;
 import '../viewers/file_kind.dart';
 import '../viewers/vault_media_server.dart';
+import '../viewers/video_sound.dart';
 
 /// Thrown when a file is too large to decrypt into memory for preview.
 class PreviewTooLargeException implements Exception {
@@ -22,6 +27,7 @@ class VaultProvider extends ChangeNotifier {
   final VaultService _vault;
   final Uuid _uuid;
   StreamSubscription<void>? _lockedSub;
+  StreamSubscription<int>? _commitSub;
   bool _disposed = false;
 
   /// Files above this are exported rather than decrypted into RAM.
@@ -40,18 +46,30 @@ class VaultProvider extends ChangeNotifier {
   String _searchQuery = '';
   String get searchQuery => _searchQuery;
 
-  VaultCategory? _selectedCategory;
-  VaultCategory? get selectedCategory => _selectedCategory;
+  ItemKind? _selectedCategory;
+  ItemKind? get selectedCategory => _selectedCategory;
 
   VaultProvider({required VaultService vaultService, Uuid? uuid})
     : _vault = vaultService,
       _uuid = uuid ?? const Uuid() {
     _lockedSub = _vault.onLocked.listen((_) => clearVaultSession());
+    // Sealed mode: a backup in the background seals items away (see
+    // VaultSync._releaseSealed); the list must stop showing them then.
+    _commitSub = _vault.commits.listen((_) => _refreshIfSealedChanged());
+  }
+
+  void _refreshIfSealedChanged() {
+    final s = _vault.session;
+    if (_disposed || s == null || !s.isOpen) return;
+    final sealed = SealedSettings.sealedItems(s);
+    if (sealed.isEmpty && _sealedCount == 0) return;
+    final n = s.entries.where((e) => e.isReleased && sealed.contains(e.item.id)).length;
+    if (n != _sealedCount) _refreshFromSession();
   }
 
   VaultSession get _session {
     final s = _vault.session;
-    if (s == null) throw StateError('vault is locked');
+    if (s == null) throw StateError(Tx.vaultIsLocked);
     return s;
   }
 
@@ -75,21 +93,21 @@ class VaultProvider extends ChangeNotifier {
   }
 
   List<VaultItem> get documents =>
-      _allItems.where((i) => i.category == VaultCategory.document).toList();
+      _allItems.where((i) => i.category == ItemKind.document).toList();
 
   List<VaultItem> get media => _allItems
       .where(
         (i) =>
-            i.category == VaultCategory.image ||
-            i.category == VaultCategory.video,
+            i.category == ItemKind.image ||
+            i.category == ItemKind.video,
       )
       .toList();
 
   List<VaultItem> get notes =>
-      _allItems.where((i) => i.category == VaultCategory.note).toList();
+      _allItems.where((i) => i.category == ItemKind.note).toList();
 
   List<VaultItem> get keySecrets =>
-      _allItems.where((i) => i.category == VaultCategory.keySecret).toList();
+      _allItems.where((i) => i.category == ItemKind.keySecret).toList();
 
   // ─── Session ────────────────────────────────────────────
 
@@ -211,7 +229,7 @@ class VaultProvider extends ChangeNotifier {
                 VaultItem(
                   id: _uuid.v4(),
                   title: name,
-                  category: VaultCategory.image,
+                  category: ItemKind.image,
                   mimeType: 'image/jpeg',
                   fileSizeBytes: r.data.length,
                   createdAt: r.startedAt,
@@ -231,7 +249,7 @@ class VaultProvider extends ChangeNotifier {
               VaultItem(
                 id: _uuid.v4(),
                 title: title,
-                category: VaultCategory.document,
+                category: ItemKind.document,
                 mimeType: mimeForName(title),
                 fileSizeBytes: r.data.length,
                 createdAt: r.startedAt,
@@ -296,7 +314,7 @@ class VaultProvider extends ChangeNotifier {
           VaultItem(
             id: _uuid.v4(),
             title: title,
-            category: VaultCategory.video,
+            category: ItemKind.video,
             mimeType: 'video/mp4',
             fileSizeBytes: video.length,
             createdAt: video.startedAt,
@@ -323,7 +341,7 @@ class VaultProvider extends ChangeNotifier {
     final item = VaultItem(
       id: _uuid.v4(),
       title: 'Photo ${_stamp(now)}.jpg',
-      category: VaultCategory.image,
+      category: ItemKind.image,
       mimeType: 'image/jpeg',
       fileSizeBytes: jpeg.length,
       createdAt: now,
@@ -347,15 +365,24 @@ class VaultProvider extends ChangeNotifier {
   /// After something changed the vault outside this provider (a fetch).
   void refresh() => _refreshFromSession();
 
+  /// Sealed mode: items released while sealed. They are not listed (the
+  /// phone holds nothing of them to show); only their number is.
+  int _sealedCount = 0;
+  int get sealedCount => _sealedCount;
+
   void _refreshFromSession() {
     final s = _vault.session;
-    _allItems = s == null ? [] : s.entries.map((e) => e.item).toList();
+    final sealed = s == null ? const <String>{} : SealedSettings.sealedItems(s);
+    final all = s == null ? const <IndexEntry>[] : s.entries;
+    _allItems = [for (final e in all) if (!(e.isReleased && sealed.contains(e.item.id))) e.item];
+    _sealedCount = all.length - _allItems.length;
     _allItems.sort((a, b) => b.createdAt.compareTo(a.createdAt));
     notifyListeners();
   }
 
   void clearVaultSession() {
     _allItems = [];
+    _sealedCount = 0;
     _searchQuery = '';
     _selectedCategory = null;
     _isLoading = false;
@@ -370,7 +397,7 @@ class VaultProvider extends ChangeNotifier {
   Future<VaultItem> importFile({
     required File sourceFile,
     required String title,
-    required VaultCategory category,
+    required ItemKind category,
     required String mimeType,
     bool deleteOriginal = false,
     List<String> tags = const [],
@@ -441,6 +468,7 @@ class VaultProvider extends ChangeNotifier {
   Future<VaultMediaServer?> openMediaStream(
     VaultItem item, {
     void Function(Object error)? onReadError,
+    void Function(int bytes)? onServed,
   }) async {
     final session = _session;
     final entry = session.entryById(item.id);
@@ -467,9 +495,92 @@ class VaultProvider extends ChangeNotifier {
       length: entry.byteLength,
       contentType: mime,
       extension: dot < 0 ? 'bin' : item.title.substring(dot + 1).toLowerCase(),
-      read: (offset, length) => session.readRange(entry, offset, length),
+      read: (offset, length) {
+        onServed?.call(length);
+        return session.readRange(entry, offset, length);
+      },
       onReadError: onReadError,
     );
+  }
+
+  /// "Save only the audio": puts the sound of [video] in the vault as an
+  /// item of its own (see [VideoSound]); the video is not touched. Says
+  /// whether the sound was [copied] as it is, or had to be converted.
+  ///
+  /// The new item has the video's date and its name, with what the name
+  /// says of the video ([whileLocked]); it carries [whileLockedTag] on too:
+  /// the vault can vouch for the sound no more than for the video.
+  ///
+  /// A lock, or [stop] completing ([SoundStopped]), ends it at once with
+  /// nothing added, unless the new item is already in the vault.
+  Future<({VaultItem item, bool copied})> saveSound(
+    VaultItem video, {
+    void Function(double progress)? onProgress,
+    Future<void>? stop,
+  }) async {
+    final session = _session;
+    final entry = session.entryById(video.id);
+    if (entry == null || entry.fileKey == null) throw NoFileDataException(video.id);
+    final tag = _uuid.v4();
+    Object? ended; // why it was ended from here
+    void end(Object why) {
+      if (ended != null) return;
+      ended = why;
+      unawaited(VideoSound.stop(tag).catchError((Object _) {}));
+    }
+
+    unawaited(stop?.then((_) => end(const SoundStopped())));
+    final locked = _vault.onLocked.listen((_) => end(VaultSession.lockedDuring('import')));
+    VaultMediaServer? server;
+    VideoSound? sound;
+    try {
+      return await _vault.whileBusy(() async {
+        // Most of the work is reading the video through.
+        var served = 0;
+        server = await openMediaStream(entry.item, onReadError: end, onServed: (n) {
+          served += n;
+          onProgress?.call(min(1, served / entry.byteLength) * 0.9);
+        });
+        if (ended != null) throw ended!;
+        final s = sound = await VideoSound.take(server!.uri, tag);
+        await server!.close();
+        final now = DateTime.now();
+        final saved = await session.importStream(
+          s.length,
+          VaultItem(
+            id: _uuid.v4(),
+            title: _soundTitle(entry.item.title),
+            category: ItemKind.document, // as recordings are
+            mimeType: 'audio/mp4',
+            fileSizeBytes: s.length,
+            createdAt: entry.item.createdAt,
+            updatedAt: now,
+            tags: [if (entry.item.tags.contains(whileLockedTag)) whileLockedTag],
+          ),
+          (max) {
+            if (ended != null) throw ended!;
+            return s.read(max);
+          },
+          onProgress: (p) => onProgress?.call(0.9 + p * 0.1),
+        );
+        if (identical(_vault.session, session)) _refreshFromSession();
+        return (item: saved.item, copied: s.copied);
+      });
+    } catch (_) {
+      // What went wrong because it was ended is not the reason.
+      if (ended != null) throw ended!;
+      rethrow;
+    } finally {
+      await locked.cancel();
+      await server?.close();
+      await sound?.close();
+    }
+  }
+
+  /// The video's name with the ending of a sound file.
+  static String _soundTitle(String video) {
+    final base = mimeForName(video).startsWith('video/') ? video.substring(0, video.lastIndexOf('.')) : video;
+    return '${base.trim().isEmpty ? 'Audio' : base}.m4a';
   }
 
   /// Saves new content for a file item (an edited text file). The old copy
@@ -500,6 +611,7 @@ class VaultProvider extends ChangeNotifier {
       title: item.title,
       at: DateTime.now(),
       size: entry.byteLength,
+      item: item.id,
     );
     await _vault.whileBusy(() => session.exportTo(
           entry,
@@ -533,7 +645,7 @@ class VaultProvider extends ChangeNotifier {
     String? id,
     required String title,
     required String content,
-    VaultCategory category = VaultCategory.note,
+    ItemKind category = ItemKind.note,
     List<String> tags = const [],
   }) async {
     final now = DateTime.now();
@@ -561,7 +673,7 @@ class VaultProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setCategoryFilter(VaultCategory? category) {
+  void setCategoryFilter(ItemKind? category) {
     _selectedCategory = category;
     notifyListeners();
   }
@@ -581,6 +693,7 @@ class VaultProvider extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _lockedSub?.cancel();
+    _commitSub?.cancel();
     super.dispose();
   }
 }

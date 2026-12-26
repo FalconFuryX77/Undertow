@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -40,7 +41,7 @@ class PhoneFacts {
     return PhoneFacts(
       screenLock: m['screenLock'] == true,
       keyLevel: (m['keyLevel'] as String?) ?? 'unknown',
-      unlockedOnly: m['unlockedOnly'] == true,
+      unlockedOnly: m[Tx.unlockedonly] == true,
       accessibility: [for (final a in (m['accessibility'] as List? ?? const [])) '$a'],
       keyboard: kb['name'] as String?,
       keyboardIsSystem: kb['system'] as bool?,
@@ -63,7 +64,7 @@ class PhoneFacts {
 ///
 /// The cover app itself never sets it, so it behaves like a normal app.
 class SecurityChannelService {
-  static const MethodChannel _channel = MethodChannel('com.example.secretvault/security');
+  static const MethodChannel _channel = MethodChannel('app.media/window');
 
   static int _holders = 0;
   static bool _vaultOpen = false;
@@ -154,6 +155,15 @@ class SecurityChannelService {
     }
   }
 
+  /// Asks Android (13 and later) to allow this app's notifications: for
+  /// the opt-in notice about erase orders. Nothing to ask elsewhere.
+  static Future<void> askNotifications() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod('askNotifications');
+    } catch (_) {}
+  }
+
   /// What the "This phone" panel shows, read from the system now (see
   /// PhoneInfo.kt). Null where unavailable (not Android).
   static Future<PhoneFacts?> phoneInfo() async {
@@ -165,6 +175,16 @@ class SecurityChannelService {
   /// Keeps the screen on while a video plays. Audio doesn't: when the
   /// screen goes off the app is backgrounded, the vault locks and playback
   /// stops, which is the point.
+  /// Free space on the phone's internal storage, in bytes; null if unknown.
+  static Future<int?> freeBytes() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
+      return (m?['free'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> setKeepScreenOn(bool on) async {
     if (!Platform.isAndroid) return;
     try {

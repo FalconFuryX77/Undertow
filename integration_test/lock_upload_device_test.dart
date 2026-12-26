@@ -11,6 +11,7 @@
 //      Home (a lock in the background, which ends the process) mid-upload;
 //   1  (started by the script only once the queue on disk is empty) unlock
 //      and back up: everything must already be on the server.
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -21,7 +22,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/config/features.dart';
 import 'package:gesture_unlock/main.dart' as app;
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/sync/auto_backup.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:integration_test/integration_test.dart';
@@ -93,10 +96,28 @@ void main() {
       await t.tap(find.text('Create vault'));
       await waitFor(t, find.byTooltip('Lock'));
       await idle(t, const Duration(seconds: 1));
+      // What follows (connect, 24 MB in, two backups, the job getting
+      // part-way) is the app working with nobody touching the screen. On a
+      // busy PC it took longer than the 30 s idle lock, which locked the
+      // vault mid-backup ("vault is locked"): the vault is held open, as a
+      // long task in the app does, until the script presses Home.
+      final busy = Completer<void>();
+      unawaited(Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false)
+          .holdingInactivityLock(() => busy.future));
 
       final s = vaults(t).session!;
       final sync = VaultSync(retry: fast);
-      await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: 'dev-invite');
+      // The open app backs up by itself a few seconds after a change. On a
+      // slow device it had sent the files below before this test could queue
+      // them: only what is asked for here is sent.
+      await s.putExtra(AutoBackup.enabledKey, false);
+      try {
+        await sync.connect(s, server: server, recoverySecret: VaultSync.newRecoverySecret(), invite: 'dev-invite');
+      } catch (e) {
+        // Said in the log the script reads, or it only sees "nothing was queued".
+        say('FAIL: could not connect to $server: $e');
+        rethrow;
+      }
       await sync.backupAll(s);
       if ((await sync.queueStatus(s)) == null) say('FAIL: the upload queue was not set up');
       final real = Map<String, dynamic>.from(s.extras['sync.config'] as Map);
@@ -109,7 +130,7 @@ void main() {
         final now = DateTime.now();
         await s.importBytes(
           data,
-          VaultItem(id: 'big$i', title: 'big$i.bin', category: VaultCategory.document, mimeType: 'application/octet-stream',
+          VaultItem(id: 'big$i', title: 'big$i.bin', category: ItemKind.document, mimeType: 'application/octet-stream',
               fileSizeBytes: data.length, createdAt: now, updatedAt: now),
         );
       }
@@ -133,6 +154,7 @@ void main() {
         left = (await outbox.status()).count;
       }
       await phaseF.writeAsString('1');
+      busy.complete();
       say('phase0 uploading remaining=$left of $total pid=$pid');
       // The script presses Home now: the vault locks and the process ends.
       await idle(t, const Duration(seconds: 30));
@@ -145,17 +167,26 @@ void main() {
     await waitFor(t, find.byKey(const Key('cover-title')));
     final st = await outbox.status();
     say('phase1 cover queue count=${st.count}');
-    for (var i = 0; i < 3; i++) {
-      await t.tap(find.byKey(const Key('cover-title')));
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      await t.pump();
+    // Three taps open the PIN screen only if they are quick, and a slow
+    // device can take longer than that to draw what comes between them: tap
+    // again, as a person would.
+    for (var tries = 0; tries < 10 && find.text('Unlock').evaluate().isEmpty; tries++) {
+      for (var i = 0; i < 3; i++) {
+        await t.tap(find.byKey(const Key('cover-title')));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await idle(t, const Duration(seconds: 3));
     }
     await waitFor(t, find.text('Unlock'));
     await typePin(t, pin);
     await t.tap(find.text('Unlock'));
     await waitFor(t, find.byTooltip('Lock'));
     final s = vaults(t).session!;
-    final settled = await VaultSync(retry: fast).backupAll(s);
+    // Held open here too: sending again what the queue lost takes longer than
+    // the 30 s idle lock. The lock would cut it off and start this phase
+    // over, and only what was then still missing would be reported.
+    final settled = await Provider.of<UnlockProvider>(t.element(find.byType(Scaffold).first), listen: false)
+        .holdingInactivityLock(() => VaultSync(retry: fast).backupAll(s));
     say('phase1 backup uploaded=${settled.uploaded} unchanged=${settled.unchanged} queued=${settled.queued}');
     if (settled.uploaded != 0 || settled.queued != 0) say('FAIL: something was missing from the server');
     if (settled.unchanged < files) say('FAIL: expected at least $files items on the server, found ${settled.unchanged}');

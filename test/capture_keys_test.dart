@@ -85,14 +85,14 @@ void main() {
     rec = FakeCameraRecorder();
     VaultRecorder.debugAvailable = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('app.vault/recorder'), rec.handle);
+        .setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     await vault.create(pin: pb(pin), initialChunks: 48);
   });
 
   tearDown(() async {
     VaultRecorder.debugAvailable = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('app.vault/recorder'), null);
+        .setMockMethodCallHandler(const MethodChannel('app.media/rec'), null);
     await vault.lock();
     provider.dispose();
     await tmp.delete(recursive: true);
@@ -110,7 +110,7 @@ void main() {
     expect(items, hasLength(1));
     final photo = items.single;
     expect(photo.title, 'Photo 2026-12-05 14.03.09 (while locked).jpg');
-    expect(photo.category, VaultCategory.image);
+    expect(photo.category, ItemKind.image);
     expect(photo.mimeType, 'image/jpeg');
     expect(photo.tags, containsAll(<String>['camera', 'while-locked']));
     expect(photo.tags, isNot(contains('recording')));

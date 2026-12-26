@@ -141,7 +141,7 @@ void main() {
     VaultItem meta(String title) => VaultItem(
           id: title,
           title: title,
-          category: VaultCategory.document,
+          category: ItemKind.document,
           mimeType: mimeForName(title),
           fileSizeBytes: 0,
           createdAt: DateTime.now(),

@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -6,6 +7,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import 'pdf_sandbox.dart';
 import '../theme/ui.dart';
@@ -128,8 +130,7 @@ class _PdfViewState extends State<PdfView> {
             : 'PDF viewing is available on Android.',
         PdfProblem.password => 'This PDF is password-protected.',
         PdfProblem.broken => 'This PDF could not be read. It may be damaged.',
-        PdfProblem.crashed => 'This PDF crashed the isolated renderer. It may be damaged or deliberately '
-            'malformed. It was kept away from your vault.',
+        PdfProblem.crashed => Tx.thisPdfCrashedTheIsolatedRenderer,
         PdfProblem.failed => 'This PDF could not be opened.',
       };
 
@@ -441,7 +442,8 @@ class _PdfViewState extends State<PdfView> {
 
   void _zoom(int i) {
     final s = _pages![i];
-    Navigator.of(context).push(
+    pushVaultRoute(
+      context,
       MaterialPageRoute<void>(builder: (_) => _ZoomedPage(page: i, size: s, total: _pages!.length)),
     );
   }

@@ -1,10 +1,14 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
+import '../sync/sealed_mode.dart';
+import '../sync/vault_sync.dart';
 import '../util/format.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
@@ -18,6 +22,7 @@ import '../viewers/text_file_view.dart';
 import '../services/vault_service.dart';
 import 'export_dialog.dart';
 import 'fetch_dialog.dart';
+import 'save_sound_dialog.dart';
 import '../theme/ui.dart';
 
 /// Opens a vault file inside the app: no other app is ever involved, and
@@ -127,15 +132,33 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _exportFile() async {
     // An export is of the full size: fetched first.
     if (_released) {
-      if (!await _askFetchFirst('Export needs the full size, which is in the backup. Fetch it first?') || !mounted) return;
+      if (!await _askFetchFirst(Tx.exportNeedsTheFullSizeWhich) || !mounted) return;
       await _fetch();
       if (!mounted || _released) return;
     }
     await exportWithConfirmation(context, _currentItem);
   }
 
+  Future<void> _saveSound() async {
+    if (_released) {
+      final s = context.read<VaultService>().session;
+      if (s != null && SealedSettings.isSealedItem(s, _currentItem.id)) {
+        // Nothing here can read it, or fetch it.
+        sayInVault(
+          context,
+          SnackBar(duration: const Duration(seconds: 8), content: Text(VaultSync.sealedFetchMessage)),
+        );
+        return;
+      }
+      if (!await _askFetchFirst(Tx.soundNeedsTheFullSize) || !mounted) return;
+      await _fetch();
+      if (!mounted || _released) return;
+    }
+    await saveOnlyTheAudio(context, _currentItem);
+  }
+
   Future<bool> _askFetchFirst(String why) async =>
-      await showDialog<bool>(
+      await showVaultDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           key: const Key('fetch-first'),
@@ -150,7 +173,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   Future<void> _renameFile() async {
     final controller = TextEditingController(text: _currentItem.title);
-    final newName = await showDialog<String>(
+    final newName = await showVaultDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -213,7 +236,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _deleteAndExit() async {
     if (!await confirmShred(context, _currentItem.title, releasedOnly: _released) || !mounted) return;
     await context.read<VaultProvider>().deleteItem(_currentItem);
-    if (mounted) Navigator.pop(context);
+    if (mounted) popVaultRoute(context);
   }
 
   @override
@@ -253,9 +276,18 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.delete_outline_rounded, size: 21),
-            tooltip: 'Shred',
+            tooltip: Tx.shred,
             onPressed: _deleteAndExit,
           ),
+          if (_kind == ViewerKind.video)
+            PopupMenuButton<void>(
+              key: const Key('viewer-more'),
+              icon: const Icon(Icons.more_horiz_rounded, size: 21),
+              tooltip: 'More',
+              itemBuilder: (_) => [
+                PopupMenuItem(key: const Key('save-sound'), onTap: _saveSound, child: Text(Tx.saveOnlyTheAudio)),
+              ],
+            ),
           const SizedBox(width: 4),
         ],
       ),
@@ -336,7 +368,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         const SizedBox(width: 10),
         Expanded(
           child: Text(
-            s == null ? 'Full size is in the backup.' : fetchPrompt(s),
+            s == null ? Tx.fullSizeIsInTheBackup2 : fetchPrompt(s),
             key: const Key('released-text'),
             style: Ui.detail(),
           ),
@@ -375,7 +407,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              '${formatBytes(bytes.length)} · stored encrypted',
+              Tx.xStoredEncrypted(formatBytes(bytes.length)),
               style: AppFonts.ui(fontSize: 12, color: Ui.ink2),
             ),
             const SizedBox(height: 16),

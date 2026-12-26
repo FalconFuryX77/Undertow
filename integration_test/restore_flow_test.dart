@@ -48,7 +48,7 @@ void main() {
       VaultItem(
         id: 'photo-1',
         title: 'Checkpoint.jpg',
-        category: VaultCategory.image,
+        category: ItemKind.image,
         mimeType: 'image/jpeg',
         fileSizeBytes: photo.length,
         createdAt: now,
@@ -58,7 +58,7 @@ void main() {
     await s.upsertItem(VaultItem(
       id: 'note-1',
       title: 'Contacts',
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: now,

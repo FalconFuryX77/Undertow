@@ -26,7 +26,7 @@ val keyProps = Properties().apply {
 }
 
 android {
-    namespace = "com.example.gesture_unlock"
+    namespace = "com.videotrimmer.local"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -75,6 +75,28 @@ flutter {
     source = "../.."
 }
 
+// The storage shells (docs/SHELLS_DESIGN.md §6), built by :shell with the
+// same signing as this build type, copied into this app's assets as
+// packs/s<N>.apk. Profile builds are signed like debug ones, so they get
+// the debug shells.
+val shellCount = 10
+for ((type, shellType) in listOf("debug" to "Debug", "profile" to "Debug", "release" to "Release")) {
+    val cap = type.replaceFirstChar { it.uppercase() }
+    val out = layout.buildDirectory.dir("generated/shellAssets/$type")
+    val copy = tasks.register<Copy>("copyShells$cap") {
+        for (i in 0 until shellCount) dependsOn(":shell:assembleS$i$shellType")
+        for (i in 0 until shellCount) {
+            from(rootProject.layout.buildDirectory.dir("shell/outputs/apk/s$i/${shellType.lowercase()}")) {
+                include("*.apk")
+                rename { "s$i.apk" }
+            }
+        }
+        into(out.map { it.dir("packs") })
+    }
+    android.sourceSets.findByName(type)?.assets?.srcDir(out)
+    tasks.matching { it.name == "merge${cap}Assets" || it.name == "generate${cap}Assets" }.configureEach { dependsOn(copy) }
+}
+
 dependencies {
     // Backup previews: transcodes vault video and audio to small copies
     // (PreviewMaker). Same Media3 version as the video player plugin's.
@@ -85,4 +107,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.1")
     // Rules that need no phone (CaptureKeys): cd android && ./gradlew :app:testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
+    // org.json as on the phone (Android's own is a stub in JVM tests): OrderNoticeTest.
+    testImplementation("org.json:json:20240303")
 }

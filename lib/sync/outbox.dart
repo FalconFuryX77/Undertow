@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -106,7 +107,7 @@ abstract class Outbox {
 }
 
 class PlatformOutbox implements Outbox {
-  static const MethodChannel _ch = MethodChannel('app.vault/outbox');
+  static const MethodChannel _ch = MethodChannel('app.media/sync');
   const PlatformOutbox();
 
   @override
@@ -406,7 +407,7 @@ class MemoryOutbox implements Outbox {
       orderId: o.orderId,
     );
     await api.sendReceipt(o.orderId, r.bytes);
-    return 'erased';
+    return Tx.erased;
   }
 
   static bool _same(Uint8List a, Uint8List b) {

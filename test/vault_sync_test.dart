@@ -31,7 +31,7 @@ Uint8List noise(int n, int seed) {
   return Uint8List.fromList(List.generate(n, (_) => r.nextInt(256)));
 }
 
-VaultItem fileItem(String id, String title, String mime, VaultCategory category) => VaultItem(
+VaultItem fileItem(String id, String title, String mime, ItemKind category) => VaultItem(
       id: id,
       title: title,
       category: category,
@@ -64,7 +64,7 @@ void main() {
       final s = await newVault();
       final data = noise(3 * 65508 + 4321, 3);
       final src = File('${tmp.path}/a.bin')..writeAsBytesSync(data);
-      final entry = await s.importFile(src, fileItem('a', 'a.bin', 'application/octet-stream', VaultCategory.document));
+      final entry = await s.importFile(src, fileItem('a', 'a.bin', 'application/octet-stream', ItemKind.document));
       for (final (off, len) in [
         (0, 1),
         (0, 65508),
@@ -168,15 +168,15 @@ void main() {
       final photo = noise(300000, 12);
       await session.importFile(
         File('${tmp.path}/v.mp4')..writeAsBytesSync(video),
-        fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video),
+        fileItem('vid', 'clip.mp4', 'video/mp4', ItemKind.video),
       );
       await session.importFile(
         File('${tmp.path}/p.jpg')..writeAsBytesSync(photo),
-        fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image),
+        fileItem('pic', 'photo.jpg', 'image/jpeg', ItemKind.image),
       );
       const noteText = 'Met the source at the bridge. PLAINTEXTMARKER. ';
       await session.upsertItem(
-        fileItem('note', 'Checkpoint notes', 'text/plain', VaultCategory.note).copyWith(content: noteText * 200),
+        fileItem('note', 'Checkpoint notes', 'text/plain', ItemKind.note).copyWith(content: noteText * 200),
       );
       // The plaintext imports are gone; the vault is the only copy.
       File('${tmp.path}/v.mp4').deleteSync();
@@ -272,14 +272,14 @@ void main() {
         final sync = VaultSync();
         await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret(), tor: true);
         expect(VaultSync.usesTor(s), isTrue);
-        await s.upsertItem(fileItem('t1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'via tor'));
+        await s.upsertItem(fileItem('t1', 'One', 'text/plain', ItemKind.note).copyWith(content: 'via tor'));
         final r = await sync.backupAll(s);
         expect(r.uploaded, 1);
         expect(seen.where((l) => l.contains('/v1/accounts')), isNotEmpty, reason: 'account created through the proxy');
         expect(seen.where((l) => l.contains('/v1/log')), isNotEmpty, reason: 'backup went through the proxy');
         final before = seen.length;
         await sync.setTor(s, false);
-        await s.upsertItem(fileItem('t2', 'Two', 'text/plain', VaultCategory.note).copyWith(content: 'direct'));
+        await s.upsertItem(fileItem('t2', 'Two', 'text/plain', ItemKind.note).copyWith(content: 'direct'));
         await sync.backupAll(s);
         expect(seen.length, before, reason: 'switched off: straight to the server');
         await s.close();
@@ -312,7 +312,7 @@ void main() {
         await sync.connect(s, server: address, recoverySecret: VaultSync.newRecoverySecret());
         expect(VaultSync.isPinned(s), isTrue);
         expect(VaultSync.displayAddress(sync.status(s).server!), 'https://127.0.0.1:${door.port}/');
-        await s.upsertItem(fileItem('n1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
+        await s.upsertItem(fileItem('n1', 'One', 'text/plain', ItemKind.note).copyWith(content: 'one'));
         expect((await sync.backupAll(s)).uploaded, 1);
         expect(right.seen, isNotEmpty);
         // The locked phone's sender is armed with the server (no pin in
@@ -323,7 +323,7 @@ void main() {
         // The attack: someone in the way presents a certificate for the
         // same address, from a CA, with another key.
         door.target = impostor.port;
-        await s.upsertItem(fileItem('n2', 'Two', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
+        await s.upsertItem(fileItem('n2', 'Two', 'text/plain', ItemKind.note).copyWith(content: 'two'));
         Object? error;
         try {
           await sync.backupAll(s);
@@ -431,7 +431,7 @@ void main() {
         VaultSync.orbot = const StandInOrbot(decision: 'notRunning');
         expect(await VaultSync.findTor(), contains("isn't running"));
         await sync.setTor(s, true);
-        await s.upsertItem(fileItem('p1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+        await s.upsertItem(fileItem('p1', 'One', 'text/plain', ItemKind.note).copyWith(content: 'x'));
         await expectLater(sync.backupAll(s), throwsA(isA<SocketException>()));
         expect(squatter, isEmpty);
         // Orbot answers with its port and signing key: that key is kept.
@@ -472,7 +472,7 @@ void main() {
         afterUnlock: const Duration(milliseconds: 300),
       );
       var s = await vaults.create(pin: pb('482913'), initialChunks: 64);
-      await s.upsertItem(fileItem('n1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
+      await s.upsertItem(fileItem('n1', 'One', 'text/plain', ItemKind.note).copyWith(content: 'one'));
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       await vaults.lock();
 
@@ -492,7 +492,7 @@ void main() {
       s = (await vaults.unlockWithPin(pb('482913')))!;
       await until(() async => await backedUp() == 1, 'the backup after unlocking');
       await until(() async => !auto.state.value.running, 'the run to finish');
-      await s.upsertItem(fileItem('n2', 'Two', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
+      await s.upsertItem(fileItem('n2', 'Two', 'text/plain', ItemKind.note).copyWith(content: 'two'));
       await until(() async => await backedUp() == 2, 'the backup after a change');
       // Its own journal saves are commits too, but they don't start runs.
       await until(() async => !auto.state.value.running, 'the run to finish');
@@ -501,7 +501,7 @@ void main() {
       expect(auto.state.value.nextAttempt, isNull);
       // Switched off: changes stay local.
       await auto.setEnabled(s, false);
-      await s.upsertItem(fileItem('n3', 'Three', 'text/plain', VaultCategory.note).copyWith(content: '3'));
+      await s.upsertItem(fileItem('n3', 'Three', 'text/plain', ItemKind.note).copyWith(content: '3'));
       await Future<void>.delayed(const Duration(seconds: 1));
       expect(await backedUp(), 2);
       await vaults.lock();
@@ -532,14 +532,14 @@ void main() {
 
       auto.attach(s);
       await Future<void>.delayed(const Duration(seconds: 1));
-      await s.upsertItem(fileItem('q1', 'Quick', 'text/plain', VaultCategory.note).copyWith(content: 'q'));
+      await s.upsertItem(fileItem('q1', 'Quick', 'text/plain', ItemKind.note).copyWith(content: 'q'));
       for (var i = 0; i < 50 && await backedUp() < 1; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(await backedUp(), 1, reason: 'sent within seconds, not 10 minutes');
       // With locked upload off, the usual (here: 10 minute) wait applies.
       await sync.setLockedUpload(s, false);
-      await s.upsertItem(fileItem('q2', 'Slow', 'text/plain', VaultCategory.note).copyWith(content: 's'));
+      await s.upsertItem(fileItem('q2', 'Slow', 'text/plain', ItemKind.note).copyWith(content: 's'));
       await Future<void>.delayed(const Duration(seconds: 2));
       expect(await backedUp(), 1);
       await vaults.lock();
@@ -553,8 +553,8 @@ void main() {
       }
       final a = await newVault();
       final video = noise(1500000, 21);
-      await a.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video));
-      await a.upsertItem(fileItem('note', 'Notes', 'text/plain', VaultCategory.note).copyWith(content: 'meet at 6'));
+      await a.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', ItemKind.video));
+      await a.upsertItem(fileItem('note', 'Notes', 'text/plain', ItemKind.note).copyWith(content: 'meet at 6'));
       final sync = VaultSync();
       final rs = VaultSync.newRecoverySecret();
       final code = await sync.connect(a, server: serverUrl.toString(), recoverySecret: rs);
@@ -589,7 +589,7 @@ void main() {
       await expectLater(sync.revoke(b, VaultSync.newRecoverySecret(), [aDevice.id]), throwsA(isA<SyncSetupException>()));
       await sync.revoke(b, rs, [aDevice.id]);
       expect((await sync.devices(b)).firstWhere((d) => d.id == aDevice.id).revoked, isNotNull);
-      await a.upsertItem(fileItem('n2', 'More', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+      await a.upsertItem(fileItem('n2', 'More', 'text/plain', ItemKind.note).copyWith(content: 'x'));
       await expectLater(sync.backupAll(a), throwsA(isA<PhoneRefusedException>().having((e) => e.restricted, 'restricted', false)),
           reason: 'the taken phone can no longer back up, and is told it was revoked (Stage 4d)');
 
@@ -618,9 +618,9 @@ void main() {
         return;
       }
       final s = await newVault();
-      await s.upsertItem(fileItem('note', 'Plan', 'text/plain', VaultCategory.note).copyWith(content: 'first draft'));
+      await s.upsertItem(fileItem('note', 'Plan', 'text/plain', ItemKind.note).copyWith(content: 'first draft'));
       final photo = noise(200000, 31);
-      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
       final sync = VaultSync();
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
@@ -677,8 +677,8 @@ void main() {
       }
       final s = await newVault();
       final video = noise(500000, 41);
-      await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video));
-      await s.upsertItem(fileItem('note', 'Notes', 'text/plain', VaultCategory.note).copyWith(content: 'hi'));
+      await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', ItemKind.video));
+      await s.upsertItem(fileItem('note', 'Notes', 'text/plain', ItemKind.note).copyWith(content: 'hi'));
       final fake = _FakePreviews()..free = false;
       final sync = VaultSync(previews: fake);
       final rs = VaultSync.newRecoverySecret();
@@ -749,8 +749,8 @@ void main() {
 
       // No connection: the new items go into the queue, sealed.
       final photo = noise(300000, 51);
-      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
-      await s.upsertItem(fileItem('note', 'Notes', 'text/plain', VaultCategory.note).copyWith(content: 'gate at 6'));
+      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
+      await s.upsertItem(fileItem('note', 'Notes', 'text/plain', ItemKind.note).copyWith(content: 'gate at 6'));
       await offline(s);
       final q = await sync.backupAll(s);
       expect(q.queued, 2);
@@ -783,7 +783,7 @@ void main() {
       expect(VaultSync.hasStopCode(s), isTrue);
       expect((await outbox.status()).hasStopCode, isTrue);
       final token = outbox.state!['token'] as String;
-      await s.upsertItem(fileItem('n2', 'More', 'text/plain', VaultCategory.note).copyWith(content: 'later'));
+      await s.upsertItem(fileItem('n2', 'More', 'text/plain', ItemKind.note).copyWith(content: 'later'));
       await offline(s);
       expect((await sync.backupAll(s)).queued, 1);
       await s.close();
@@ -823,7 +823,7 @@ void main() {
 
       // Known offline: straight into the queue, nothing tried on the
       // network; the next online backup sends the queue itself.
-      await s.upsertItem(fileItem('n3', 'Third', 'text/plain', VaultCategory.note).copyWith(content: 'q3'));
+      await s.upsertItem(fileItem('n3', 'Third', 'text/plain', ItemKind.note).copyWith(content: 'q3'));
       expect((await sync.backupAll(s, offline: true)).queued, 1);
       expect(outbox.queue, isNotEmpty);
       final drained = await sync.backupAll(s);
@@ -848,7 +848,7 @@ void main() {
       // The queue belongs to the vault that was open last. With something
       // of this vault's waiting in it, another vault is opened: the queue,
       // its login and its stop code are gone at once, with no network.
-      await s.upsertItem(fileItem('n4', 'Fourth', 'text/plain', VaultCategory.note).copyWith(content: 'q4'));
+      await s.upsertItem(fileItem('n4', 'Fourth', 'text/plain', ItemKind.note).copyWith(content: 'q4'));
       expect((await sync.backupAll(s, offline: true)).queued, 1);
       final token3 = outbox.state!['token'] as String;
       final d = await VaultContainer.create(File('${tmp.path}/c3.bin'), crypto, pin: pb('333444'), initialChunks: 64);
@@ -863,7 +863,7 @@ void main() {
       expect(await sync.queueStatus(d), isNotNull);
       expect(await sync.queueStatus(s), isNull);
       final realD = Map<String, dynamic>.from(d.extras['sync.config'] as Map);
-      await d.upsertItem(fileItem('dn', 'Decoy', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+      await d.upsertItem(fileItem('dn', 'Decoy', 'text/plain', ItemKind.note).copyWith(content: 'x'));
       await d.putExtra('sync.config', {...realD, 'server': 'http://127.0.0.1:1'});
       expect((await sync.backupAll(d)).queued, 1);
 
@@ -900,7 +900,7 @@ void main() {
 
       // A full queue: what doesn't fit waits for the next unlock.
       outbox.cap = 2000;
-      await s.importBytes(noise(200000, 52), fileItem('big', 'big.bin', 'application/octet-stream', VaultCategory.document));
+      await s.importBytes(noise(200000, 52), fileItem('big', 'big.bin', 'application/octet-stream', ItemKind.document));
       await offline(s);
       final full = await sync.backupAll(s);
       expect(full.queued, 0);
@@ -919,7 +919,7 @@ void main() {
       final s = await newVault();
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
-      await s.upsertItem(fileItem('n1', 'First', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
+      await s.upsertItem(fileItem('n1', 'First', 'text/plain', ItemKind.note).copyWith(content: 'one'));
       await sync.backupAll(s);
 
       // Someone holding the phone's upload-only login adds a record that
@@ -936,7 +936,7 @@ void main() {
       thief.close();
 
       // The phone goes on backing up, and a new phone restores all of it.
-      await s.upsertItem(fileItem('n2', 'Second', 'text/plain', VaultCategory.note).copyWith(content: 'two'));
+      await s.upsertItem(fileItem('n2', 'Second', 'text/plain', ItemKind.note).copyWith(content: 'two'));
       await sync.backupAll(s);
       final b = await VaultContainer.create(File('${tmp.path}/junk.bin'), crypto, pin: pb('777888'), initialChunks: 64);
       final r = await VaultSync(outbox: MemoryOutbox()).recoverInto(b, server: serverUrl.toString(), recoverySecret: rs);
@@ -972,7 +972,7 @@ void main() {
       final s = await newVault();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       for (var i = 0; i < 3; i++) {
-        await s.upsertItem(fileItem('n$i', 'Note $i', 'text/plain', VaultCategory.note).copyWith(content: 'n$i'));
+        await s.upsertItem(fileItem('n$i', 'Note $i', 'text/plain', ItemKind.note).copyWith(content: 'n$i'));
         await sync.backupAll(s);
       }
       final account = sync.status(s).account!;
@@ -984,7 +984,7 @@ void main() {
       await serverSql('delete from log where account_id=? and seq=(select max(seq) from log where account_id=?)',
           [account, account]);
       await serverSql('update devices set last_counter=last_counter-1 where account_id=?', [account]);
-      await s.upsertItem(fileItem('n3', 'Note 3', 'text/plain', VaultCategory.note).copyWith(content: 'n3'));
+      await s.upsertItem(fileItem('n3', 'Note 3', 'text/plain', ItemKind.note).copyWith(content: 'n3'));
       final e = await sync.backupAll(s).then<Object?>((_) => null, onError: (Object e) => e);
       expect(e, isA<SyncSetupException>());
       expect((e as SyncSetupException).message, contains('older or changed history'));
@@ -1010,7 +1010,7 @@ void main() {
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
       final photo = noise(200000, 81);
-      final e = await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+      final e = await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
       expect((await sync.backupAll(s)).uploaded, 1);
       final old = sync.status(s).account!;
       // Its key goes (a damaged index). Unchanged otherwise, it is still the
@@ -1022,7 +1022,7 @@ void main() {
       // never sent.
       await s.debugPutEntry(IndexEntry(item: e.item.copyWith(title: 'renamed.jpg'), byteLength: e.byteLength));
       await s.debugPutEntry(
-          IndexEntry(item: fileItem('gone', 'gone.mp4', 'video/mp4', VaultCategory.video), byteLength: 5000));
+          IndexEntry(item: fileItem('gone', 'gone.mp4', 'video/mp4', ItemKind.video), byteLength: 5000));
       expect(s.entryById('pic')!.missingFileData, isTrue);
 
       final r = await sync.backupAll(s);
@@ -1101,8 +1101,8 @@ void main() {
       var s = await newVault();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
       final a = noise(400000, 93), b = noise(300000, 94);
-      await s.importBytes(a, fileItem('a', 'a.mp4', 'video/mp4', VaultCategory.video));
-      await s.importBytes(b, fileItem('b', 'b.mp4', 'video/mp4', VaultCategory.video));
+      await s.importBytes(a, fileItem('a', 'a.mp4', 'video/mp4', ItemKind.video));
+      await s.importBytes(b, fileItem('b', 'b.mp4', 'video/mp4', ItemKind.video));
       await sync.backupAll(s);
       for (final id in ['a', 'b']) {
         final (proof, macKey) = await releaseProof(s, id);
@@ -1160,7 +1160,7 @@ void main() {
       final s = await newVault();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       final video = noise(300000, 91);
-      await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', VaultCategory.video));
+      await s.importBytes(video, fileItem('vid', 'clip.mp4', 'video/mp4', ItemKind.video));
       expect((await sync.backupAll(s)).uploaded, 1);
       final (proof, macKey) = await releaseProof(s, 'vid');
       final r = await s.release('vid', proof, macKey: macKey, preview: KeptCopy.bytes(noise(5000, 92), 'video/mp4'));
@@ -1210,7 +1210,7 @@ void main() {
       final s = await newVault();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: VaultSync.newRecoverySecret());
       for (var i = 0; i < 3; i++) {
-        await s.upsertItem(fileItem('n$i', 'Note $i', 'text/plain', VaultCategory.note).copyWith(content: 'n$i'));
+        await s.upsertItem(fileItem('n$i', 'Note $i', 'text/plain', ItemKind.note).copyWith(content: 'n$i'));
         await sync.backupAll(s);
       }
       expect(await sync.queueStatus(s), isNotNull, reason: 'the locked queue is armed');
@@ -1222,7 +1222,7 @@ void main() {
       await serverSql('delete from log where account_id=? and seq=(select max(seq) from log where account_id=?)',
           [account, account]);
       await serverSql('update devices set last_counter=last_counter-1 where account_id=?', [account]);
-      await s.upsertItem(fileItem('n3', 'Note 3', 'text/plain', VaultCategory.note).copyWith(content: 'n3'));
+      await s.upsertItem(fileItem('n3', 'Note 3', 'text/plain', ItemKind.note).copyWith(content: 'n3'));
       await expectLater(sync.backupAll(s), throwsA(isA<SyncSetupException>()));
       expect(VaultSync.alarms(s).map((a) => a.kind), ['rollback']);
 
@@ -1264,7 +1264,7 @@ void main() {
       final account = sync.status(s).account!;
       final real = Map<String, dynamic>.from(s.extras['sync.config'] as Map);
       final photo = noise(250000, 61);
-      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+      await s.importBytes(photo, fileItem('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
       await s.putExtra('sync.config', {...real, 'server': 'http://127.0.0.1:1'});
       expect((await sync.backupAll(s)).queued, 1);
       // Whoever holds the upload login, and sees the queue's piece names,
@@ -1302,13 +1302,13 @@ void main() {
       final a = await newVault();
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(a, server: serverUrl.toString(), recoverySecret: rs);
-      await a.upsertItem(fileItem('keep', 'Keep', 'text/plain', VaultCategory.note).copyWith(content: 'mine'));
+      await a.upsertItem(fileItem('keep', 'Keep', 'text/plain', ItemKind.note).copyWith(content: 'mine'));
       await sync.backupAll(a);
       // Another phone of the account (later taken) deletes it and plants one.
       final b = await VaultContainer.create(File('${tmp.path}/taken.bin'), crypto, pin: pb('343434'), initialChunks: 64);
       await sync.recoverInto(b, server: serverUrl.toString(), recoverySecret: rs);
       await b.delete('keep');
-      await b.upsertItem(fileItem('planted', 'Planted', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+      await b.upsertItem(fileItem('planted', 'Planted', 'text/plain', ItemKind.note).copyWith(content: 'x'));
       await sync.backupAll(b);
       final bDevice = sync.status(b).account == null ? '' : SyncIdentity.fromJson(Map<String, dynamic>.from((b.extras['sync.config'] as Map)['identity'] as Map)).device;
       await sync.revoke(a, rs, [bDevice]);
@@ -1343,15 +1343,15 @@ void main() {
       final s = await newVault();
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
-      await s.upsertItem(fileItem('n1', 'One', 'text/plain', VaultCategory.note).copyWith(content: 'one'));
-      await s.importBytes(noise(150000, 71), fileItem('v1', 'clip.mp4', 'video/mp4', VaultCategory.video));
+      await s.upsertItem(fileItem('n1', 'One', 'text/plain', ItemKind.note).copyWith(content: 'one'));
+      await s.importBytes(noise(150000, 71), fileItem('v1', 'clip.mp4', 'video/mp4', ItemKind.video));
       await sync.backupAll(s);
       final old = sync.status(s).account!;
       final oldIdentity = SyncIdentity.fromJson(Map<String, dynamic>.from((s.extras['sync.config'] as Map)['identity'] as Map));
       // A file only the backup holds (another phone put it there).
       final other = await VaultContainer.create(File('${tmp.path}/other.bin'), crypto, pin: pb('787878'), initialChunks: 64);
       await sync.recoverInto(other, server: serverUrl.toString(), recoverySecret: rs);
-      await other.upsertItem(fileItem('o1', 'From the other phone', 'text/plain', VaultCategory.note).copyWith(content: 'o'));
+      await other.upsertItem(fileItem('o1', 'From the other phone', 'text/plain', ItemKind.note).copyWith(content: 'o'));
       await sync.backupAll(other);
       await other.close();
 
@@ -1415,12 +1415,12 @@ void main() {
         final s = await VaultContainer.create(File('${tmp.path}/$name.bin'), crypto, pin: pb('121314'), initialChunks: 64);
         final rs = VaultSync.newRecoverySecret();
         await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
-        await s.upsertItem(fileItem('mine', 'Mine', 'text/plain', VaultCategory.note).copyWith(content: 'm'));
+        await s.upsertItem(fileItem('mine', 'Mine', 'text/plain', ItemKind.note).copyWith(content: 'm'));
         await sync.backupAll(s);
         // The phone that was later taken took a real photo first.
         final taken = await VaultContainer.create(File('${tmp.path}/${name}_taken.bin'), crypto, pin: pb('151617'), initialChunks: 64);
         await sync.recoverInto(taken, server: serverUrl.toString(), recoverySecret: rs);
-        await taken.importBytes(noise(120000, 91), fileItem('photo', 'photo.jpg', 'image/jpeg', VaultCategory.image));
+        await taken.importBytes(noise(120000, 91), fileItem('photo', 'photo.jpg', 'image/jpeg', ItemKind.image));
         await sync.backupAll(taken);
         final takenId = SyncIdentity.fromJson(Map<String, dynamic>.from((taken.extras['sync.config'] as Map)['identity'] as Map)).device;
         await taken.close();
@@ -1491,7 +1491,7 @@ void main() {
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
       for (var i = 0; i < 2; i++) {
-        await s.upsertItem(fileItem('h$i', 'Note $i', 'text/plain', VaultCategory.note).copyWith(content: 'h$i'));
+        await s.upsertItem(fileItem('h$i', 'Note $i', 'text/plain', ItemKind.note).copyWith(content: 'h$i'));
         await sync.backupAll(s);
       }
       final old = sync.status(s).account!;
@@ -1542,8 +1542,8 @@ void main() {
       final s = await newVault();
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: serverUrl.toString(), recoverySecret: rs);
-      await s.importBytes(noise(200000, 81), fileItem('gone', 'gone.jpg', 'image/jpeg', VaultCategory.image));
-      await s.upsertItem(fileItem('stay', 'Stay', 'text/plain', VaultCategory.note).copyWith(content: 'stay'));
+      await s.importBytes(noise(200000, 81), fileItem('gone', 'gone.jpg', 'image/jpeg', ItemKind.image));
+      await s.upsertItem(fileItem('stay', 'Stay', 'text/plain', ItemKind.note).copyWith(content: 'stay'));
       await sync.backupAll(s);
       var h = await sync.history(s);
       await expectLater(sync.removeNow(s, h.firstWhere((f) => f.fileId == 'gone'), rs), throwsA(isA<SyncSetupException>()),
@@ -1609,7 +1609,7 @@ void main() {
       final rs = VaultSync.newRecoverySecret();
       await sync.connect(s, server: url.toString(), invite: 'team-code', recoverySecret: rs);
       expect(VaultSync.hasInvite(s), isTrue);
-      await s.upsertItem(fileItem('n', 'Note', 'text/plain', VaultCategory.note).copyWith(content: 'x'));
+      await s.upsertItem(fileItem('n', 'Note', 'text/plain', ItemKind.note).copyWith(content: 'x'));
       await sync.backupAll(s);
       final old = sync.status(s).account;
       // Before v3.4 the new account was asked for without the code: 403.

@@ -23,7 +23,7 @@ import 'package:sync_core/sync_core.dart';
 import 'fixtures/media_fixtures.dart';
 import 'support/pins.dart';
 
-VaultItem _item(String id, String title, String mime, VaultCategory c) => VaultItem(
+VaultItem _item(String id, String title, String mime, ItemKind c) => VaultItem(
       id: id,
       title: title,
       category: c,
@@ -71,7 +71,7 @@ void main() {
     try {
       // ── Photo ──
       final png = await _photo();
-      final photo = await s.importBytes(png, _item('p', 'photo.png', 'image/png', VaultCategory.image));
+      final photo = await s.importBytes(png, _item('p', 'photo.png', 'image/png', ItemKind.image));
       final pp = (await maker.make(s, photo))!;
       final jpeg = await _all(pp.source);
       expect(pp.mime, 'image/jpeg');
@@ -85,7 +85,7 @@ void main() {
 
       // ── Video ──
       final mp4 = base64.decode(clipMp4Base64);
-      final video = await s.importBytes(mp4, _item('v', 'clip.mp4', 'video/mp4', VaultCategory.video));
+      final video = await s.importBytes(mp4, _item('v', 'clip.mp4', 'video/mp4', ItemKind.video));
       final vp = (await maker.make(s, video))!;
       expect(vp.mime, 'video/mp4');
       // While it exists, the staging file is sealed: no MP4 boxes in it.
@@ -116,7 +116,7 @@ void main() {
 
       // ── Recording ──
       final m4a = base64.decode(toneM4aBase64);
-      final audio = await s.importBytes(m4a, _item('a', 'tone.m4a', 'audio/mp4', VaultCategory.document));
+      final audio = await s.importBytes(m4a, _item('a', 'tone.m4a', 'audio/mp4', ItemKind.document));
       final ap = (await maker.make(s, audio))!;
       final aout = await _all(ap.source);
       expect(ap.mime, 'audio/mp4');

@@ -73,7 +73,7 @@ void main() {
     await settle();
     expect(vault.isUnlocked, isFalse);
     expect(await unlock.verifyPin(pb(pin)), isTrue);
-    expect(unlock.state, UnlockState.unlocked);
+    expect(unlock.state, AccessState.open);
     expect(vault.isUnlocked, isTrue);
 
     unlock.lockVault();
@@ -93,7 +93,7 @@ void main() {
     expect(accel.hasListener, isFalse);
     accel.add(AccelerometerEvent(32.0, 18.0, 9.8));
     await settle();
-    expect(unlock.state, UnlockState.locked);
+    expect(unlock.state, AccessState.locked);
     expect(notifications, 0);
 
     expect(await unlock.verifyPin(pb(pin)), isTrue);
@@ -111,13 +111,13 @@ void main() {
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
       await unlock.verifyPin(pb('wrong$i'));
       if (i < UnlockProvider.maxFailedAttempts - 1) {
-        await eventually(() => unlock.state == UnlockState.locked, 'the failure message to clear');
+        await eventually(() => unlock.state == AccessState.locked, 'the failure message to clear');
       }
     }
-    expect(unlock.state, UnlockState.lockout);
+    expect(unlock.state, AccessState.lockout);
     unlock.onAppPaused();
     unlock.onAppResumed();
-    expect(unlock.state, UnlockState.lockout);
+    expect(unlock.state, AccessState.lockout);
     expect(await unlock.verifyPin(pb(pin)), isFalse);
     unlock.dispose();
   });
@@ -140,10 +140,10 @@ void main() {
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
       expect(await unlock.verifyPin(pb('wrong$i')), isFalse);
       if (i < UnlockProvider.maxFailedAttempts - 1) {
-        await eventually(() => unlock.state == UnlockState.locked, 'the failure message to clear');
+        await eventually(() => unlock.state == AccessState.locked, 'the failure message to clear');
       }
     }
-    expect(unlock.state, UnlockState.lockout);
+    expect(unlock.state, AccessState.lockout);
     expect(unlock.lockoutRemaining, inInclusiveRange(AuthService.baseLockoutSeconds - 3, AuthService.baseLockoutSeconds));
     // Even the right PIN is refused during lockout.
     expect(await unlock.verifyPin(pb(pin)), isFalse);
@@ -175,7 +175,7 @@ void main() {
     unlock.lockVault();
     await settle();
     expect(await unlock.verifyPin(pb(pin)), isFalse, reason: 'the lockout applies at the next unlock');
-    expect(unlock.state, UnlockState.lockout);
+    expect(unlock.state, AccessState.lockout);
     unlock.dispose();
   });
 
@@ -186,7 +186,7 @@ void main() {
     final session = vault.session!;
     unlock.triggerPanicLock();
     await settle();
-    expect(unlock.state, UnlockState.panicLocked);
+    expect(unlock.state, AccessState.quickLocked);
     expect(vault.isUnlocked, isFalse);
     expect(session.isOpen, isFalse);
     expect(() => session.entries, throwsStateError);
@@ -202,7 +202,7 @@ void main() {
       await vp.loadVault();
 
       await vp.saveNote(title: 'Café ☕ notes', content: "line1\nline2 '; DROP TABLE x; -- 🚀");
-      await vp.saveNote(title: 'Seeds', content: 'abandon ability able', category: VaultCategory.keySecret);
+      await vp.saveNote(title: 'Seeds', content: 'abandon ability able', category: ItemKind.keySecret);
       expect(vp.allItems.length, 2);
       final note = vp.notes.single;
       await vp.renameItem(note, 'Renamed');
@@ -243,7 +243,7 @@ void main() {
       final item = await vp.importFile(
         sourceFile: src,
         title: 'doc.pdf',
-        category: VaultCategory.document,
+        category: ItemKind.document,
         mimeType: 'application/pdf',
       );
       expect(progress.last, 1.0);

@@ -157,30 +157,30 @@ void main() {
   });
 
   test('the row says where an erase stands', () {
-    BackupDevice withOrder(ServerOrder o, EraseStatus st) =>
+    BackupDevice withOrder(ServerOrder o, OrderStatus st) =>
         BackupDevice('a', DateTime(2026, 3, 2), DateTime(2026, 12, 6), false,
             order: o, eraseStatus: st, serverErases: true, receiptKey: Uint8List(32));
     final o = ServerOrder('x', 'now',
         ordered: DateTime(2026, 12, 6), validUntil: DateTime(2027, 12, 6), delivered: DateTime(2026, 12, 7), receiptDay: DateTime(2026, 12, 8));
-    expect(eraseDetail(withOrder(o, EraseStatus.ordered)), 'erase ordered 2026-12-06, not received yet (the order can act until 2027-12-06)');
-    expect(eraseDetail(withOrder(o, EraseStatus.delivered)), 'erase received 2026-12-07, no confirmation yet');
-    expect(eraseDetail(withOrder(o, EraseStatus.confirmed)), 'erase confirmed on 2026-12-08');
-    expect(eraseDetail(withOrder(o, EraseStatus.badReceipt)), contains('does not check out'));
+    expect(eraseDetail(withOrder(o, OrderStatus.ordered)), 'erase ordered 2026-12-06, not received yet (the order can act until 2027-12-06)');
+    expect(eraseDetail(withOrder(o, OrderStatus.delivered)), 'erase received 2026-12-07, no confirmation yet');
+    expect(eraseDetail(withOrder(o, OrderStatus.confirmed)), 'erase confirmed on 2026-12-08');
+    expect(eraseDetail(withOrder(o, OrderStatus.badReceipt)), contains('does not check out'));
     expect(eraseDetail(BackupDevice('b', DateTime(2026), null, false, serverErases: true)), 'cannot be erased remotely');
     expect(eraseDetail(BackupDevice('b', DateTime(2026), null, false, serverErases: false)), isNull,
         reason: 'an older server: nothing can be, nothing to single out');
     expect(
         eraseDetail(BackupDevice('c', DateTime(2026), DateTime(2026, 12, 6), false,
-            order: o, eraseStatus: EraseStatus.ordered, serverErases: true)),
+            order: o, eraseStatus: OrderStatus.ordered, serverErases: true)),
         'erase ordered 2026-12-06, but that phone cannot be erased remotely: it does not carry the order out',
         reason: 'its key withdrawn since');
   });
 
   test('Start over says when an erase order would go unconfirmed', () {
-    BackupDevice d(EraseStatus st) => BackupDevice('a', DateTime(2026), null, false, eraseStatus: st, serverErases: true);
-    expect(startOverOrderNote([d(EraseStatus.none), d(EraseStatus.confirmed)]), isNull);
-    expect(startOverOrderNote([d(EraseStatus.ordered)]), contains('you will not see a confirmation for it'));
-    expect(startOverOrderNote([d(EraseStatus.delivered)]), contains('you will not see its confirmation'));
+    BackupDevice d(OrderStatus st) => BackupDevice('a', DateTime(2026), null, false, eraseStatus: st, serverErases: true);
+    expect(startOverOrderNote([d(OrderStatus.none), d(OrderStatus.confirmed)]), isNull);
+    expect(startOverOrderNote([d(OrderStatus.ordered)]), contains('you will not see a confirmation for it'));
+    expect(startOverOrderNote([d(OrderStatus.delivered)]), contains('you will not see its confirmation'));
   });
 
   test('the row says when a phone being revoked goes at the latest', () {

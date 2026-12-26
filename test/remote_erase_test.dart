@@ -26,7 +26,7 @@ import 'support/real_server.dart';
 VaultItem note(String id) => VaultItem(
       id: id,
       title: id,
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: DateTime(2026, 12, 1),
@@ -110,19 +110,19 @@ void main() {
     final p = await twoPhones();
     var r = await row(p.syncB, p.b, p.old);
     expect(r.erasable, isTrue, reason: 'it published its receipt key and listens');
-    expect(r.eraseStatus, EraseStatus.none);
+    expect(r.eraseStatus, OrderStatus.none);
     expect(await lockedCheckin(p.outA), 'none', reason: 'nothing ordered yet');
 
     await p.syncB.applyChoices(p.b, p.rs, {p.old: PhoneChoice.revokeNow}, erase: {p.old});
     r = await row(p.syncB, p.b, p.old);
-    expect(r.eraseStatus, EraseStatus.ordered);
+    expect(r.eraseStatus, OrderStatus.ordered);
     expect(r.revoked, isNotNull);
     expect(r.order!.validUntil!.difference(DateTime.now()).inDays, greaterThan(360), reason: 'a year to act');
 
     expect(await lockedCheckin(p.outA), 'erased');
     expect(p.outA.erasedBy, r.order!.id);
     r = await row(p.syncB, p.b, p.old);
-    expect(r.eraseStatus, EraseStatus.confirmed);
+    expect(r.eraseStatus, OrderStatus.confirmed);
     await p.a.close();
     await p.b.close();
   });
@@ -138,7 +138,7 @@ void main() {
     final forged = await EraseReceipt.make(key: await Ed25519().newKeyPair(), account: order.account, device: order.device, orderId: order.orderId);
     await api.sendReceipt(order.orderId, forged.bytes);
     api.close();
-    expect((await row(p.syncB, p.b, p.old)).eraseStatus, EraseStatus.badReceipt);
+    expect((await row(p.syncB, p.b, p.old)).eraseStatus, OrderStatus.badReceipt);
     await p.a.close();
     await p.b.close();
   });
@@ -152,7 +152,7 @@ void main() {
     expect(await api.checkin(queueEmpty: false), isNull, reason: 'still sending: no order yet');
     api.close();
     expect(await lockedCheckin(p.outA), 'erased', reason: 'its empty queue revoked it, and the order came');
-    expect((await row(p.syncB, p.b, p.old)).eraseStatus, EraseStatus.confirmed);
+    expect((await row(p.syncB, p.b, p.old)).eraseStatus, OrderStatus.confirmed);
     await p.a.close();
     await p.b.close();
   });

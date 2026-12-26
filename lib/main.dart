@@ -9,7 +9,8 @@ import 'models/vault_state.dart';
 import 'services/vault_clipboard.dart';
 import 'sync/auto_backup.dart';
 import 'services/vault_service.dart';
-import 'cover/trimmer_home_screen.dart';
+import 'cover/cover_settings.dart';
+import 'cover/gallery_home_screen.dart';
 import 'screens/setup_screen.dart';
 import 'services/picked_copies.dart';
 
@@ -22,8 +23,14 @@ void main() async {
   unawaited(sweepPickedCopies());
   final vaultService = VaultService();
   // A container (set up, or erased: Stage 4d) opens on the cover; none,
-  // on setup. See VaultState.
-  final isSetup = await vaultService.state() != VaultState.none;
+  // on setup. See InstallState.
+  final installState = await vaultService.state();
+  final isSetup = installState != InstallState.none;
+  // The cover's look and its way in, before anything is drawn: the default
+  // way in must not work for a moment on a phone where it is turned off.
+  // An erased phone (Stage 4d) holds nothing in the sealed settings store,
+  // and reading it would make a new one: nothing is read there.
+  await CoverSettings.instance.load(persist: installState != InstallState.cleared);
 
   runApp(SecretVaultApp(isSetupComplete: isSetup, vaultService: vaultService));
 }
@@ -53,11 +60,14 @@ class SecretVaultApp extends StatelessWidget {
       ],
       child: Builder(
         builder: (context) {
-          return MaterialApp(
+          return ListenableBuilder(
+            listenable: CoverSettings.instance,
+            builder: (context, _) => MaterialApp(
             navigatorKey: rootNavigatorKey,
             scaffoldMessengerKey: rootMessengerKey,
             navigatorObservers: [vaultRoutes],
-            title: coverName,
+            // The name in the recent-apps list: the launcher's (skin's).
+            title: CoverSettings.instance.skin.label,
             debugShowCheckedModeBanner: false,
             theme: Ui.theme(),
             builder: (ctx, child) {
@@ -72,8 +82,9 @@ class SecretVaultApp extends StatelessWidget {
               );
             },
             home: isSetupComplete
-                ? const TrimmerHomeScreen()
+                ? const GalleryHomeScreen()
                 : const SetupScreen(),
+            ),
           );
         },
       ),
@@ -93,6 +104,7 @@ class AppLifecycleScope extends StatefulWidget {
 class _AppLifecycleScopeState extends State<AppLifecycleScope>
     with WidgetsBindingObserver {
   StreamSubscription<void>? _lockSub;
+  AppLifecycleState? _last;
 
   @override
   void initState() {
@@ -120,6 +132,11 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final unlock = context.read<UnlockProvider>();
+    // `hidden` also comes on the way back from `paused`. That is not leaving:
+    // a vault still open then (a system picker, a restore) stays open.
+    final comingBack = state == AppLifecycleState.hidden && _last == AppLifecycleState.paused;
+    _last = state;
+    if (comingBack) return;
     // Only lock when the app is really backgrounded. `inactive` also fires
     // for system dialogs and the notification shade, and locking there
     // would cut off whatever the user is doing. FLAG_SECURE keeps the
@@ -130,7 +147,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
       // A lock screen left open would greet whoever wakes the phone with
       // "enter your PIN" inside the cover app. The cover app's own screens
       // stay, as a real app's would.
-      if (unlock.state != UnlockState.unlocked) vaultRoutes.removeVaultScreens();
+      if (unlock.state != AccessState.open) vaultRoutes.removeVaultScreens();
     } else if (state == AppLifecycleState.resumed) {
       unlock.onAppResumed();
     }

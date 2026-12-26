@@ -16,15 +16,24 @@ class ExportRecord {
   final DateTime at;
   final int size;
 
-  const ExportRecord({required this.id, required this.location, required this.title, required this.at, required this.size});
+  /// The vault item it is a copy of (recorded since Stage 6; null before).
+  final String? item;
 
-  Map<String, Object?> toJson() => {'i': id, 'u': location, 't': title, 'a': at.millisecondsSinceEpoch, 's': size};
+  const ExportRecord(
+      {required this.id, required this.location, required this.title, required this.at, required this.size, this.item});
+
+  Map<String, Object?> toJson() =>
+      {'i': id, 'u': location, 't': title, 'a': at.millisecondsSinceEpoch, 's': size, 'it': ?item};
+
+  ExportRecord withTitle(String t) => ExportRecord(id: id, location: location, title: t, at: at, size: size, item: item);
 
   static ExportRecord? fromJson(Object? j) {
     if (j is! Map) return null;
     final id = j['i'], u = j['u'], t = j['t'], a = j['a'], s = j['s'];
     if (id is! String || u is! String || t is! String || a is! int || s is! int) return null;
-    return ExportRecord(id: id, location: u, title: t, at: DateTime.fromMillisecondsSinceEpoch(a), size: s);
+    final it = j['it'];
+    return ExportRecord(
+        id: id, location: u, title: t, at: DateTime.fromMillisecondsSinceEpoch(a), size: s, item: it is String ? it : null);
   }
 }
 
@@ -40,6 +49,26 @@ class ExportLog {
 
   static Future<void> add(VaultSession s, ExportRecord r) =>
       s.putExtra(key, [for (final e in records(s)) e.toJson(), r.toJson()]);
+
+  /// Sealed mode: the copies listed of an item sealed away no longer name
+  /// it ([title] instead). Records made before Stage 6 don't say which
+  /// item they copied: those with [oldTitle] and [size] are taken as its.
+  /// The record stays (it is how the copy outside the vault is found and
+  /// deleted); its location is kept as it is.
+  static Future<void> retitle(VaultSession s, {required String item, required String oldTitle, required int size, required String title}) {
+    var changed = false;
+    final out = [
+      for (final e in records(s))
+        if (e.item == item || (e.item == null && e.title == oldTitle && e.size == size)) ...[
+          () {
+            changed = true;
+            return e.withTitle(title).toJson();
+          }(),
+        ] else
+          e.toJson(),
+    ];
+    return changed ? s.putExtra(key, out) : Future.value();
+  }
 
   static Future<void> remove(VaultSession s, String id) {
     final left = [for (final e in records(s)) if (e.id != id) e.toJson()];
@@ -61,7 +90,7 @@ enum DeleteOutcome {
 /// and deleting them again. See ExportWriter.kt.
 class SafExports {
   SafExports._();
-  static const MethodChannel _ch = MethodChannel('app.vault/export');
+  static const MethodChannel _ch = MethodChannel('app.media/out');
 
   /// Asks where to put a copy named [name]; null if the user cancelled.
   static Future<String?> pick(String name, String mime) => _ch.invokeMethod<String>('pick', {'name': name, 'mime': mime});
@@ -81,7 +110,7 @@ class SafExports {
 
 /// An export into a document the user picked.
 class SafExportSink implements ExportSink {
-  static const MethodChannel _ch = MethodChannel('app.vault/export');
+  static const MethodChannel _ch = MethodChannel('app.media/out');
   final String location;
   int? _handle;
   SafExportSink(this.location);

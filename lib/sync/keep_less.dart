@@ -14,6 +14,10 @@ enum KeepMode {
 
   /// Every item that may be released is.
   previewsOnly,
+
+  /// Sealed mode only (docs/SEALED_DESIGN.md §2): every item that may be
+  /// released is, and nothing readable of it stays: no copy, no title.
+  nothing,
 }
 
 /// This vault's "Keep on this phone" setting, kept inside the vault
@@ -42,6 +46,11 @@ class KeepSettings {
   /// For [KeepMode.recent]: the most the originals on the phone may take
   /// before recent items are released too (null: no cap).
   final int? capBytes;
+
+  /// In sealed mode "everything" is not offered (it would keep everything
+  /// readable on the phone): it counts as [KeepMode.nothing].
+  KeepSettings forSealed() =>
+      mode == KeepMode.everything ? KeepSettings(mode: KeepMode.nothing, capBytes: capBytes, hold: hold) : this;
 
   /// Set when any backup alarm is raised; releasing stays off until the
   /// user chooses a setting again. Survives a lock (it is in the vault).
@@ -75,14 +84,20 @@ class KeepSettings {
   /// least [minBytes] whose original is on the phone, not a favourite, not
   /// fetched back within [fetchedDays], not one the phone could make no
   /// preview of. Never a note or a document.
+  ///
+  /// [sealed]: sealed mode. Then any file may be released, of any kind and
+  /// size (documents too), with or without a preview; still never a note
+  /// (its text lives in the index) or a favourite.
   static bool eligible(
     IndexEntry e, {
     required DateTime now,
     Map<String, dynamic> fetched = const {},
     Map<String, dynamic> noPreview = const {},
     int atLeast = minBytes,
+    bool sealed = false,
   }) {
     if (e.fileKey == null || e.isReleased || !e.isFile) return false;
+    if (sealed) return !e.item.isFavorite;
     if (!isMedia(e.item) || e.item.isFavorite || e.byteLength < atLeast) return false;
     final f = DateTime.tryParse(fetched[e.item.id] as String? ?? '');
     if (f != null && now.difference(f) < const Duration(days: fetchedDays)) return false;
@@ -95,7 +110,7 @@ class KeepSettings {
   List<IndexEntry> choose(List<IndexEntry> entries, bool Function(IndexEntry) isCandidate, {required DateTime now}) {
     if (mode == KeepMode.everything) return const [];
     final candidates = entries.where(isCandidate).toList()..sort((a, b) => a.item.createdAt.compareTo(b.item.createdAt));
-    if (mode == KeepMode.previewsOnly) return candidates;
+    if (mode == KeepMode.previewsOnly || mode == KeepMode.nothing) return candidates;
     final cutoff = now.subtract(const Duration(days: recentDays));
     final out = [for (final e in candidates) if (e.item.createdAt.isBefore(cutoff)) e];
     final cap = capBytes;

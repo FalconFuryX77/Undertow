@@ -1,3 +1,5 @@
+import 'texts.g.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpClient, SecurityContext;
 import 'dart:typed_data';
@@ -16,6 +18,13 @@ class ApiException implements Exception {
   ApiException(this.status, this.body);
   @override
   String toString() => 'ApiException($status): $body';
+}
+
+/// The client was closed ([SyncApi.close]) while something waited for the
+/// server, or before it was asked. Not a dropped connection: nothing tries
+/// again.
+class ApiClosedException implements Exception {
+  const ApiClosedException();
 }
 
 /// Signed-message format shared with the server (server/app/security.py).
@@ -113,12 +122,42 @@ class SyncApi {
   /// server which phone this is and whether its vault is open.
   static const userAgent = 'okhttp/4.12.0';
 
-  Future<http.Response> _send(http.BaseRequest req) async {
-    req.headers['User-Agent'] = userAgent;
-    requests++;
-    if (req is http.Request) bytesSent += req.bodyBytes.length;
-    final streamed = await _http.send(req).timeout(timeout);
-    return http.Response.fromStream(streamed).timeout(timeout);
+  Future<http.Response> _send(http.BaseRequest req) => _untilClosed(() async {
+        req.headers['User-Agent'] = userAgent;
+        requests++;
+        if (req is http.Request) bytesSent += req.bodyBytes.length;
+        final streamed = await _http.send(req).timeout(timeout);
+        return http.Response.fromStream(streamed).timeout(timeout);
+      });
+
+  bool _closed = false;
+
+  /// What waits for the server now, or for the next try: how to end it.
+  final Set<void Function()> _waiting = {};
+
+  /// Runs [op], but waits for it no longer than until [close].
+  Future<T> _untilClosed<T>(Future<T> Function() op) {
+    if (_closed) return Future.error(const ApiClosedException());
+    final done = Completer<T>();
+    void cut() {
+      if (!done.isCompleted) done.completeError(const ApiClosedException());
+    }
+
+    _waiting.add(cut);
+    op().then((v) {
+      if (!done.isCompleted) done.complete(v);
+    }, onError: (Object e, StackTrace st) {
+      if (!done.isCompleted) done.completeError(e, st);
+    }).whenComplete(() => _waiting.remove(cut));
+    return done.future;
+  }
+
+  /// Waits [time] before the next try; [close] ends that wait too.
+  Future<void> pause(Duration time) {
+    late final Timer timer;
+    final over = Completer<void>();
+    timer = Timer(time, over.complete);
+    return _untilClosed(() => over.future).whenComplete(timer.cancel);
   }
 
   Future<Map<String, dynamic>> _json(String method, String path, {Object? body, Map<String, String>? headers, List<int>? raw, int expect = 200}) async {
@@ -140,7 +179,7 @@ class SyncApi {
 
   Future<String> createAccount({required List<Uint8List> recoveryKeys, required List<Uint8List> escrow, String? invite}) async {
     final r = await _json('POST', '/v1/accounts', body: {
-      'recovery_keys': recoveryKeys.map(base64Encode).toList(),
+      Tx.recoveryKeys: recoveryKeys.map(base64Encode).toList(),
       'escrow': escrow.map(base64Encode).toList(),
       if (invite != null) 'invite_code': invite,
     }, expect: 201);
@@ -153,7 +192,7 @@ class SyncApi {
   Future<Map<String, String>> recoveryHeader(String account, SimpleKeyPair key, String op, List<int> body, {int keyIndex = 0}) async {
     final nonce = await challenge(account);
     final sig = await Ed25519().sign(await _signedMessage(op, account, nonce, body), keyPair: key);
-    return {'X-Recovery-Auth': '$keyIndex.$nonce.${base64Encode(sig.bytes)}'};
+    return {Tx.xRecoveryAuth: '$keyIndex.$nonce.${base64Encode(sig.bytes)}'};
   }
 
   Future<String> addDevice(String account, SimpleKeyPair recovery, Uint8List devicePublicKey, {int keyIndex = 0}) async {
@@ -172,19 +211,19 @@ class SyncApi {
     final pub = base64Encode((await recovery.extractPublicKey()).bytes);
     String? nonce;
     try {
-      nonce = (await _json('POST', '/v1/recovery/challenge', body: const {}))['nonce'] as String;
+      nonce = (await _json('POST', Tx.vRecoveryChallenge, body: const {}))['nonce'] as String;
     } on ApiException catch (e) {
       if (e.status != 404 && e.status != 405) rethrow;
     }
     if (nonce != null) {
       final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', nonce, const []), keyPair: recovery);
-      final r = await _json('POST', '/v1/recovery/lookup',
+      final r = await _json('POST', Tx.vRecoveryLookup,
           body: {'public_key': pub, 'nonce': nonce, 'signature': base64Encode(sig.bytes)});
       return (r['accounts'] as List).cast<String>();
     }
     final ts = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final sig = await Ed25519().sign(await _signedMessage('lookup:$pub', '-', '$ts', const []), keyPair: recovery);
-    final r = await _json('POST', '/v1/recovery/lookup',
+    final r = await _json('POST', Tx.vRecoveryLookup,
         body: {'public_key': pub, 'ts': ts, 'signature': base64Encode(sig.bytes)});
     return (r['accounts'] as List).cast<String>();
   }
@@ -536,5 +575,16 @@ class SyncApi {
     }
   }
 
-  void close() => _http.close();
+  /// Ends everything this client does, at once: an open request is dropped,
+  /// whatever the server or the line does, and so is the wait for a next
+  /// try. All of it, and anything asked from now on, throws
+  /// [ApiClosedException].
+  void close() {
+    _closed = true;
+    for (final cut in _waiting.toList()) {
+      cut();
+    }
+    _waiting.clear();
+    _http.close();
+  }
 }

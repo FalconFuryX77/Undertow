@@ -1,7 +1,11 @@
+import 'dart:async';
+
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
@@ -15,14 +19,14 @@ Future<void> Function(
   VaultSession session,
   String id, {
   void Function(double)? onProgress,
-  bool Function()? cancelled,
+  Future<void>? stop,
 }) fetchOriginal = VaultSync().fetchBack;
 
 /// What the fetch action says: plainly, or, after the server failed to
 /// hand a file over, that it did.
 String fetchPrompt(VaultSession s) => VaultSync.alarms(s).any((a) => a.kind == 'unserved')
-    ? 'The backup server did not hand a file over last time.'
-    : 'Full size is in the backup. This is a smaller copy.';
+    ? Tx.theBackupServerDidNotHand
+    : Tx.fullSizeIsInTheBackup;
 
 String fetchActionLabel(VaultSession s) =>
     VaultSync.alarms(s).any((a) => a.kind == 'unserved') ? 'Try again' : 'Fetch full size';
@@ -33,7 +37,7 @@ String fetchActionLabel(VaultSession s) =>
 Future<bool> fetchFullSize(BuildContext context, VaultItem item) async {
   final vault = context.read<VaultService>();
   final provider = context.read<VaultProvider>();
-  final ok = await showDialog<bool>(
+  final ok = await showVaultDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _FetchDialog(vault: vault, item: item),
@@ -54,7 +58,7 @@ class _FetchDialog extends StatefulWidget {
 class _FetchDialogState extends State<_FetchDialog> {
   double? _progress;
   String? _error;
-  bool _cancel = false;
+  Completer<void> _stop = Completer<void>();
   bool _running = false;
 
   @override
@@ -63,17 +67,22 @@ class _FetchDialogState extends State<_FetchDialog> {
     _run();
   }
 
+  void _leave(bool ok) {
+    if (mounted) popVaultRoute(context, ok);
+  }
+
   Future<void> _run() async {
     final s = widget.vault.session;
     if (s == null) {
-      if (mounted) Navigator.pop(context, false);
+      await Future<void>.value(); // from initState, the route can't be asked yet
+      _leave(false);
       return;
     }
     setState(() {
       _running = true;
       _error = null;
       _progress = 0;
-      _cancel = false;
+      _stop = Completer<void>();
     });
     try {
       // A long fetch must not be cut short by the inactivity lock; a real
@@ -84,15 +93,15 @@ class _FetchDialogState extends State<_FetchDialog> {
             onProgress: (p) {
               if (mounted) setState(() => _progress = p);
             },
-            cancelled: () => _cancel,
+            stop: _stop.future,
           ));
-      if (mounted) Navigator.pop(context, true);
+      _leave(true);
     } on FetchCancelled {
-      if (mounted) Navigator.pop(context, false);
+      _leave(false);
     } catch (e) {
       if (!mounted) return;
       if (!(widget.vault.session?.isOpen ?? false)) {
-        Navigator.pop(context, false);
+        _leave(false);
         return;
       }
       setState(() {
@@ -118,7 +127,9 @@ class _FetchDialogState extends State<_FetchDialog> {
           if (_running)
             TextButton(
               key: const Key('fetch-cancel'),
-              onPressed: () => setState(() => _cancel = true),
+              onPressed: () {
+                if (!_stop.isCompleted) _stop.complete();
+              },
               child: const Text('Cancel'),
             )
           else ...[

@@ -200,9 +200,12 @@ send `X-Recovery-Auth: <key index>.<nonce>.<base64 signature>`.
 ## Not built yet
 
 - Pairing codes and the X25519 key-exchange relay (M3).
-- Cleanup of abandoned partial uploads in `SYNC_STAGING_DIR`.
+- Cleanup of abandoned partial uploads in `SYNC_STAGING_DIR` on a timer:
+  an account's are dropped, a day after their last part, only when it
+  starts another upload.
 - Rate limiting, metrics, and structured audit logs.
-- TLS: the stack has no HTTPS proxy of its own (uvicorn's `--ssl-keyfile`
+- TLS in the single-machine stack: only `docker-compose.public.yml` brings
+  an HTTPS proxy, Caddy (uvicorn's `--ssl-keyfile`
   / `--ssl-certfile` work for a test; the pinning tests use them with
   test-only certificates).
 - The MinIO / Toxiproxy Compose variant is untested (see above); failure

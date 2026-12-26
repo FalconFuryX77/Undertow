@@ -35,9 +35,9 @@ void main() {
     final s = await svc.create(pin: pb('saf-test-1'), initialChunks: 400);
     final now = DateTime.now();
     final data = Uint8List.fromList(List.generate(16 * 1024 * 1024, (i) => (i * 7) & 0xff));
-    final entry = await s.importBytes(data, VaultItem(id: 'x', title: 'saf-test.bin', category: VaultCategory.document,
+    final entry = await s.importBytes(data, VaultItem(id: 'x', title: 'saf-test.bin', category: ItemKind.document,
         mimeType: 'application/octet-stream', fileSizeBytes: data.length, createdAt: now, updatedAt: now));
-    const ch = MethodChannel('app.vault/export');
+    const ch = MethodChannel('app.media/out');
 
     // 1. A whole export.
     say('picker 1');

@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -53,7 +54,7 @@ class AutoBackup {
     Duration(minutes: 15),
   ];
 
-  static const EventChannel _network = EventChannel('app.vault/network');
+  static const EventChannel _network = EventChannel('app.media/net');
 
   final VaultService vaults;
   final VaultSync sync;
@@ -203,7 +204,7 @@ class AutoBackup {
             ? "Couldn't reach the server."
             : e is SyncSetupException
                 ? e.message
-                : 'Backup failed: $e',
+                : Tx.backupFailedX(e),
         nextAttempt: DateTime.now().add(wait),
         waitingForNetwork: network && !_online,
       );

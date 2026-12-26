@@ -15,7 +15,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gesture_unlock/cover/trimmer_home_screen.dart';
+import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
@@ -32,7 +32,7 @@ import 'support/pins.dart';
 
 const server = String.fromEnvironment('SYNC_SERVER');
 
-VaultItem _item(String id, String title, String mime, VaultCategory c) => VaultItem(
+VaultItem _item(String id, String title, String mime, ItemKind c) => VaultItem(
       id: id,
       title: title,
       category: c,
@@ -77,8 +77,8 @@ void main() {
 
       // ── No connection: into the native queue, sealed ──
       final photo = Uint8List.fromList(List.generate(250000, (i) => Random(7).nextInt(256)));
-      await s.importBytes(photo, _item('pic', 'photo.jpg', 'image/jpeg', VaultCategory.image));
-      await s.upsertItem(_item('note', 'Notes', 'text/plain', VaultCategory.note).copyWith(content: 'meet at the QUEUEMARKER gate'));
+      await s.importBytes(photo, _item('pic', 'photo.jpg', 'image/jpeg', ItemKind.image));
+      await s.upsertItem(_item('note', 'Notes', 'text/plain', ItemKind.note).copyWith(content: 'meet at the QUEUEMARKER gate'));
       await offline(s);
       final q = await sync.backupAll(s);
       expect(q.queued, 2);
@@ -104,7 +104,7 @@ void main() {
 
       // ── The stop code, typed on the lock screen ──
       await sync.setStopCode(s, pb('stop-code-77'));
-      await s.upsertItem(_item('n2', 'More', 'text/plain', VaultCategory.note).copyWith(content: 'later'));
+      await s.upsertItem(_item('n2', 'More', 'text/plain', ItemKind.note).copyWith(content: 'later'));
       await offline(s);
       expect((await sync.backupAll(s)).queued, 1);
       await s.close();
@@ -124,7 +124,7 @@ void main() {
       expect((await outbox.status()).tor, isTrue, reason: 'the locked phone would go on sending directly');
       await sync.setTor(s, false);
       expect((await outbox.status()).tor, isFalse);
-      const ch = MethodChannel('app.vault/outbox');
+      const ch = MethodChannel('app.media/sync');
       expect(await ch.invokeMethod<bool>('viaTor', {'tor': false, 'host': 'abcdefghijklmnop.ONION'}), isTrue);
       expect(await ch.invokeMethod<bool>('viaTor', {'tor': false, 'host': 'backup.example.org'}), isFalse);
       expect(await ch.invokeMethod<bool>('viaTor', {'tor': true, 'host': 'backup.example.org'}), isTrue);
@@ -153,7 +153,7 @@ void main() {
           Provider<VaultService>.value(value: svc),
           ChangeNotifierProvider.value(value: UnlockProvider(vaultService: svc)),
         ],
-        child: const MaterialApp(home: TrimmerHomeScreen()),
+        child: const MaterialApp(home: GalleryHomeScreen()),
       ));
       await t.pump(const Duration(seconds: 1));
       await t.tap(find.byKey(const Key('cover-menu')));

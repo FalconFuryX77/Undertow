@@ -105,6 +105,9 @@ void main() {
     if (hardwareKeys) {
       // ── A held button counts once ──
       ask('hold-down');
+      // From the photo, not from the request: on a busy PC the press comes
+      // seconds later, and the camera has to open again after the video.
+      await until((s) => s.photos > photos, 'a photo from the held button');
       await hold(4);
       now = await VaultRecorder.status();
       expect(now.photos, photos + 1, reason: 'holding volume-down did not take exactly one photo');
@@ -142,7 +145,7 @@ void main() {
     final taken = photos - photos0;
     expect(await vault.importRecordings(), taken + videos);
     final items = svc.session!.entries.map((e) => e.item).toList();
-    final shots = items.where((i) => i.category == VaultCategory.image).toList();
+    final shots = items.where((i) => i.category == ItemKind.image).toList();
     expect(shots, hasLength(taken));
     for (final shot in shots) {
       expect(shot.title, contains(VaultProvider.whileLocked), reason: 'the vault did not see it being taken');
@@ -155,7 +158,7 @@ void main() {
       frame.image.dispose();
     }
     expect(items.where((i) => i.tags.contains('recording')), isEmpty, reason: 'an audio-only recording was made');
-    final clips = items.where((i) => i.category == VaultCategory.video).toList();
+    final clips = items.where((i) => i.category == ItemKind.video).toList();
     expect(clips, hasLength(videos));
     expect(items, hasLength(taken + videos), reason: 'something other than photos and videos moved in');
     for (final v in clips) {

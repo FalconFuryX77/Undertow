@@ -3,7 +3,276 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## A lock while something is still running (unreleased)
+
+- **security** The check that notices an older copy of the vault file put
+  back in place could miss one. If a vault was opened (the same one, or
+  the decoy after the real one) before the last lock had finished
+  recording its last change, that lock wiped the key the newly opened
+  vault records with. Its changes then went unrecorded until it was next
+  opened, and an older copy put back in between was not noticed. Each lock
+  now ends only its own, and an unlock waits for the record. **This is in
+  released versions too: v3.0.0 to v3.2.1.**
+- **security** The warning that an older copy of the vault file was put
+  back could be lost: it was given once, even if the app was left while the
+  PIN was being checked, or the vault locked before it was read. It is now
+  given at each unlock of that vault until it has been closed there, and
+  nothing outside that vault shows that it is due. **In released versions
+  too: v3.0.0 to v3.2.1.**
+- **security** A lock waited for the backup server. While an item's full
+  size was being fetched back, or a backup restored, the vault could not
+  finish closing until the server had answered. On a line that stopped or
+  only dripped that could take many minutes, with the keys still in memory
+  and the app's process still running (on an emulator it was still there
+  after 166 seconds). A lock now drops the connection at once and keeps
+  nothing of the item under way. Cancel while fetching does the same; on a
+  dead line it did nothing before. **By their code, a restore in released
+  versions has this too: v3.0.0 to v3.2.1.**
+- **security** If the vault locked while something was still running, what
+  came at the end of it could be on the cover: a message about how it went
+  (that a decoy vault was created, or the name of an imported file), or a
+  question, such as "Start over" asking for the recovery code. A screen of
+  the vault that a lock has taken away now opens and says nothing any
+  more, whatever it was waiting for. An export that ends when another
+  vault has been opened since says nothing there either. **The messages
+  are in released versions too: v2.0.0 to v3.2.1.** In each of them a file
+  shredded just before the app was left is reported on the cover when the
+  app is opened again; the message that a decoy vault was created has no
+  better guard in their code. The question for the recovery code is not in
+  a released version.
+- If the vault locked in the background during a move out, a decoy setup, a
+  fetch from the backup, shredding an open file or saving a note, the end
+  of that work closed the cover along with its own screen or dialog,
+  leaving an empty screen. The cover stays.
+- If the vault locked before a restore or a move in at setup had ended, its
+  home screen was opened all the same (locked, and gone again at once), and
+  a restore could go on asking about other phones or offer a "Try again"
+  that could not work. The app now goes to its cover, as after any lock.
+- **security** If the app was left while a new vault or a move in was still
+  being made, the vault opened behind the user's back and stayed open until
+  the inactivity lock. It is now made to the end and then locked at once; a
+  restore begun that way runs to its end first. Coming back to the app, also
+  from a system picker, no longer counts as leaving it.
+
+## Hidden recorder (unreleased): sound on the assistant button
+
+- With the **capture keys** on, the assistant button (if the vault allows
+  it) now starts and stops a **sound-only** recording. Before, it stood in
+  for volume-up and started a video. It has a vibration of its own: three
+  ticks when the sound starts, two buzzes when it stops.
+- Volume-down still takes photos while sound records. Volume-up ends the
+  sound recording and starts a video as soon as that file is complete, so
+  a moment between the two is not recorded; the buzz comes when the video
+  has been started. During a video the assistant button does nothing: the
+  video already has the sound.
+- Without the capture keys the assistant button works as before.
+
+## Unreleased: only the audio of a video
+
+- **Save only the audio**: in the menu (⋯) of a video opened in the vault.
+  The sound becomes an item of its own, an M4A next to the video, which
+  stays as it was. It has the video's name and date; the sound of a video
+  that arrived while the vault was locked says so too. It is backed up
+  like any other item.
+- The sound is copied as it is, not re-encoded, when it is AAC (what this
+  app and most phones record). Other formats (tried: Opus, AMR) are
+  converted to AAC, and the app says so when it is done.
+- The M4A itself holds no date, place or phone: the date is kept in the
+  vault, the rest only with the video. For evidence, keep the video.
+- Nothing readable is written to storage: the sound waits in a file sealed
+  to a key held only in memory, as previews do. Cancel, or a lock, ends it
+  with nothing saved. (If a lock comes just after the sound was stored, it
+  is in the vault and the app does not say so.) A video without sound, a
+  format the phone can't read and a full phone are said as such. If the
+  full size is only in the backup, the app asks to fetch it first; a sealed
+  item can't be used.
+- Fixed on the way: the phone running out of storage while a backup
+  preview was being made could end the app; and sealed files left by a
+  preview that was cut off are now removed at the next start of the app,
+  not at the next preview.
+- Checked on the emulator (Android 16) with short test videos and one of
+  two hours (214 MB; its sound in 73 s, with memory use level). With the
+  app killed midway, what was left held nothing readable and was gone at
+  the next start. Not checked on a real phone, nor with a storage that is
+  really full.
+
+## Unreleased: a lock on a slow phone
+
+- Locked with the app on screen, a slow phone could show its home screen
+  instead of the cover: Android had not yet stopped the app's screen when
+  the process ended, three seconds after the lock, and dropped it. The app
+  now comes back by itself then too. The three seconds are unchanged. Not
+  in any released version: none ends its process on a lock.
+- In the same case a newly chosen name and icon were not shown until a
+  later lock.
+
+## Unreleased: the camera's shutter
+
+- Pressed while the camera was still opening (after changing between photo
+  and video or between the two cameras, say), the shutter did nothing,
+  though it looked ready. The press now counts as soon as the camera is
+  ready: one photo, or one video begun, however often it was pressed.
+  Such a photo first waits for the exposure to settle, 0.7 s at most: the
+  first picture of a camera that has just opened is dark. The press is
+  forgotten if the camera does not open, the screen is closed, the app is
+  left or the vault locks. The cover's camera does the same. **Released
+  versions lose such a press too, in the vault's camera: v3.0.0 to v3.2.1.**
+
+## Stage 6 (unreleased): sealed mode
+
+- **security** **Sealed mode** (off unless you set it up): the backup is
+  sealed to a key held by a reader program on your computer
+  (`packages/sync_core/bin/reader.dart`), so this phone can put material
+  into the backup but cannot read it back. Once the backup is shown to
+  hold an item, the phone keeps nothing readable of it by default: no
+  copy, no title, no thumbnail. A phone that is taken, or hacked, then
+  gives up only what had not yet reached the server, what is opened while
+  someone watches, and what stays readable by design (below). Design and
+  every limit: [docs/SEALED_DESIGN.md](docs/SEALED_DESIGN.md).
+- How it is set up: `reader init` on the computer makes the key (and a
+  reader code to write on paper: without the key file and that code, the
+  sealed backup can't be opened, and the recovery code can't open it);
+  `reader join` with the recovery code publishes the key in the backup's
+  log, signed with the recovery code; the vault offers it at its next
+  backup with a fingerprint to compare, and nothing changes until you
+  confirm. A vault that already has a backup must then "Start over on a
+  new account": what the old account holds is readable with the phone's
+  keys, and nothing is released until it is closed. Then `reader join`
+  again with the new code. `reader get` restores everything on the
+  computer, `reader off` (with the recovery code) asks the phone to stop
+  sealing; the phone has no switch of its own.
+- What stays readable on the phone: **notes and favourites** (notes live
+  inside the vault's index and are not released), anything not yet
+  shown to be on the server, and recordings waiting from a locked phone.
+  **The decoy is not sealed** unless you set it up the same way.
+- Everything backed up while sealed is sealed in the backup, notes and
+  favourites too: a new phone restoring from the recovery code gets none
+  of it back (it says how many files it left sealed); only the reader can.
+- The phone can't bring a sealed item back, ever, and can no longer
+  "Start over" once items are sealed, so the recovery code can't be
+  replaced from the phone after that. If the server loses a sealed item,
+  it is gone.
+- Use the server's **append-only mode** with it (advised, not enforced:
+  the phone can't see the server's setting): without it, a phone in the
+  wrong hands can delete pieces from the server before it is revoked.
+- The reader shows in the phone list as "Reader (computer)", not as a
+  phone, and is not offered the revoke or erase choices meant for phones.
+- The server sees what it saw before, plus one more device (the reader),
+  its logins and where it connects from, and its downloads when you read
+  the archive. Piece sizes are the same as before.
+- Docs: SYNC_DESIGN no longer says notes are inlined in the manifest; the
+  code never did that.
+## Stage 5 (unreleased): a gallery as the cover
+
+- The cover is now a gallery of the phone's own photos and videos instead
+  of a video trimmer: grouped by day, newest first; a photo opens full
+  screen (pinch or double-tap to zoom, swipe to the next); a video plays;
+  share, delete (with Android's own confirmation on Android 11 and later;
+  the gallery asks itself before that), details, and the trimmer as a tool
+  on a video (clips now go to Movies/Clips). A camera takes photos and
+  videos into DCIM/Camera; it never records where they were taken.
+- **Permission change**: the app now asks for access to photos and videos
+  (READ_MEDIA_IMAGES and READ_MEDIA_VIDEO on Android 13+, with "only the
+  ones I pick" on 14+; storage before that), with Android's own prompt
+  the first time the gallery opens. Without it the gallery says so and
+  offers the prompt again (or Settings, if refused for good).
+- Three looks for the gallery, chosen in its own Settings: Night, Paper,
+  Moss. Colours only.
+- **security** A second way in, opted into in the vault's Settings,
+  *Cover app*: the strip of the ten latest pictures at the top of the
+  gallery, each of its ten places tapped once in your own order. The title
+  then does nothing. Nothing on the cover reacts to a right or wrong tap.
+  There is no fallback: forget the order and the vault can't be opened on
+  that phone (a backup can still be restored elsewhere with the recovery
+  code). The default stays three taps on the title.
+- 42 launcher skins (name and icon), Pictures by default: plain names for a
+  gallery, a camera or a clip tool, each with its own drawing, as adaptive
+  icons (including the themed, one-colour kind). They are chosen from a
+  grid in the vault's Settings, *Cover app*. A new choice shows once you
+  leave the app. This helps against a person looking at the phone, not
+  against a tool that scans it: the app's own name, in Android's Settings
+  and permission prompts, is always "Pictures" whatever the skin; the
+  whole list of skins can be read in the app's file; and package, signing
+  certificate and internal names are the same on every phone. A
+  home-screen shortcut of the old skin goes away.
+- The skins come from one list (`lib/cover/skins.dart`); `tool/skins.py`
+  writes the manifest, `Skins.kt` and the icons' wrappers from it, and a
+  test checks that they agree.
+- Fixed: a chosen skin was only put in place when the vault was locked with
+  the app on screen. Leaving with the Home button locked the vault but kept
+  the old name and icon; it now changes them too.
+- The vault's starting size is chosen at setup: 128 MB, 256 MB (as
+  before), 512 MB, 1 GB or 2 GB, with a note that a small vault grows
+  sooner and each growth shows that more was stored.
+- Debug builds keep a launcher entry on MainActivity (the Flutter tool
+  needs one), so they show two icons; release builds show only the skin.
+
+## Stage 4e (unreleased): storage shells for large vaults
+
+- New: a vault that outgrows its main file (3 GB by default; Settings,
+  Storage pieces, can make pieces of 2 GB, 1 GB or 500 MB) continues in
+  **storage shells**: up to ten small helper apps bundled in the app and
+  installed by it, one tap each in Android's installer (the first time,
+  Android also asks to allow the app to install apps). A shell has no
+  launcher icon, no activity and asks for no permissions; it holds one file
+  that only an app signed with the same key can open. Two shells hold
+  parity: the vault opens and reads with any two shells missing, and
+  Storage pieces installs missing ones again (one tap each) and rebuilds
+  them. Since this stage the app
+  grows no file of the vault past 4,000,000,000 bytes. A vault that never
+  needs shells stays one file, as before. Design and limits:
+  [SHELLS_DESIGN.md](docs/SHELLS_DESIGN.md).
+- **security** The duress PIN, "Erase everything" and an erase order
+  overwrite every installed shell's file at its size, after the keys.
+- Not hidden: Android's Settings lists every installed shell with its
+  size, and the app's manifest names them and asks to install apps. If more
+  than two are missing the vault does not open, and the lock screen counts
+  that as a wrong PIN. The stop code does not wipe shells. A vault spread
+  over shells moves to another phone **in parts**, none over 3 GB: the
+  sender picks a place for each; the other phone says how many storage
+  pieces it needs and writes nothing until they are there, then asks for
+  each part (checked against its length and hash). A failure on either
+  side leaves nothing half-written (SHELLS_DESIGN.md §10).
+- Checked on the emulator with 8 MiB pieces (`tool/shells_test.sh`); not
+  on a real phone, with a release build or at the production sizes.
+
+## Stage 5 (unreleased): nothing telling inside the app file
+
+- **security** A text search of the app file (`strings`, or a scanner
+  looking for words) no longer finds what the app is. The texts that say
+  it ("Decoy vault", "Duress PIN", "recovery code", and so on, 437 of them
+  in Dart and Kotlin) are kept XOR-ed with a key made fresh at each
+  release build and decoded when shown (`tool/texts.py`, from readable
+  `texts.txt` files). Release builds obfuscate Dart names
+  (`tool/build_release.sh`; keep the symbol files with each release) and
+  run from a neutral path so the build folder's name does not get in.
+  Internal names are neutral: method channels (`app.media/...`), the
+  shells' asset folder, enum names, and the Kotlin package
+  (`com.videotrimmer.local`, the same as the app's id, which does not
+  change). `tool/apk_words_test.sh` checks a built APK: 1,851 hits in the
+  last release-mode build before this change, none after, with an
+  allow-list of library and engine names that every app carries, each
+  with its reason. This stops a casual look, not an analyst: the key is in
+  the app and the app shows every text.
+- The app file no longer carries SQLite, a database library the app does
+  not use. An old build had left it in the build folder, and it went into
+  every file from v3.0.0 to v3.2.1 (1.7 MB, or 5 MB in the universal one).
+  `tool/build_release.sh` now clears that folder and stops if the app file
+  holds a library that is not expected (`tool/apk_libs.py`).
+- After updating, set the assistant-button trigger again if you used it
+  (Android names it by the class that moved), choose your launcher skin
+  again (it returns to Pictures), and re-add a home-screen shortcut.
+
 ## Stage 4d (unreleased): erasing a phone remotely
+
+- **Phone notification about erase orders** (Settings, Remote erase; off
+  by default, marked not recommended): when the locked phone meets an
+  erase order for itself, Android shows one short notification under the
+  app's name, in the cover's words ("A request could not be completed."
+  for an order it ignores, "Cleanup started." for one it carries out).
+  Off, orders are mentioned only inside the vault, as before. On, it can
+  show on the lock screen that the app has something to say. Android 13
+  and later ask to allow notifications when it is turned on.
 
 - **security** When you revoke another phone (after a restore, from the
   Backup screen's phone rows), you can also **erase this app's data on
@@ -37,8 +306,9 @@ Security-relevant changes are marked **security**.
   said inside the vault. What the receipt needs survives the erase in one
   small file sealed under a hardware key of its own; it is sent after the
   keys, the vault file and every folder are gone, retried for the chosen
-  window (30 days by default) if there is no network, then removed with
-  its key, sent or not.
+  window (30 days by default; 1, 3 or 6 hours at the shortest) if there is
+  no network, then removed with its key, sent or not, also on a phone that
+  never gets a network again.
 - Opening a decoy vault or using the stop code stops the listening, until
   the real vault is opened again with its own PIN.
 - Other phones of the backup are told, inside their vault only, when an
@@ -569,9 +839,9 @@ Every item here was a flaw in all earlier versions. If you run one, upgrade.
   PIN, and moving the vault out now ask for the vault's PIN again. Before,
   an open vault was enough, so an app able to drive the screen (one granted
   the Accessibility permission) could have copied the whole vault out.
-- **security** The recovery code and the transfer code are no longer
-  readable by accessibility services, and a screen reader says nothing for
-  them.
+- **security** Where the app shows the recovery code or the transfer code,
+  accessibility services can no longer read it, and a screen reader says
+  nothing for it. (Where a code is typed in, they still can.)
 - **security** Holding to confirm (shred a file, remove a decoy, close a
   backup account) could be triggered by a tap when the phone's animations
   were switched off. It now always takes its full time.

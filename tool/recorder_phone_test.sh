@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs integration_test/recorder_device_test.dart and plays the user's part:
 # when the test prints "[rec] press …", the volume keys are pressed (down ×3
-# unless it says "up4" or "mixed"); for "screen-off" the screen is turned off
+# unless it says "up4", "mixed", or "up1"/"down1" for the capture keys); for "screen-off" the screen is turned off
 # first; "[rec] wake" wakes it; "[rec] assist …" sends the assist intent (or,
 # on an emulator, makes the app the assistant app and presses the assistant
 # key, putting the previous assistant back afterwards).
@@ -70,7 +70,7 @@ press() {
 }
 
 # The class keeps its own package; only the application id was renamed.
-ASSIST_ACTIVITY="$PKG/com.example.gesture_unlock.AssistTriggerActivity"
+ASSIST_ACTIVITY="$PKG/com.videotrimmer.local.AssistTriggerActivity"
 assist_intent() {
   "$ADB" -s "$DEVICE" shell am start -W -a android.intent.action.ASSIST -n "$ASSIST_ACTIVITY" "$@" >/dev/null
 }
@@ -110,12 +110,13 @@ while kill -0 "$TEST" 2>/dev/null; do
     ask="${asks[$handled]}"
     case "$ask" in
       *"screen-off (start)"*)
-        "$ADB" -s "$DEVICE" shell input keyevent KEYCODE_SLEEP
-        sleep 2
+        screen_off_listening "$ADB" "$DEVICE" "$PKG"
         screen_off_press ;;
       *"screen-off (stop)"*) screen_off_press ;;
       *"press mixed"*) press 115 115 114 115 115 ;;
       *"press up4"*) press 115 115 115 115 ;;
+      *"press up1"*) press 115 ;;
+      *"press down1"*) press 114 ;;
       *"assist-forged"*) assist_intent --es android.intent.extra.REFERRER_NAME android-app://com.android.systemui ;;
       *"assist-key"*) assist_key ;;
       *"assist-done"*) restore_assist ;;

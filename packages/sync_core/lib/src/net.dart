@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -91,7 +92,7 @@ class PinMismatchException implements Exception {
   final String host;
   const PinMismatchException(this.host);
   @override
-  String toString() => 'PinMismatchException: the key of $host is not the one this vault was given';
+  String toString() => Tx.pinmismatchexceptionTheKeyOfXIs(host);
 }
 
 /// Whether [e] is the server's certificate being refused: a pin that

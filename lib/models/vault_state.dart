@@ -1,10 +1,10 @@
 /// Where the lock is in its cycle.
-enum UnlockState {
+enum AccessState {
   locked,
   authenticating,
-  unlocked,
+  open,
   failed,
   lockout,
-  panicLocked,
+  quickLocked,
 }
 

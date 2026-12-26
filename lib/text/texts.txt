@@ -1,0 +1,399 @@
+# Texts kept out of the built app as plain text (tool/texts.py).
+# name: text, with {0} {1} for values; \n is a line break.
+# After editing: python tool/texts.py gen
+encryptedfilepath: encryptedFilePath
+isdecoy: isDecoy
+vault: vault/
+vaultIsLocked: vault is locked
+readingTheBackup: Reading the backup…
+removeFromTheBackupNow: Remove from the backup now
+deletesThisFileSEncryptedPieces: Deletes this file's encrypted pieces from the server now, instead of at the next "Free up server space". Every version of it goes; none can be restored afterwards.\n\nWhat this cannot do: a server that kept copies (its own backups, or a server that does not really delete) may still have the encrypted pieces. And the backup's log still shows that something was saved and later deleted, and when, though not its name or content.
+removingAnythingFromTheBackupNeeds: Removing anything from the backup needs the recovery code, so a phone in the wrong hands can never erase what already reached the server.
+nothingHasBeenBackedUpYet: Nothing has been backed up yet.
+theBackupStoppedBeforeItFinished: The backup stopped before it finished. What already went up is kept; run it again to continue. ({0})
+disconnectBackup: Disconnect backup?
+thisPhoneForgetsTheBackupAccount: This phone forgets the backup account. Nothing already on the server is deleted, and you can still restore it with your recovery code.
+restoreFromTheBackup: Restore from the backup
+filesThatAreMissingHereAs: Files that are missing here, as backed up now
+asTheBackupWasOnA: …as the backup was on a date I choose (undoes later changes and deletions)
+revokingNeedsTheRecoveryCodeThe: Revoking needs the recovery code. The server refuses that phone from then on; anything it already uploaded stays in the backup.
+thisNeedsTheRecoveryCodeFrom: This needs the recovery code. From now on that phone can no longer read or change the backup; it may finish sending what it holds, for up to 14 days, and is then refused.
+finishStartingOverTheRestOf: Finish starting over: the rest of the vault is uploaded to the new account, checked, and then the old one is closed. Needs the old recovery code.
+ifAPhoneWithAccessTo: If a phone with access to this backup was taken, or the recovery code may have been seen: this vault moves to a new backup account with new keys and a new recovery code. Files that are only in the backup come back to this phone first. Everything is uploaded again and checked, and only then is the old account closed and emptied on the server. Version history stays with the old account and goes with it. Type the current recovery code.
+thisIsTheNewRecoveryCode: This is the NEW recovery code, for the new backup account. Once the old account is closed the old code opens nothing. Write the new one on paper, keep it away from the phone, and destroy the old one when this has finished.
+movedToANewBackupAccount: Moved to a new backup account with the new recovery code; the old account is closed.{0}{1}{2}
+backupTor: backup-tor
+throughOrbotTheServerAndThe: Through Orbot: the server and the network never see this phone's address. Slower.
+offBackUpWithTheButton: Off: back up with the button.
+autoBackup: auto-backup
+autoBackupState: auto-backup-state
+backUpAutomatically: Back up automatically
+readerComputer: Reader (computer)
+opensTheSealedBackupAddedX: Opens the sealed backup. Added {0}.
+backup: Backup
+backupNote: backup-note
+backUpToAServerYou: Back up to a server you trust
+filesAreEncryptedOnThisPhone: Files are encrypted on this phone before they leave it. The server stores scrambled pieces and never receives a key, a file name or anything readable.
+httpsBackupExampleOrg: https://backup.example.org
+backupPinState: backup-pin-state
+notBackedUpYet: Not backed up yet
+lastBackupXXX: Last backup {0} · {1} {2}
+backUpNow: Back up now
+backupAlarm: backup-alarm
+sealed: Sealed
+restoreFilesFromTheBackup: Restore files from the backup
+newKeysTheOldAccountIs: New keys; the old account is closed. Needs the recovery code.
+sealedOn: sealed-on
+sealedToReaderX: Sealed to reader {0}
+notFinishedWhatThisVaultBacked: Not finished: what this vault backed up before is still readable with this phone's keys. Use "Start over on a new account" below; until then nothing is released.
+newBackupsAreSealedThisPhone: New backups are sealed. This phone cannot read them back.
+sealedOffer: sealed-offer
+aReaderKeyWasPublishedFor: A reader key was published for this backup with your recovery code. Fingerprint {0}. Compare it with the one the reader on your computer shows. Seal this vault to it?\n\nThen this phone keeps nothing readable of what the backup holds (notes and favourites excepted), and cannot bring it back: only the reader can open it.
+theReaderAskedWithYourRecovery: The reader asked, with your recovery code, to stop sealing. New backups would be readable with this phone's keys again. What was sealed stays sealed.
+sealedAccept: sealed-accept
+sealedDecline: sealed-decline
+nothingSealed: Nothing (sealed)
+keepingLessIsOffAnAlarm: Keeping less is off: an alarm about the backup server was raised. Nothing more is released until you choose a setting again here.
+sealedCount: sealed-count
+xXSealed: {0} {1} sealed
+onlyTheReaderOnYourComputer: Only the reader on your computer can open {0}.
+xXFullSizeOnlyIn: {0} {1} full size only in the backup.
+theFullSizeOfEachPhoto: The full size of each photo, video and recording the backup is shown to hold goes from this phone; a smaller copy stays.\n\nThe backup server then holds the only full copy. It can lose it, or refuse to hand it back, and nothing on this phone can stop that.\n\nThe smaller copies stay on the phone, so this saves space; it does not make the phone safer if it is taken.\n\nThe vault file on the phone does not get smaller: the space is reused for new items.
+onceTheBackupIsShownTo: Once the backup is shown to hold an item, it goes from this phone. With "Nothing", no copy stays and its title and thumbnail are cleared: only the reader on your computer can open it, and this phone can never bring it back.\n\nThe backup server then holds the only copy here. If it loses it, the item is gone.\n\nNotes and favourites are not sealed: they stay readable on this phone.
+noCopyNoTitleOnlyThe: No copy, no title: only the reader can open them.
+xSealedXInTheBackup:  {0} sealed {1} in the backup: only the reader on your computer can open {2}.
+xXInTheBackupS:  {0} {1} in the backup's log could not be read and {2} left out: something saved or deleted around then may be missing here.
+noConnectionAndTheUploadQueue: No connection, and the upload queue is full: {0}. The rest goes up the next time this vault is open with a signal.
+noConnectionXXQueuedAnd: No connection: {0} {1} queued, and go up as soon as there is a signal, even with the vault locked.
+xFullSizeXNowOnly: {0} full-size {1} now only in the backup ({2})
+backupFinishedXXSentIn: Backup finished: {0}. {1} sent in {2} s.{3}
+backupResult: backup-result
+backupAlarmX: backup-alarm-{0}
+backupAlarmDismiss: backup-alarm-dismiss
+offBackupRunsOnlyWhileThe: Off: backup runs only while the vault is open.
+onButNotSetUpOn: On, but not set up on this phone right now. It is set up at the next backup with a connection.
+onWithNoSignalNewThings: On. With no signal, new things wait in a sealed queue and go up as soon as there is one, even locked.
+changeTheStopCode: Change the stop code
+setAStopCode: Set a stop code
+stopCode: Stop code
+ifYouTypeThisCodeOn: If you type this code on the lock screen, it looks like a wrong PIN, and the upload queue and its login are wiped. Your vault and your backup stay as they are. "Clear cache" in the gallery's menu does the same. Uploading while locked starts again the next time this vault backs up with a connection.
+stopCodeRemoved: Stop code removed.
+stopCodeSet: Stop code set.
+stopCodeSavedItWorksOnce: Stop code saved. It works once the upload queue is set up: after the next backup with a connection.
+filesOnlyTheOldBackupHas: Files only the old backup has
+theOldBackupHoldsXX: The old backup holds {0} {1} that {2} not on this phone, saved by {3} you have revoked. Starting over closes the old backup and deletes what it holds.\n\nBring them back into this vault too: they may include what a phone in the wrong hands added, so look at them afterwards. Leave them: they are deleted with the old backup, for good.
+theOldBackupCanTBe: The old backup can't be checked
+theOldBackupSHistoryDid: The old backup's history did not pass its checks: the server shows an older or changed history than this phone saw before. Nothing can be brought back from it.\n\nIf you go on, what this phone holds moves to the new account, and anything that only the old backup holds is lost when it is closed.
+recoveryCode: Recovery code
+recoveryInput: recovery-input
+recoveryOk: recovery-ok
+thatIsNotARecoveryCode: That is not a recovery code (16 groups of 4).
+recoveryGroupX: recovery-group-{0}
+thisRecoveryCodeIsTheOnly: This recovery code is the only way to get your backup onto a new phone, or to cut off a phone that was taken. It is never stored on this phone. Write it on paper and keep it away from the phone.
+recoveryCode2: recovery-code
+recoveryWritten: recovery-written
+recoveryConfirm: recovery-confirm
+anEraseOrderForAnotherPhone: An erase order for another phone has not reached it yet. That phone can still receive it after the old account is closed, but you will not see a confirmation for it.
+anotherPhoneReceivedAnEraseOrder: Another phone received an erase order but has not confirmed it yet. Once the old account is closed, you will not see its confirmation.
+photoSavedToTheVaultWith: Photo saved to the vault, with where it was taken.
+photoSavedToTheVaultNo: Photo saved to the vault. No location yet: allow it, or wait for a fix, to record where.
+recordingEncryptedAsItGoes: Recording. Encrypted as it goes.
+savingTheVideoToTheVault: Saving the video to the vault…
+theVideoWasnTMovedIn: The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.
+videoSavedToTheVault: Video saved to the vault.
+movingTheVideoIntoTheVault: Moving the video into the vault…
+fromNowOnOnlyThisOrder: From now on only this order on the strip opens the lock screen; three taps on the title do nothing. If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. Only a backup, restored with your recovery code, would bring your files back.
+wayInToThisLockScreen: Way in to this lock screen
+exportNeedsTheFullSizeWhich: Export needs the full size, which is in the backup. Fetch it first?
+anUnencryptedCopyOfXWill: An unencrypted copy of "{0}" will be saved where you choose next.\n\nIt stays there until you delete it, and anyone who gets the phone, or connects it to a computer, can read it. Inside the vault it stays protected. The vault keeps a list of what you exported (Settings, What I exported), where you can delete the copy later.
+shredX: Shred "{0}"?
+itsFullSizeIsOnlyIn: Its full size is only in the backup. Shredding it here deletes it in the backup too, at the next backup, and the full size goes from the server when the backup is next freed up. The copy on this phone is overwritten. It cannot be recovered from this phone.
+holdToShred: Hold to shred
+eachExportIsAnUnencryptedCopy: Each export is an unencrypted copy outside the vault. It stays where you put it until it is deleted.
+exportedFromThisVault: Exported from this vault
+versionsBeforeSavedExportsInA: Versions before 3.4 saved exports in a folder the Files app doesn't show, and never removed them. These are still on the phone. They are not tied to a vault.
+theBackupServerDidNotHand: The backup server did not hand a file over last time.
+fullSizeIsInTheBackup: Full size is in the backup. This is a smaller copy.
+shred: Shred
+fullSizeIsInTheBackup2: Full size is in the backup.
+xStoredEncrypted: {0} · stored encrypted
+offForThisVaultTheApp: Off for this vault. The app is still your assistant app; choose another in Android's settings.
+hiddenRecorder: Hidden recorder
+withTheScreenOffPressX: With the screen off, press {0} {1} times quickly (about half a second per press). Do it again to stop. Pressing the other volume button starts the count again. No need to unlock or look at the phone.
+theAudioIsEncryptedToThis: The audio is encrypted to this vault as it's recorded. The phone can't play it back; it moves into this vault the next time you unlock it. The other vault never sees it.
+unlockSoonAfter: Unlock soon after
+untilYouUnlockThisVaultIts: Until you unlock this vault, its recordings wait, encrypted, in the app's storage. Nobody can play them, but a forensic examination of the phone could show that recordings exist that the vault you opened can't read.
+pinOrPassphrase: PIN or passphrase
+unlock: Unlock
+enterTheTransferCodeGroupsOf: Enter the transfer code: 8 groups of 4 characters.
+thatTransferCodeDoesnTOpen: That transfer code doesn't open this file.
+thisFileIsnTAMoved: This file isn't a moved vault, or it's damaged.
+eachVaultNeedsItsOwnPin: Each vault needs its own PIN.
+theVaultCouldNotBeMoved: The vault could not be moved in: {0}
+enterTheTransferCode: Enter the transfer code
+setAPinForEachVault: Set a PIN for each vault
+forTheVaultOnThisPhone: For the vault on this phone. It can be the old one, if it has at least {0} digits.
+thisFileHoldsXVaultsThe: This file holds {0} vaults: the one it was moved from, and its decoy. They can keep their old PINs if those have at least {1} digits.
+moveAVaultHereXOf: Move a vault here  ·  {0} of 3
+pinForTheVault: PIN for the vault
+pinForItsDecoy: PIN for its decoy
+pinForDecoyX: PIN for decoy {0}
+recoveryWords: Recovery words
+eraseOrderedXButThatPhone: erase ordered{0}, but that phone cannot be erased remotely: it does not carry the order out
+eraseOrderedXNotReceivedYet: erase ordered{0}, not received yet (the order can act until{1})
+eraseReceivedXNoConfirmationYet: erase received{0}, no confirmation yet
+eraseConfirmedOnX: erase confirmed on{0}
+aConfirmationCameThatDoesNot: a confirmation came that does not check out with that phone's key: do not count on the erase
+eraseOrderCancelledX: erase order cancelled{0}
+cannotBeErasedRemotely: cannot be erased remotely
+theNextTimeThatPhoneReaches: The next time that phone reaches the backup server, it erases the vault, every decoy vault in it, recordings waiting to be filed and its upload queue, without its PIN, even if someone is using it at that moment. Afterwards the app on it opens only as its cover, with no way into a vault. It cannot reach files that were exported or shared from it. You will see here whether it confirmed the erase.
+theEraseHappensOnlyWhenThat: The erase happens only when that phone reaches the server with this app able to run. A phone that is switched off, offline, in a shielded bag, or has had the app force-stopped, its stop code used or a decoy vault opened, does not get the order; nor does one that has stopped listening (90 days after its vault was last opened online, unless set otherwise on it). If someone copied the phone's storage before the erase, the erase does not reach that copy. A confirmation means the app did the erase; it cannot prove that no copy exists.
+thatPhoneCanNotBeErased: That phone can not be erased remotely: it has never told this backup how to check an order (its app is older, it was set up before and its recovery code was never typed on it, or "cannot be erased remotely" is on there).
+thatPhoneCanNotBeErased2: That phone can not be erased remotely: this backup server is older than the version that can pass on an erase order.
+theServerRefusesItFromNow: The server refuses it from now on. Anything it saved while offline and has not sent yet will not reach this backup.
+fromNowOnItCanNo: From now on it can no longer read or change the backup. It may finish sending what it saved while offline, for up to 14 days (until its upload login expires), or until it says it has sent everything. Then the server refuses it.
+thisBackupServerCanOnlyRevoke: This backup server can only revoke a phone at once: it is older than the version that lets a phone finish sending first.
+ifThatPhoneKeepsSomeFiles: If that phone keeps some files only as a preview ("Full size is in the backup"), it can no longer fetch their full size once it is revoked or being revoked. They stay in the backup, and this phone has them. If you still use that phone, open its vault first and use Backup › "Fetch everything back", then choose here.
+untilYouChooseTheOtherPhones: Until you choose, the other phones stay fully active: they can read and change everything in this backup. You can choose later in Backup › Phones (it needs the recovery code).
+phoneXErase: phone-{0}-erase
+alsoEraseThisAppSData: Also erase this app's data on that phone
+otherPhonesWithThisBackup: Other phones with this backup
+anotherPhoneWithThisBackup: Another phone with this backup
+thesePhonesAlsoBackUpHere: These phones also back up here. What should happen to each?
+phonesEraseLimits: phones-erase-limits
+phonesEraseUntil: phones-erase-until
+onAndroidAndLaterTheApp:  On Android 15 and later the app makes this key so that it works only while the phone is unlocked (a key made before the phone was updated to 15 keeps working while it is locked).
+thePhoneSOwnLockKeeps: The phone's own lock keeps people out of the phone, and its storage encryption depends on it.
+withoutAPinPatternOrPassword: Without a PIN, pattern or password on the phone, anyone holding it can use it, and the phone's storage encryption protects nothing.
+vaultKeyX: Vault key: {0}
+theseAppsCanReadWhatIs: These apps can read what is on the screen and tap for you, in the vault too. Switch off any you do not recognise (Settings, Accessibility).
+aKeyboardAppSeesEverythingTyped: A keyboard app sees everything typed with it. PINs use the vault's own keypad, but notes and names in the vault are typed with this keyboard.
+aKeyboardAppSeesEverythingTyped2: A keyboard app sees everything typed with it. PINs use the vault's own keypad; notes and names are typed with this keyboard.
+typeThisVaultSPinTo: Type this vault's PIN to continue.
+savedToTheVault: Saved to the vault.
+stoppedTheRecordingWillAppearIn: Stopped. The recording will appear in the vault shortly.
+tapToRecordTheAudioIs: Tap to record. The audio is encrypted as it's captured and goes straight into the vault.
+aVolumeButtonOrTheAssistant: A volume button or the assistant button starts and stops it, without unlocking.
+changeDecoyPin: Change decoy PIN
+thePinYouCanHandOver: The PIN you can hand over if forced. It opens only the decoy vault.
+setUpADecoyVault: Set up a decoy vault
+ifSomeoneForcesYouToUnlock: If someone forces you to unlock, give them this PIN instead. It opens a separate, ordinary-looking vault; nothing on the phone shows a second one exists. Fill it with believable files after creating it.
+makingRoomForTheDecoy: Making room for the decoy…
+decoyProgress: decoy-progress
+decoyVaultCreatedLockAndOpen: Decoy vault created. Lock and open it with its PIN to add content.
+couldNotCreateDecoyX: Could not create decoy: {0}
+duressPin: Duress PIN
+duressExplanation: duress-explanation
+duressUnderstood: duress-understood
+setUpADuressPin: Set up a duress PIN
+differentFromEveryOtherPinOn: Different from every other PIN on this phone. Typed at the lock screen, it erases everything on this phone; nothing opens.
+duressPinSet: Duress PIN set.
+couldNotSetTheDuressPin: Could not set the duress PIN: {0}
+savedItTakesEffectAtThe: Saved. It takes effect at the next backup.
+eraseOptionX: erase-option-{0}
+remoteErase: Remote erase
+eraseStatus: erase-status
+eraseOff: erase-off
+thisPhoneCannotBeErasedRemotely: This phone cannot be erased remotely
+eraseCheckin: erase-checkin
+askForAnEraseOrderEvery: Ask for an erase order every
+eraseRetry: erase-retry
+keepTryingToConfirmAnErase: Keep trying to confirm an erase for
+eraseListen: erase-listen
+keepListeningWithoutTheVaultOpened: Keep listening without the vault opened for
+thisPhoneCanBeErasedRemotely: This phone can be erased remotely, by an order made with your recovery code on another phone.
+thisPhoneCannotBeErasedRemotely2: This phone cannot be erased remotely: switched off below.
+thisPhoneCannotBeErasedRemotely3: This phone cannot be erased remotely yet: type your recovery code once (the line on the vault's main screen).
+withThisOnAnEraseOrder: With this on, an erase order from another phone is never carried out here, and this phone stops asking for one.
+whileTheVaultIsLockedThis: While the vault is locked, this phone asks your backup server whether an erase was ordered, about this often, whenever it has a network. It does so even if it never sends anything else while locked (also with "Upload while locked" off): one small request each time, which anyone who can see this phone's network traffic can see too. Android may stretch the time when the phone is idle.
+afterAnEraseHowLongThis: After an erase, how long this phone keeps trying to tell your other phone that it is done, if there is no network then. Meanwhile one small sealed file waits on it.
+afterThisLongWithoutTheVault: After this long without the vault being opened online, the phone stops asking until the vault is next opened online.
+duressPinErasesEverythingOnThis: Duress PIN: erases everything on this phone; nothing opens.\n\nIf this PIN is ever typed on the lock screen, everything this app keeps on this phone is erased at once: this vault, every decoy vault, recordings waiting to be filed, and the backup queue. No vault opens; the app goes back to its cover, as it does when it locks, and there is no way into a vault on this phone afterwards. There is no undo, and no warning.\n\nA decoy PIN is different: it opens a second vault.\n\nFiles you exported or shared from the vault are not reached, nor is a copy of the phone made before. A backup on your server is not touched: its recovery code can restore it later.
+eraseEverythingOnThisPhone: Erase everything on this phone?
+eraseExplanation: erase-explanation
+eraseContinue: erase-continue
+everyVaultOnThisPhoneDecoy: Every vault on this phone, decoy vaults included, is erased for good, with recordings waiting to be filed and the backup queue. The app then shows only its cover, with no way into a vault. To use a vault on this phone again, clear the app's data or reinstall it.\n\nFiles you exported or shared are not reached, nor is a copy of the phone made before. A backup on your server is not touched.\n\nType this vault's PIN to erase.
+duressPinRemoved: Duress PIN removed.
+thisCopiesTheVaultFileStill: This copies the vault file, still encrypted, to a place you choose (a memory card, a USB drive, your computer). You then get a one-time transfer code.\n\nOn the other phone (or after reinstalling the app), choose "Move a vault here" when setting up, pick the file and enter the code. You set new PINs there.\n\nAnyone with both the file and the code can open what's in it without a PIN: keep them apart, and delete the file once the move is done. This vault stays as it is.
+copyingTheVault: Copying the vault…
+theVaultCouldNotBeCopied: The vault could not be copied: {0}
+transferCode: Transfer code
+removeTheDecoyVault: Remove the decoy vault?
+everythingInItIsErasedAlong: Everything in it is erased, along with any vault it holds. This cannot be undone.
+decoyVaultRemoved: Decoy vault removed.
+thePinThatOpensThisVault: The PIN that opens this vault
+decoyVault: Decoy vault
+decoyPinOpensASecondVault: Decoy PIN: opens a second vault
+theDecoyVaultIsDamaged: The decoy vault is damaged
+itCanTBeOpenedRemove: It can't be opened. Remove it and set it up again; this vault is unaffected.
+removeDecoyVault: Remove decoy vault
+erasesTheDecoyAndEverythingIn: Erases the decoy and everything in it
+erase: Erase
+duressChange: duress-change
+changeDuressPin: Change duress PIN
+duressPinErasesEverythingOnThis2: Duress PIN: erases everything on this phone; nothing opens
+duressRemove: duress-remove
+removeDuressPin: Remove duress PIN
+duressSet: duress-set
+eraseEverything: erase-everything
+eraseEverythingOnThisPhone2: Erase everything on this phone
+everyVaultOnThisPhoneDecoys: Every vault on this phone, decoys included. Needs your PIN.
+encryptedCopiesOnAServerYou: Encrypted copies on a server you trust
+itsNameAndIconAndThe: Its name and icon, and the way in to this lock screen
+noFileOverGbALarge: No file over 4 GB: a large vault in small add-on apps
+decryptedCopiesOutsideTheVaultAnd: Decrypted copies outside the vault, and deleting them
+yourPinStretchedWithArgonId: Your PIN, stretched with Argon2id, then about a second of work in this phone's secure hardware for every try
+panic: Panic
+aWorkingGalleryAndCameraIts: A working gallery and camera; its way in to this lock screen is set in Cover app
+enterTheRecoveryCodeGroupsOf: Enter the recovery code: 16 groups of 4 characters.
+findingYourBackup: Finding your backup…
+xFilesCouldNotBeRestored: {0} files could not be restored. Try again, or open the vault and restore them later from Backup.
+thatCouldNotBeDoneNow: That could not be done now ({0}). Nothing was changed. You can choose again, or later in Backup › Phones.
+restoreFromABackup: Restore from a backup
+setYourVaultPin: Set your vault PIN
+newVault: New vault
+enterTheBackupServerAndYour: Enter the backup server and your recovery code, then a PIN for the vault on this phone (it can differ from the old one).
+thisPinEncryptsYourFilesSo: This PIN encrypts your files, so there is no reset if you forget it. Use {0} to {1} characters. Letters and symbols ("abc" on the keypad) make it much stronger than digits alone.
+connectThroughTorOrbot: Connect through Tor (Orbot)
+theVaultTakesThisSpaceAt: The vault takes this space at once, filled with random data, so its size does not show how much is in it. When full it grows by 256 MB and never shrinks. A small vault grows sooner, and each time it grows shows that more was stored.
+restoreVault: Restore vault
+createVault: Create vault
+openTheVaultAndRestoreLater: Open the vault and restore later
+startAnEmptyVaultInstead: Start an empty vault instead
+restoreFromABackupInstead: Restore from a backup instead
+moveAVaultHereFromAnother: Move a vault here from another phone or app
+laterInSettingsDecoyPinOpens: Later, in Settings. Decoy PIN: opens a second vault. Duress PIN: erases everything on this phone; nothing opens.
+holdsPartOfTheVault: holds part of the vault
+aLargeVaultIsSpreadOver: A large vault is spread over small add-on apps that this app installs, one tap each. Any two of them can go missing and nothing is lost. They are listed in the phone's Settings, under Apps, like any app.
+thisVault: This vault
+thisVaultWasRolledBack: This vault was rolled back
+theVaultFileIsOlderThan: The vault file is older than the last version this phone saved. Someone may have put back an earlier copy of it, which would undo recent changes (new files, deletions, a PIN change). Check that nothing is missing, and that files you deleted are gone.
+addToTheVault: Add to the vault
+encryptedAsItRecords: Encrypted as it records
+archivesBackupsAnything: Archives, backups, anything
+thisVaultNeedsMoreRoomAdd: This vault needs more room. Add storage pieces in Settings, then try again.
+encryptedXTheOriginalIsStill: Encrypted "{0}". The original is still in your phone storage: delete it there if it should not exist outside the vault.
+vault2: Vault
+panicLock: Panic lock
+recoveryKeyHint: recovery-key-hint
+typeTheRecoveryCode: Type the recovery code
+duressMeaningHint: duress-meaning-hint
+duressRenewHint: duress-renew-hint
+yourDuressPinWasSetBy: Your duress PIN was set by an older version, which protected it less. Set it again in Settings to give it the same protection as your PIN.
+addPhotosDocumentsNotesOrRecordings: Add photos, documents, notes or recordings. They stay encrypted on this phone.
+fullSizeIsInTheBackup3: Full size is in the backup
+shreddedItsKeyIsGoneAnd: Shredded. Its key is gone and its data overwritten.
+yourDuressPinNowErasesEverything: Your duress PIN now erases everything on this phone, every vault and decoy included, and nothing opens. It no longer opens the decoy. Set it again in Settings, Erase, to finish the change.
+thisPhoneCanNotBeErased: This phone can not be erased remotely yet: it needs your recovery code typed once. Then, if the phone is lost, another phone with your recovery code can order it erased.
+typeYourRecoveryCodeOnceIt: Type your recovery code once. It is checked with your backup server, and only its public part is kept on this phone, inside the vault, to check an erase order against.
+doneThisPhoneCanNowBe: Done: this phone can now be erased remotely. It starts listening at the next backup.
+theBackupServerCouldNotBe: The backup server could not be reached to check the code. Try again later.
+unlockedonly: unlockedOnly
+phoneerasedexception: PhoneErasedException
+backupFailedX: Backup failed: {0}
+erased: erased
+syncSealed: sync.sealed
+syncSealedOffer: sync.sealed.offer
+syncSealedDeclined: sync.sealed.declined
+syncSealedItems: sync.sealed.items
+sealedItem: Sealed item
+xXFullSizeOnlyIn2: {0} {1} full size only in the backup. Fetch everything back to this phone before {2}.
+theBackupServerIsShowingAn: The backup server is showing an older or changed history than this phone saw before. Nothing was sent to it and nothing on this phone was changed. If the server was restored from an old copy, use "Start over on a new account". If not, someone may be tampering with the server.
+theServerHeldSomethingOtherThan: The server held something other than what this phone sent for {0} {1} of the backup. Someone with the upload login (or the server itself) put it there. This phone sent the real {2} again, and the backup is complete.
+orbot: orbot
+theBackupServerSaidItHeld: The backup server said it held {0} {1} of your files as this phone sent {2}, and then did not hand {3} over as stored. Nothing on this phone was given up because of it. Keeping only previews on this phone is off until you choose it again.
+theBackupServerHandedThisPhone: The backup server handed this phone an erase order that was not made with your recovery code, or not for this phone. It was ignored, and nothing was erased. Someone may be tampering with the server.
+eraseOrdered: erase-ordered
+anEraseWasOrderedForAnother: An erase was ordered for another phone of this backup, with the recovery code. If that was not you, someone has your recovery code: use "Start over on a new account" now, from a phone you trust.
+xXWhoseFullSizeWas: {0} {1} whose full size was kept only in the backup {2} changed or deleted there by another phone. Where the backup still had the full size, it was brought back to this phone and kept. A file still marked "Full size is in the backup" could not be fetched: only its preview is left.
+theServerHoldsSomethingOtherThan: The server holds something other than what this phone sent for {0} {1}, and would not take the real one. The files concerned are not backed up. Your vault is not affected. "Start over on a new account" moves the backup to a new account.
+thisPhoneWasRevokedFromThe: This phone was revoked from the backup account, with the recovery code, on another phone. Nothing from this phone is sent to the backup any more, including anything it was still waiting to send. The vault on this phone is not changed. Files kept here only as a preview ("Full size is in the backup") can no longer be fetched to this phone: they are still in the backup. If this was not you, someone has your recovery code: use "Start over on a new account" from a phone that still has access.
+thisPhoneIsBeingRevokedFrom: This phone is being revoked from the backup account: that was chosen with the recovery code, on another phone. It may still finish sending what it saved while offline, for up to 14 days, and is then refused. Already now it cannot read, change or back up anything there. Files kept here only as a preview ("Full size is in the backup") can no longer be fetched to this phone: they are still in the backup. If this was not you, someone has your recovery code.
+theBackupServerAnsweredWithA: The backup server answered with a key that is not the one this vault was given. Nothing was sent to it. Someone may be intercepting the connection, or whoever runs the server changed its key: ask them. If they did, disconnect and connect again with the new address.
+theBackupServerPresentedACertificate: The backup server presented a certificate this phone does not accept: it is not valid, or not for this address. Nothing was sent. This is not a network problem: check the address, or ask whoever runs the server.
+nothingWasSentThroughTorThe: Nothing was sent through Tor: the Orbot app on this phone is not the one that was there when Tor was turned on for this vault. If you reinstalled Orbot from another source, turn Tor off and on again here.
+sealed2: sealed
+onlyThePreviewIsOnThis: Only the preview is on this phone. The backup could not be reached; try again with a connection.
+orbotTheTorAppIsnT: Orbot (the Tor app) isn't installed. Install it from a source you trust, start it, then try again.
+orbotIsnTRunningStartOrbot: Orbot isn't running. Start Orbot (the Tor app), then try again.
+backupCouldNotBeSetUp: Backup could not be set up on this phone ({0}).
+backupIsNotSetUpFor: Backup is not set up for this vault.
+noBackupOnThatServerOpens: No backup on that server opens with this recovery code.
+thisRecoveryCodeOpensXBackups: This recovery code opens {0} backups on that server, and nothing in them says which is the right one, so none was restored. This happens when "Start over" was used with an app older than version 3.4, or when the server is not behaving. Use the recovery code of the newest backup, or ask whoever runs the server to close the old one.
+thatRecoveryCodeDoesnTMatch: That recovery code doesn't match this backup.
+recovery: recovery
+theBackupSHistoryDidnT: The backup's history didn't pass its checks, so nothing was removed.
+thisFileIsStillInThe: This file is still in the vault. Delete it there first.
+theBackupStillHasThisFile: The backup still has this file as current. Back up first, so the deletion reaches the server, then remove it.
+thisItemIsSealedItsFull: This item is sealed: its full size is in the backup, and only the reader on your computer can open it. This phone cannot bring it back.
+syncErase: sync.erase
+xXSealedOnlyTheReader: {0} {1} sealed: only the reader can open {2}, so this phone cannot move {3} to a new account. Starting over is not possible from this phone.
+xXInTheBackupCould: {0} {1} in the backup could not be brought back to this phone, so nothing was changed. The old backup is untouched.
+theNewRecoveryCodeMustBe: The new recovery code must be a new one, not the old code again.
+theServerNeedsAnInviteCode: The server needs an invite code to make the new account. The old backup is untouched; start over again and give the invite code.
+theNewBackupIsStillMissing: The new backup is still missing {0} {1}, so the old one was kept. Use "Finish starting over" again with a good connection.
+thisBackupServerCanNotPass: This backup server can not pass on an erase order: it is older than the version that can. Nothing was changed.
+thisBackupServerCanOnlyRevoke2: This backup server can only revoke a phone at once: it is older than the version that can let a phone finish sending first. Nothing was changed.
+erase2: erase
+duresspinentered: DuressPinEntered
+thatPinIsAlreadyUsedBy: That PIN is already used by another vault.
+vaultcorruptedexceptionX: VaultCorruptedException: {0}
+thatTransferCodeDoesNotOpen: that transfer code does not open this file
+vaults: vaults
+onePinPerVault: one PIN per vault
+svVault: sv/vault
+thisContainerIsSpreadOverStorage: this container is spread over storage shells
+shellsFill: shells.fill
+noStorageShellsHere: no storage shells here
+theFirstShellsNeedTwoFor: the first shells need two for parity
+duress: duress.2
+vaultLockedDuringX: vault locked during {0}
+duress2: duress
+duressErase: duress.erase
+duressNotice: duress.notice
+theVaultFileWasFoundRolled: the vault file was found rolled back
+theItemIsNotTheContent: the item is not the content the backup holds (it changed since it was checked)
+releaseShred: release-shred
+rematShred: remat-shred
+vaultLockedDuringImport: vault locked during import
+decoyAlreadyExists: decoy already exists
+thisVaultHasARealDecoy: this vault has a real decoy
+decoyShown: decoy.shown
+undertowStop: undertow/stop
+theDecoyIsDamagedRemoveIt: the decoy is damaged; remove it and set it up again
+noDecoy: no decoy
+movingAVaultSpreadOverStorage: moving a vault spread over storage pieces
+shellFileClosed: shell file closed
+shellFileSize: shell file: size
+shellFileRead: shell file: read
+shellFileWrite: shell file: write
+shellFileTruncate: shell file: truncate
+shellFileSync: shell file: sync
+xShellX: {0}/shell{1}
+needsmoreshellsexceptionX: NeedsMoreShellsException({0})
+shellsmissingexceptionX: ShellsMissingException({0})
+shellXIsNotThere: shell {0} is not there
+vaultVideoFull: vault/video-full
+thisPdfCrashedTheIsolatedRenderer: This PDF crashed the isolated renderer. It may be damaged or deliberately malformed. It was kept away from your vault.
+xXThatWereOnlyIn:  {0} {1} that were only in the old backup came back to this phone first.
+asYouChoseXXThat:  As you chose, {0} {1} that revoked phones saved were left, and went with the old backup.
+theOldBackupSHistoryDid2:  The old backup's history did not pass its checks, so nothing was taken from it; what this phone holds was moved.
+theVaultNowHasXFree:  The vault now has {0} free for new items; its file on the phone keeps its size.
+xXInThisBackupX: {0} {1} in this backup {2} sealed: only the reader on your computer can open {3}, so {4} not restored to this phone. {5} in the backup. To have {6} here, export {7} with the reader and import {8} into the vault.
+restoreSealed: restore-sealed
+sealedFiles: Sealed files
+restoreSealedOk: restore-sealed-ok
+eraseNotify: erase-notify
+phoneNotificationAboutEraseOrdersNot: Phone notification about erase orders (not recommended)
+offWhenTheLockedPhoneMeets: Off: when the locked phone meets an erase order it does not carry out, this vault says so the next time it is opened, and nothing else shows. On: Android also shows a short notification under this app's name ("A request could not be completed.", or "Cleanup started." when an order is carried out). It never mentions the vault, but it can appear on the lock screen, and it shows that this app has something to say.
+thisVaultIsSpreadOverStorage: This vault is spread over storage pieces, and moving it as a file is not possible yet. To move it: back it up (Settings, Backup), then on the other phone choose "Restore from a backup" when setting up and type your recovery code. If that phone runs out of room past 3 GB, add storage pieces there (Settings, Storage pieces) and use "Restore files from the backup" again.
+saveOnlyTheAudio: Save only the audio
+savingTheAudio: Saving the audio
+soundNeedsTheFullSize: The sound is in the full size, which is in the backup. Fetch it first?
+soundSavedAsX: Saved as “{0}”.
+soundSavedConvertedX: Saved as “{0}”. This kind of sound can't be copied as it is, so it was converted (to AAC). The video still has the original.
+soundNoneFound: No sound was found in this video. Nothing was saved.
+soundUnreadable: This phone can't read the sound of this video. Nothing was saved.
+soundVideoDamaged: This video failed its integrity check: it was modified or damaged on disk. Its sound was not saved.
+soundPhoneFull: There is not enough free space on this phone. Nothing was saved.
+soundNotSavedX: The audio could not be saved ({0}).

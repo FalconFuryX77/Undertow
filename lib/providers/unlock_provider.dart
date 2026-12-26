@@ -30,16 +30,16 @@ class UnlockProvider extends ChangeNotifier {
   /// Replaced in tests.
   final Future<void> Function() _afterLock;
 
-  UnlockState state = UnlockState.locked;
+  AccessState state = AccessState.locked;
 
-  VaultState _vaultState = VaultState.none;
+  InstallState _vaultState = InstallState.none;
 
-  /// A container is there (set up, or erased: see [VaultState]).
-  bool get isSetupComplete => _vaultState != VaultState.none;
+  /// A container is there (set up, or erased: see [InstallState]).
+  bool get isSetupComplete => _vaultState != InstallState.none;
 
   /// Everything on the phone was erased (Stage 4d): the app is only the
   /// cover. Its hidden entrance does nothing, and setup is not offered.
-  bool get isErased => _vaultState == VaultState.erased;
+  bool get isErased => _vaultState == InstallState.cleared;
 
   /// Whether [isSetupComplete] and [isErased] have been read yet (just
   /// after start they haven't: the hidden entrance waits for them).
@@ -81,8 +81,8 @@ class UnlockProvider extends ChangeNotifier {
        _authService = authService ?? AuthService() {
     _lockedSub = _vault.onLocked.listen((_) {
       _stopShakeWatch();
-      if (state == UnlockState.unlocked) {
-        state = UnlockState.locked;
+      if (state == AccessState.open) {
+        state = AccessState.locked;
         notifyListeners();
       }
     });
@@ -92,6 +92,13 @@ class UnlockProvider extends ChangeNotifier {
   Future<void> _init() async {
     _vaultState = await _vault.state();
     _stateKnown = true;
+    // Erased (Stage 4d): there is no PIN screen, so no lock settings or
+    // counters to read, and the phone must hold nothing in the sealed
+    // settings store, which a first read would create (its key file).
+    if (isErased) {
+      notifyListeners();
+      return;
+    }
     await reloadSettings();
 
     _failedAttempts = await _authService.getFailedAttempts();
@@ -122,13 +129,13 @@ class UnlockProvider extends ChangeNotifier {
     _backgrounded = true;
     if (_shouldLockInBackground) {
       lockVault();
-    } else if (_autoLockOnSwitch && _suppressAutoLock > 0 && state == UnlockState.unlocked) {
+    } else if (_autoLockOnSwitch && _suppressAutoLock > 0 && state == AccessState.open) {
       // A system screen (file picker, permission prompt) is up. If the user
       // leaves it with Home instead of coming back, the vault must not stay
       // open in the background indefinitely.
       _suppressedPauseTimer?.cancel();
       _suppressedPauseTimer = Timer(const Duration(minutes: 3), () {
-        if (_backgrounded && state == UnlockState.unlocked) lockVault();
+        if (_backgrounded && state == AccessState.open) lockVault();
       });
     }
   }
@@ -149,7 +156,7 @@ class UnlockProvider extends ChangeNotifier {
     // that this is not a regular app.
     _backgrounded = false;
     _suppressedPauseTimer?.cancel();
-    if (state == UnlockState.unlocked) _resetInactivityTimer();
+    if (state == AccessState.open) _resetInactivityTimer();
   }
 
   // ─── Shake-to-lock ───────────────────────────────────────
@@ -189,14 +196,14 @@ class UnlockProvider extends ChangeNotifier {
   /// Checks [pin] (bytes from the app's keypad), and wipes it as soon as the
   /// vault has been tried with it.
   Future<bool> verifyPin(Uint8List pin) async {
-    if (state == UnlockState.lockout || state == UnlockState.authenticating) {
+    if (state == AccessState.lockout || state == AccessState.authenticating) {
       CryptoPrimitives.wipe(pin);
       return false;
     }
     // Busy before the first await, so a burst of submissions can't get
     // several guesses in flight at once.
     keystoreTrouble = false;
-    state = UnlockState.authenticating;
+    state = AccessState.authenticating;
     notifyListeners();
     // A lockout may have started while a vault was open (refused PIN
     // changes count too); honour it before checking anything.
@@ -226,7 +233,7 @@ class UnlockProvider extends ChangeNotifier {
           // The app was sent to the background while the PIN was being
           // checked. Don't leave a vault open behind the user's back.
           await _vault.lock();
-          state = UnlockState.locked;
+          state = AccessState.locked;
           notifyListeners();
           unawaited(_endAfterLock(Future.value()));
           return false;
@@ -246,7 +253,7 @@ class UnlockProvider extends ChangeNotifier {
       // Not a wrong PIN: the phone's keystore failed. Counting it would let
       // a flaky keystore lock the owner out of a vault it can't even test.
       keystoreTrouble = true;
-      state = UnlockState.locked;
+      state = AccessState.locked;
       notifyListeners();
       return false;
     } catch (_) {
@@ -256,8 +263,8 @@ class UnlockProvider extends ChangeNotifier {
     try {
       await _onFailedAttempt();
     } finally {
-      if (state == UnlockState.authenticating) {
-        state = UnlockState.locked;
+      if (state == AccessState.authenticating) {
+        state = AccessState.locked;
         notifyListeners();
       }
     }
@@ -284,8 +291,8 @@ class UnlockProvider extends ChangeNotifier {
 
   void _onErased() {
     shortPinSuggested = false;
-    _vaultState = VaultState.erased;
-    state = UnlockState.locked;
+    _vaultState = InstallState.cleared;
+    state = AccessState.locked;
     _lockoutTimer?.cancel();
     clearVaultFromScreen();
     notifyListeners();
@@ -296,7 +303,7 @@ class UnlockProvider extends ChangeNotifier {
 
   Future<void> _onSuccessfulUnlock({bool announce = true}) async {
     await _authService.recordSuccess();
-    state = UnlockState.unlocked;
+    state = AccessState.open;
     _vibrateSuccess();
     _resetInactivityTimer();
     _startShakeWatch();
@@ -327,11 +334,11 @@ class UnlockProvider extends ChangeNotifier {
       final seconds = await _authService.beginLockout();
       _startLockoutCountdown(seconds);
     } else {
-      state = UnlockState.failed;
+      state = AccessState.failed;
       notifyListeners();
       await Future.delayed(const Duration(milliseconds: 2000));
-      if (state == UnlockState.failed) {
-        state = UnlockState.locked;
+      if (state == AccessState.failed) {
+        state = AccessState.locked;
         notifyListeners();
       }
     }
@@ -342,15 +349,15 @@ class UnlockProvider extends ChangeNotifier {
   /// Instant lock (hard shake, or the panic button): keys wiped from memory.
   /// Does nothing unless a vault is open.
   void triggerPanicLock() {
-    if (state != UnlockState.unlocked) return;
+    if (state != AccessState.open) return;
     _resetLockState();
-    state = UnlockState.panicLocked;
+    state = AccessState.quickLocked;
     _vibratePanic();
     notifyListeners();
 
     Future.delayed(const Duration(milliseconds: 600), () {
-      if (state == UnlockState.panicLocked) {
-        state = UnlockState.locked;
+      if (state == AccessState.quickLocked) {
+        state = AccessState.locked;
         notifyListeners();
       }
     });
@@ -358,8 +365,8 @@ class UnlockProvider extends ChangeNotifier {
 
   void lockVault() {
     _resetLockState();
-    if (state == UnlockState.unlocked || state == UnlockState.panicLocked) {
-      state = UnlockState.locked;
+    if (state == AccessState.open || state == AccessState.quickLocked) {
+      state = AccessState.locked;
     }
     notifyListeners();
   }
@@ -405,7 +412,7 @@ class UnlockProvider extends ChangeNotifier {
   // ─── Lockout Handling ────────────────────────────────────
 
   void _startLockoutCountdown(int seconds) {
-    state = UnlockState.lockout;
+    state = AccessState.lockout;
     _lockoutRemaining = seconds;
     notifyListeners();
 
@@ -417,7 +424,7 @@ class UnlockProvider extends ChangeNotifier {
         _lockoutTimer = null;
         _failedAttempts = 0;
         await _authService.clearLockout();
-        state = UnlockState.locked;
+        state = AccessState.locked;
         notifyListeners();
       } else {
         notifyListeners();
@@ -438,12 +445,12 @@ class UnlockProvider extends ChangeNotifier {
       return await op();
     } finally {
       _inactivityHold = null;
-      if (state == UnlockState.unlocked) _resetInactivityTimer();
+      if (state == AccessState.open) _resetInactivityTimer();
     }
   }
 
   void onUserActivity() {
-    if (state == UnlockState.unlocked) {
+    if (state == AccessState.open) {
       _resetInactivityTimer();
     }
   }
@@ -453,7 +460,7 @@ class UnlockProvider extends ChangeNotifier {
     if (_inactivityTimeoutSeconds <= 0) return;
 
     _inactivityTimer = Timer(Duration(seconds: _inactivityTimeoutSeconds), () {
-      if (state != UnlockState.unlocked) return;
+      if (state != AccessState.open) return;
       final held = _inactivityHold != null &&
           DateTime.now().difference(_inactivityHold!) < const Duration(minutes: 10);
       if (_vault.isBusy || _suppressAutoLock > 0 || held) {
@@ -468,11 +475,23 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── Setup Callback ──────────────────────────────────────
 
+  /// For the end of work that goes on when the app is left (a vault being
+  /// made, moved in or restored): locks, as leaving the app would have done,
+  /// if the app is still away. A screen of the system that the app opened
+  /// itself ([withoutAutoLock]) does not count.
+  void lockIfLeft() {
+    if (_backgrounded && _shouldLockInBackground && _vault.isUnlocked) lockVault();
+  }
+
   /// Called when setup has created the vault. The new vault is left
-  /// unlocked; the setup screen navigates into it itself.
-  Future<void> onSetupComplete() async {
-    _vaultState = VaultState.setUp;
+  /// unlocked; the setup screen navigates into it itself. If the app has
+  /// been left meanwhile, the vault is locked. Not before a restore
+  /// ([restoring]), which a lock would cut off: it calls [lockIfLeft] at
+  /// its end.
+  Future<void> onSetupComplete({bool restoring = false}) async {
+    _vaultState = InstallState.setUp;
     _stateKnown = true;
+    if (!restoring) lockIfLeft();
     if (_vault.isUnlocked) {
       await _onSuccessfulUnlock(announce: false);
     } else {

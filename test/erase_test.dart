@@ -9,7 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gesture_unlock/cover/trimmer_home_screen.dart';
+import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
@@ -27,7 +27,34 @@ import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:provider/provider.dart';
 
+import 'package:gesture_unlock/cover/cover_settings.dart';
+import 'package:gesture_unlock/cover/cover_theme.dart';
+
 import 'support/pins.dart';
+
+/// Counts every use of the sealed settings store. On Android its first use
+/// in a process makes the store's key file (shared_prefs/
+/// FlutterSecureKeyStorage.xml), which an erased phone must not hold.
+class CountingStorage implements FlutterSecureStorage {
+  int calls = 0;
+  @override
+  dynamic noSuchMethod(Invocation i) {
+    calls++;
+    return Future<Null>.value(null);
+  }
+}
+
+class CountingCoverStore implements CoverStore {
+  int calls = 0;
+  @override
+  Future<String?> read(String key) async {
+    calls++;
+    return null;
+  }
+
+  @override
+  Future<void> write(String key, String? value) async => calls++;
+}
 
 const realPin = '48291357', decoyPin = '11122233', duressPin = '99900011';
 
@@ -80,7 +107,7 @@ void main() {
     await s.upsertItem(VaultItem(
       id: 'n',
       title: 'note',
-      category: VaultCategory.note,
+      category: ItemKind.note,
       mimeType: 'text/plain',
       fileSizeBytes: 0,
       createdAt: DateTime(2026),
@@ -100,12 +127,12 @@ void main() {
 
   group('the three states', () {
     test('never set up, set up, erased; and back to never set up when the data is cleared', () async {
-      expect(await vault.state(), VaultState.none);
+      expect(await vault.state(), InstallState.none);
       await setUpVault();
-      expect(await vault.state(), VaultState.setUp);
+      expect(await vault.state(), InstallState.setUp);
       final size = await (await vault.containerFile()).length();
       await vault.eraseEverything();
-      expect(await vault.state(), VaultState.erased);
+      expect(await vault.state(), InstallState.cleared);
       expect(await (await vault.containerFile()).length(), size, reason: 'the container is kept at its size');
       // No PIN opens anything: the keys it was made with are gone.
       for (final p in [realPin, decoyPin, duressPin]) {
@@ -113,11 +140,11 @@ void main() {
       }
       // "Clear data" / reinstall: no container, no keys. A fresh app.
       await (await vault.containerFile()).delete();
-      expect(await vault.state(), VaultState.none);
+      expect(await vault.state(), InstallState.none);
       final s = await vault.create(pin: pb('20262027'), initialChunks: 16);
       await vault.lock();
       expect(s.isOpen, isFalse);
-      expect(await vault.state(), VaultState.setUp);
+      expect(await vault.state(), InstallState.setUp);
       expect(await vault.unlockWithPin(pb('20262027')), isNotNull, reason: 'a working fresh app');
     });
 
@@ -127,7 +154,7 @@ void main() {
         crypto: VaultCrypto(binding: _Silent(), pinParams: KdfParams.testing),
         storageDir: () async => tmp,
       );
-      expect(await v.state(), VaultState.setUp);
+      expect(await v.state(), InstallState.setUp);
     });
   });
 
@@ -142,11 +169,11 @@ void main() {
       expect(vault.session, isNull);
       expect(u.isErased, isTrue);
       expect(u.isSetupComplete, isTrue, reason: 'the cover stays; setup is not offered');
-      expect(u.state, UnlockState.locked, reason: 'not "failed": no wrong-PIN feedback');
+      expect(u.state, AccessState.locked, reason: 'not "failed": no wrong-PIN feedback');
       expect(await auth.getFailedAttempts(), 0, reason: 'nothing written for the lock screen');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(processEnds, 1);
-      expect(await vault.state(), VaultState.erased);
+      expect(await vault.state(), InstallState.cleared);
       expect(await vault.unlockWithPin(pb(realPin)), isNull);
       u.dispose();
     });
@@ -259,6 +286,52 @@ void main() {
     });
   });
 
+  group('an erased phone holds nothing in the sealed settings store', () {
+    test('starting the app (the lock state) reads nothing from it', () async {
+      await setUpVault();
+      await vault.eraseEverything();
+      final store = CountingStorage();
+      final u = UnlockProvider(
+        vaultService: vault,
+        authService: AuthService(storage: store),
+        shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+        afterLock: () async {},
+      );
+      await settled(u);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(u.isErased, isTrue);
+      expect(store.calls, 0, reason: 'no lock settings or counters read');
+      u.dispose();
+    });
+
+    test('set up: the same start does read it (so the test above means something)', () async {
+      await setUpVault();
+      final store = CountingStorage();
+      final u = UnlockProvider(
+        vaultService: vault,
+        authService: AuthService(storage: store),
+        shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+        afterLock: () async {},
+      );
+      await settled(u);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(store.calls, greaterThan(0));
+      u.dispose();
+    });
+
+    test('the cover settings: not read, and a theme chosen is not written, when erased', () async {
+      final store = CountingCoverStore();
+      final c = CoverSettings(store);
+      await c.load(askSkin: false, persist: false);
+      await c.setTheme(GalleryTheme.moss);
+      expect(c.theme, GalleryTheme.moss, reason: 'still applies while the app runs');
+      expect(store.calls, 0);
+      final kept = CoverSettings(store);
+      await kept.load(askSkin: false);
+      expect(store.calls, greaterThan(0), reason: 'a set-up phone reads them');
+    });
+  });
+
   group('screens', () {
     Widget app(UnlockProvider u, Widget home) => MultiProvider(
           providers: [
@@ -285,7 +358,7 @@ void main() {
         u = provider();
         await settled(u);
       });
-      await t.pumpWidget(app(u, const TrimmerHomeScreen()));
+      await t.pumpWidget(app(u, const GalleryHomeScreen()));
       await t.pump();
       for (var i = 0; i < 3; i++) {
         await t.tap(find.byKey(const Key('cover-title')));
@@ -307,7 +380,7 @@ void main() {
         u = provider();
         await settled(u);
       });
-      await t.pumpWidget(app(u, const TrimmerHomeScreen()));
+      await t.pumpWidget(app(u, const GalleryHomeScreen()));
       await t.pump();
       for (var i = 0; i < 3; i++) {
         await t.tap(find.byKey(const Key('cover-title')));
@@ -393,6 +466,41 @@ void main() {
       expect(find.text(SettingsScreenTexts.off), findsOneWidget);
       expect(t.widget<Switch>(sw).value, isTrue);
       expect(find.byKey(const Key('erase-checkin')), findsNothing);
+      await t.runAsync(() => vault.lock());
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(minutes: 1));
+      u.dispose();
+    });
+
+    testWidgets('settings: confirming an erase can be kept to 1, 3 or 6 hours', (t) async {
+      tall(t);
+      late UnlockProvider u;
+      late VaultSession s;
+      await t.runAsync(() async {
+        s = await vault.create(pin: pb(realPin), initialChunks: 24);
+        await s.putExtra('sync.config', {'server': 'https://backup.invalid', 'identity': {'account': 'a'}, 'rpk': '00' * 32});
+        await vault.lock();
+        u = provider();
+        await settled(u);
+        await u.verifyPin(pb(realPin));
+        s = vault.session!;
+      });
+      await t.pumpWidget(app(u, const SettingsScreen()));
+      await t.pump();
+      for (final (h, label) in const [(1, '1 hour'), (3, '3 hours'), (6, '6 hours')]) {
+        await t.tap(find.byKey(const Key('erase-retry')));
+        await t.pumpAndSettle();
+        expect(find.descendant(of: find.byType(SimpleDialog), matching: find.text(label)), findsOneWidget);
+        await t.tapAt(const Offset(4, 4)); // closed without choosing
+        await t.pumpAndSettle();
+        // Chosen (as the dialog saves it): kept, and shown in its row.
+        await t.runAsync(() => VaultSync().setEraseSettings(s, EraseSettings(retryHours: h)));
+        expect(VaultSync.eraseSettings(s).retryHours, h);
+        await t.pumpWidget(const SizedBox());
+        await t.pumpWidget(app(u, const SettingsScreen()));
+        await t.pump();
+        expect(find.descendant(of: find.byKey(const Key('erase-retry')), matching: find.text(label)), findsOneWidget);
+      }
       await t.runAsync(() => vault.lock());
       await t.pumpWidget(const SizedBox());
       await t.pump(const Duration(minutes: 1));

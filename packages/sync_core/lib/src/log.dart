@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -32,6 +33,17 @@ class LogOp {
         manifestId = null,
         parent = null;
   static const String receiptKeyFile = '~receipt-key';
+
+  /// Sealed mode: a reader-key announcement (hex [ReaderAnnouncement]
+  /// bytes), published by the reader program. Engines that predate it skip
+  /// it, as they skip [receiptKey]: it is neither a put nor a deletion.
+  LogOp.readerKey(String announcementHex)
+      : type = 'rd',
+        file = readerKeyFile,
+        version = announcementHex,
+        manifestId = null,
+        parent = null;
+  static final String readerKeyFile = Tx.readerKey;
 
   const LogOp._(this.type, this.file, this.version, this.manifestId, this.parent);
 

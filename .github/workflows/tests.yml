@@ -1,4 +1,4 @@
-# Runs the three test suites that need no phone, on every pull request and
+# Runs the four test suites that need no phone, on every pull request and
 # on every push to master. The on-device tests (integration_test/, tool/)
 # need an emulator or a phone and are run by hand; see README "Tests".
 name: Tests
@@ -100,3 +100,36 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Test
         run: python -m pytest -q
+
+  android-unit:
+    # The Kotlin rules that need no phone (android/app/src/test): capture
+    # keys, the eraser, the shells' erase, the Ed25519 check of erase orders,
+    # the upload queue's deadline, process layout, recording owners.
+    name: Android unit tests (JVM, no device)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      # The Android Gradle plugin (8.11) and the build (Java 17 targets)
+      # need JDK 17 or later.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # android/gradlew, its jar and local.properties are not committed
+      # (android/.gitignore): Flutter writes them, with the plugin list the
+      # Gradle build reads, without building anything. Debug unit tests are
+      # signed with nothing (no key.properties needed).
+      - name: Gradle files
+        run: flutter build apk --debug --config-only
+      - name: Test
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace

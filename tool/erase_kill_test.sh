@@ -25,7 +25,7 @@ export MSYS_NO_PATHCONV=1
 DEVICE="${1:-emulator-5554}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.example.gesture_unlock.MainActivity"
+ACT="$PKG/com.videotrimmer.local.MainActivity"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 
@@ -49,6 +49,7 @@ ext="/sdcard/Android/data/$PKG/files/Download"
 APK="$ROOT/build/app/outputs/flutter-apk/app-debug.apk"
 APK="$(cygpath -w "$APK" 2>/dev/null || echo "$APK")"
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || fail "install"
+grant_media "$ADB" "$DEVICE" "$PKG"
 
 # 1. Set up.
 sh_ am start -W -n "$ACT" --es eraseTest prepare >/dev/null

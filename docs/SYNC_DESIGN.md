@@ -25,7 +25,7 @@ or seized.
    and a number.
 
 **Non-goals (for now):** real-time collaboration, sharing with other people,
-Tor, iOS background upload, using third-party clouds directly.
+iOS background upload, using third-party clouds directly.
 
 ## 2. Where sync sits
 
@@ -138,8 +138,10 @@ A **manifest** describes one version of one file. It is sealed under
 }
 ```
 
-`mac` lets a restore verify the reassembled file end to end. Notes under
-16 KiB are inlined in the manifest, which saves a round trip.
+`mac` lets a restore verify the reassembled file end to end. A note's
+text goes up as pieces like any file's content. (An earlier version of
+this document said notes under 16 KiB were inlined in the manifest; the
+code does not do that.)
 
 **Previews** are separate files with `role: "preview"`, made on the phone
 before upload. Rough targets, to be tuned by measurement:
@@ -435,7 +437,7 @@ existing secure delete) only after:
 If the vault is locked when this completes, the deletion is applied the next
 time it is unlocked.
 
-**In the sync engine (Stage 4c), with nothing in the app calling it yet:**
+**In the sync engine (Stage 4c), called by "Keep on this phone" (below):**
 `verifyForRelease` answers whether the phone may give up its copy of a
 file, checked at that moment with the device's full login (never the
 locked queue or an upload-only login): this phone's journal has that
@@ -501,7 +503,7 @@ while the phone is in a pocket. The options:
 | **B. Locked outbox** (recommended) | While unlocked, the engine pre-seals pieces and log records into an **outbox** of random-named files. A background uploader holding only a device credential uploads them. It never has SRK or file names | Pending material takes extra storage until sent (the outbox is capped, e.g. 2 GB; overflow waits for an unlock). A forensic examiner (A3) can see that an outbox and a credential exist, and how much is pending, but not which vault it belongs to or what it contains |
 
 The background credential is sealed under a hardware keystore key that needs
-no user authentication (`u0`). An examiner with root can therefore recover the
+no user authentication (`rc0`). An examiner with root can therefore recover the
 server address and device credential. The credential reveals that the phone
 backs up, not how many vaults it has: as built (§9.1), the queue serves one
 vault at a time.
@@ -548,7 +550,7 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   login) is backed up again as a newer version, whose upload replaces the
   junk (§8). The app raises an alarm when there was junk.
 - **Emergency stop**, for a tense moment, without unlocking anything:
-  "Clear cache" in Video Trimmer's menu, or the stop code typed on the lock
+  "Clear cache" in the cover gallery's menu, or the stop code typed on the lock
   screen (it looks like a wrong PIN). Either shreds the queue and its state,
   deletes the keystore key and cancels the job. Nothing in the vault or on
   the server is touched. The vault notices as soon as it's unlocked
@@ -738,6 +740,20 @@ other phones show it as not erasable (written again when turned off).
   for the vault, which says inside it that the server handed over an order
   that was not made with the recovery code or not for this phone (once per
   new order id); the phone goes on as before.
+- **The notification (opt-in, off by default, not recommended).** By
+  default a phone says nothing outside the vault about orders. With
+  "Phone notification about erase orders" on (Settings, Remote erase; it
+  goes to the listener as `notify` at the next arming), the locked
+  listener also posts one Android notification per order it meets, under
+  the app's own name and in the cover's words: "A request could not be
+  completed." for an order it ignores, "Cleanup started." for one it
+  carries out (posted just before the erase; the erase does not remove a
+  notification already shown). Neither says vault, erase, order or
+  backup, but either can show on the lock screen, which tells anyone
+  holding the phone that this app has something to say. Android 13 and
+  later ask the user to allow notifications when it is turned on
+  (`POST_NOTIFICATIONS`, in the manifest for this only); refused, nothing
+  shows (`OrderNotice.kt`).
 - **The erase.** The same eraser as the duress PIN, with one more file:
   before the flag, the queue writes what the receipt needs (server, pins,
   Tor, the order-only login, account, device, order id, receipt seed, the
@@ -748,7 +764,10 @@ other phones show it as not erasable (written again when turned off).
   then work is cancelled. Sent, or refused for good (4xx), or past its
   window: `tr` is overwritten and deleted and `rc2` deleted. No network or
   a 5xx: kept, and the job tries again (WorkManager's backoff) until the
-  window ends. The pending file reveals, to someone who can read the app's
+  window ends (1 hour to 90 days, 30 days by default). A second job, which
+  needs no network, runs a minute after that and removes both, so a phone
+  kept offline does not keep them (Android may run it later while the
+  phone sleeps). The pending file reveals, to someone who can read the app's
   storage and use its keystore (root on that phone), the server's address
   and an order-only login that can only check in and send a receipt, the
   account and device ids, the order id, and the receipt seed (which can
@@ -939,7 +958,7 @@ real phone network, and the previews' effect on it.
 | M2 | `sync_core` and automatic backup in the app (mode A). **Done: on change, on unlock, when a network appears, with retries; over Tor through Orbot** |
 | M3 | Restore, recovery code, revocation, key rotation. **Done in the app (restore on a new phone, restore missing files "as of" a time or ignoring revoked phones, devices and revocation, "start over" on a new account with a new recovery code). Pairing by QR code is not built** |
 | M4 | Previews. **Done (§5)** |
-| M5 | Locked outbox (mode B) and offload. **Locked outbox built (§9.1). Offload not built (§8.2)** |
+| M5 | Locked outbox (mode B) and offload. **Done: the locked outbox (§9.1); offload as "Keep on this phone" (Stage 4c, §8.2), off by default** |
 | M6 | Version history UI, pruning, append-only mode; measurements published. **Done (§12, §14)** |
 
 ## 16. Open questions

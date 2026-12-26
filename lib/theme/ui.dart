@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../navigation/vault_routes.dart';
 import 'app_fonts.dart';
 
 /// The vault's design tokens and building blocks (see docs/DESIGN.md).
@@ -526,7 +527,7 @@ Future<bool> confirmByHolding(
   required String message,
   required String action,
 }) async {
-  final ok = await showModalBottomSheet<bool>(
+  final ok = await showVaultSheet<bool>(
     context: context,
     isScrollControlled: true,
     builder: (ctx) => SafeArea(

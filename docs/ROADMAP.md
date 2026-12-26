@@ -1,7 +1,8 @@
 # Roadmap
 
 What we've agreed to build, what's still open, and ideas we parked (and why).
-Last updated 2026-11-16, at v3.0.0 (Undertow).
+The build plan below is the one of v3.0.0 (2026-11-16); what was built
+since is under "Since v3.0.0". Last updated 2026-12-23.
 
 ## Build plan (started 2026-11-16)
 
@@ -55,12 +56,40 @@ Two items can't be finished from here: the **independent security review**
 internet** (needs a domain and a host; the configuration and
 [guide](DEPLOY.md) are ready).
 
+## Since v3.0.0 (built, not released)
+
+Each is described, with its limits, in the [changelog](../CHANGELOG.md) and
+the design document named.
+
+- v3.2.x to v3.4: fixes from the November and December reviews; the PIN
+  costs about a second of the phone's secure hardware per guess; a lock
+  ends the app's process; the vault's own keypad and clipboard; exports
+  where the user picks ([CONTAINER_FORMAT.md](CONTAINER_FORMAT.md)).
+- Stage 4b: certificate pinning; padded, uncompressed pieces; dates to the
+  day on the server ([SYNC_DESIGN.md](SYNC_DESIGN.md)).
+- Capture keys: photos and video with the screen off, and sound only on the
+  assistant button.
+- "Save only the audio" of a video, as an item of its own.
+- Stage 4c, "Keep on this phone": full-size originals leave the phone once
+  the server is shown to hold them (SYNC_DESIGN §8.2).
+- Stage 4d: the duress PIN and "Erase everything" erase the phone; the
+  other phones after a restore; erase orders signed with the recovery code
+  (SYNC_DESIGN §10.1).
+- Stage 4e: storage shells for vaults larger than one piece
+  ([SHELLS_DESIGN.md](SHELLS_DESIGN.md)).
+- Stage 5: the cover is a photo gallery with a camera and a trimmer; the
+  strip way in; 42 launcher names and icons.
+- Stage 6: sealed mode, with a reader program for a computer
+  ([SEALED_DESIGN.md](SEALED_DESIGN.md)).
+- Stage 7 (in progress): the features tested together on one vault
+  (`tool/together_test.sh`), and the Android unit tests in CI.
+
 ## Next up
 
+- **Outside review** ([audit brief](AUDIT_BRIEF.md)) and runs on real
+  phones, including a GrapheneOS phone and a release build.
 - **Pairing a second phone** with a QR code (SYNC_DESIGN §10), as an
   alternative to the recovery code.
-- **Offload**: "delete from this phone once it's safely on the server"
-  (SYNC_DESIGN §8.2).
 - **Previews first on restore too**: download small copies before the
   originals on a slow link.
 - **Recovery-code wordlists** beyond English (SYNC_DESIGN §16).
@@ -74,7 +103,10 @@ internet** (needs a domain and a host; the configuration and
   file list) could be an optional extra later.
 - **Splitting the vault into fake "system apps":** Android doesn't allow it
   quietly, it breaks store rules, and forensic tools would spot it at once.
-  Replaced by the fixed-size container, which is built.
+  Replaced by the fixed-size container, which is built. (Since Stage 4e a
+  vault too large for one piece spreads over ordinary helper apps, the
+  storage shells; they don't pretend to be system apps, and Android lists
+  them in Settings.)
 - **Gesture and fingerprint unlock:** removed. Gestures were unreliable under
   stress; a finger can be forced onto a sensor and can't pick the decoy.
 - **Compression for backups:** not worth it; photos and video are already

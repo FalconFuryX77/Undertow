@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,6 +14,7 @@ import 'crypto.dart';
 import 'keys.dart';
 import 'log.dart';
 import 'piece.dart';
+import 'sealed.dart';
 import 'source.dart';
 
 /// One version of one file. Sealed under K_manifest and stored as a piece.
@@ -30,6 +32,12 @@ class Manifest {
   /// manifest goes over the server's piece size limit.
   final List<(String, int)> parts;
 
+  /// Sealed mode: the file's details sealed to the reader (base64 of
+  /// [sealMeta]); [meta] is then `{"sealed": 1}`. See docs/SEALED_DESIGN.md §4.3.
+  final String? sm;
+
+  bool get isSealed => sm != null;
+
   Manifest({
     required this.file,
     required this.version,
@@ -39,6 +47,7 @@ class Manifest {
     required this.mac,
     required this.pieces,
     this.parts = const [],
+    this.sm,
   });
 
   Uint8List encode() => Uint8List.fromList(utf8.encode(jsonEncode({
@@ -48,6 +57,7 @@ class Manifest {
         'meta': meta,
         'size': size,
         'mac': mac,
+        'sm': ?sm,
         if (parts.isEmpty) 'pieces': [for (final (id, len) in pieces) [id, len]],
         if (parts.isNotEmpty) 'parts': [for (final (id, n) in parts) [id, n]],
       })));
@@ -66,11 +76,12 @@ class Manifest {
       mac: j['mac'] as String,
       pieces: _pairs(j['pieces']),
       parts: _pairs(j['parts']),
+      sm: j['sm'] as String?,
     );
   }
 
   Manifest withPieces(List<(String, int)> all) =>
-      Manifest(file: file, version: version, parent: parent, meta: meta, size: size, mac: mac, pieces: all);
+      Manifest(file: file, version: version, parent: parent, meta: meta, size: size, mac: mac, pieces: all, sm: sm);
 }
 
 /// A live file in the backup, as the log says.
@@ -124,7 +135,7 @@ class BackupVersion {
 /// belongs to is not backed up, and the backup can't be trusted to hold it.
 class UntrustedPieceException extends IntegrityException {
   final String pieceId;
-  UntrustedPieceException(this.pieceId, String why) : super('piece $pieceId on the server is not what this phone sealed: $why');
+  UntrustedPieceException(this.pieceId, String why) : super(Tx.pieceXOnTheServerIs(pieceId, why));
 }
 
 /// What [SyncEngine.prune] did.
@@ -297,8 +308,7 @@ class BackupReport {
   double get overhead => payloadBytes == 0 ? 1 : wireBytes / payloadBytes;
   @override
   String toString() =>
-      'backup $fileId: $piecesUploaded/$piecesTotal pieces sent, ${wireBytes}B on the wire for ${payloadBytes}B '
-      '(${overhead.toStringAsFixed(2)}x), $retries retr${retries == 1 ? 'y' : 'ies'}, ${elapsed.inMilliseconds} ms';
+      Tx.backupXXXPiecesSent(fileId, piecesUploaded, piecesTotal, wireBytes, payloadBytes, overhead.toStringAsFixed(2), retries, retries == 1 ? 'y' : 'ies', elapsed.inMilliseconds);
 }
 
 /// Uploads files as encrypted pieces + manifest + log record, resuming from
@@ -313,18 +323,63 @@ class SyncEngine {
   final PieceCodec codec;
   final LogSealer sealer;
 
-  SyncEngine._(this.api, this.keys, this.chunker, this.journal, this.retry)
-      : codec = PieceCodec(keys),
+  SyncEngine._(this.api, this.keys, this.chunker, this.journal, this.retry, {Uint8List? sealTo, List<ReaderKeyPair> readers = const []})
+      : codec = PieceCodec(keys, sealTo: sealTo, readers: readers),
         sealer = LogSealer(keys);
 
+  /// [sealTo]: sealed mode on the phone; content and file details are
+  /// sealed to this reader public key (docs/SEALED_DESIGN.md). [readers]:
+  /// the reader program's private keys, to open what was sealed.
   static Future<SyncEngine> create({
     required SyncApi api,
     required SyncKeys keys,
     required JournalStore journal,
     RetryPolicy retry = const RetryPolicy(),
     Chunker? chunker,
+    Uint8List? sealTo,
+    List<ReaderKeyPair> readers = const [],
   }) async =>
-      SyncEngine._(api, keys, chunker ?? await Chunker.keyed(keys.cdc), journal, retry);
+      SyncEngine._(
+        api,
+        keys,
+        chunker ?? await (sealTo != null ? Chunker.keyed(keys.cdc, maxSize: sealedMaxPiece) : Chunker.keyed(keys.cdc)),
+        journal,
+        retry,
+        sealTo: sealTo,
+        readers: readers,
+      );
+
+  /// Sealed mode: what this engine uploads is sealed to a reader.
+  bool get sealed => codec.sealed;
+
+  /// The manifest of a version: in sealed mode the details go sealed to
+  /// the reader and the readable part says only `{"sealed": 1}`.
+  Future<Manifest> _manifest({
+    required String file,
+    required String version,
+    String? parent,
+    required Map<String, dynamic> meta,
+    required int size,
+    required String mac,
+    required List<(String, int)> pieces,
+  }) async {
+    final to = codec.sealTo;
+    if (to == null) {
+      return Manifest(file: file, version: version, parent: parent, meta: meta, size: size, mac: mac, pieces: pieces);
+    }
+    final sm = base64.encode(await sealMeta(keys, to, file, version, meta));
+    return Manifest(file: file, version: version, parent: parent, meta: {Tx.sealed: 1}, size: size, mac: mac, pieces: pieces, sm: sm);
+  }
+
+  /// A version's details (title, type, dates, tags): from the manifest, or
+  /// opened with a reader key. [SealedException] when they are sealed and
+  /// no reader key is held here (on a phone, always).
+  Future<Map<String, dynamic>> metaOf(Manifest m) async {
+    final sm = m.sm;
+    if (sm == null) return m.meta;
+    if (codec.readers.isEmpty) throw SealedException(Tx.xIsSealedToAReader(m.file));
+    return openMeta(keys, codec.readers, m.file, m.version, base64.decode(sm));
+  }
 
   String get _device => api.device!;
 
@@ -443,15 +498,22 @@ class SyncEngine {
           continue;
         }
       }
-      try {
-        await codec.open(id, await api.getPiece(id), manifest: manifest);
-        continue; // genuine, sealed some other way
-      } on IntegrityException {
-        // Junk: below.
-      } on ApiException catch (e) {
-        // 404: gone since; the next round sends it.
-        if (e.status == 404) continue;
-        rethrow;
+      // Sealed mode: a content piece is genuine only if it is exactly what
+      // this phone seals. One that opens with the phone's own keys (stored
+      // before sealed mode, or by a phone not sealing) is what sealed mode
+      // must not rely on: the phone could read it. It is replaced below,
+      // or the file is not committed.
+      if (!(sealed && !manifest)) {
+        try {
+          await codec.open(id, await api.getPiece(id), manifest: manifest);
+          continue; // genuine, sealed some other way
+        } on IntegrityException {
+          // Junk: below.
+        } on ApiException catch (e) {
+          // 404: gone since; the next round sends it.
+          if (e.status == 404) continue;
+          rethrow;
+        }
       }
       junkPieces.add(id);
       if (held == null) throw UntrustedPieceException(id, 'the server does not say what it holds, so it cannot be replaced');
@@ -480,10 +542,16 @@ class SyncEngine {
       try {
         // A manifest or a piece: whichever it opens as is genuine.
         final bytes = await _withRetry(() => api.getPiece(id), () {});
-        try {
-          await codec.open(id, bytes);
-        } on IntegrityException {
+        if (sealed) {
+          // Only a manifest can be checked by opening: a content piece the
+          // phone could open is not sealed (see [_verifyStored]).
           await codec.open(id, bytes, manifest: true);
+        } else {
+          try {
+            await codec.open(id, bytes);
+          } on IntegrityException {
+            await codec.open(id, bytes, manifest: true);
+          }
         }
       } on IntegrityException {
         junk.add(id);
@@ -526,7 +594,7 @@ class SyncEngine {
       } catch (e) {
         if (!isTransient(e) || attempt >= retry.maxAttempts) rethrow;
         _onDrop();
-        await Future<void>.delayed(backoff);
+        await api.pause(backoff);
         backoff = backoff * 2 > retry.maxBackoff ? retry.maxBackoff : backoff * 2;
       }
     }
@@ -691,7 +759,7 @@ class SyncEngine {
         final todo = asked.missing.toSet();
         final check = [for (final id in ids) if (!todo.contains(id) && !verified.contains(id)) id];
         if (check.isNotEmpty) {
-          await _verifyStored(check, sealPiece, legacy: legacy, digests: asked.digests, asked: true);
+          await _verifyStored(check, sealPiece, legacy: sealed ? null : legacy, digests: asked.digests, asked: true);
           verified.addAll(check);
         }
         if (todo.isEmpty) break;
@@ -707,7 +775,7 @@ class SyncEngine {
             continue;
           }
           // "Already stored", but not what was sent: someone was first.
-          if (held != sealedDigests[id]) await _verifyStored([id], sealPiece, legacy: legacy);
+          if (held != sealedDigests[id]) await _verifyStored([id], sealPiece, legacy: sealed ? null : legacy);
           verified.add(id);
         }
         if (allConfirmed) break;
@@ -715,7 +783,7 @@ class SyncEngine {
     }, () => attempts++);
 
     // Manifest.
-    final manifest = Manifest(
+    final manifest = await _manifest(
       file: fileId,
       version: job['version'] as String,
       parent: job['parent'] as String?,
@@ -780,6 +848,7 @@ class SyncEngine {
       mac: m.mac,
       pieces: const [],
       parts: parts,
+      sm: m.sm,
     ).encode());
   }
 
@@ -933,18 +1002,21 @@ class SyncEngine {
 
   /// Stage 4d: writes this device's erase-receipt public key into the log
   /// (sealed like every record: the server can't change or swap it).
-  Future<void> publishReceiptKey(Uint8List publicKey) async {
-    final value = hex(publicKey);
+  Future<void> publishReceiptKey(Uint8List publicKey) => _publishOp(LogOp.receiptKey(hex(publicKey)));
+
+  /// Appends one record holding [op] to this device's chain; a lost reply
+  /// (409) is resolved by finding the op in the chain.
+  Future<void> _publishOp(LogOp op) async {
     await _withRetry(() async {
       for (var tries = 0;; tries++) {
         final j = await journal.load();
         final chain = ChainState.fromJson(((j['chain'] as Map?) ?? {'c': 0, 'h': ''}).cast<String, dynamic>());
-        final (counter, sealed) = await sealer.next(_device, chain, [LogOp.receiptKey(value)]);
+        final (counter, sealed) = await sealer.next(_device, chain, [op]);
         try {
           await api.appendLog(counter, sealed);
         } on ApiException catch (e) {
           if (e.status != 409 || tries >= 3) rethrow;
-          final done = await _resyncChain((o) => o.type == 'rk' && o.version == value);
+          final done = await _resyncChain((o) => o.type == op.type && o.version == op.version);
           if (done) return;
           continue;
         }
@@ -954,6 +1026,45 @@ class SyncEngine {
         return;
       }
     }, () {});
+  }
+
+  /// Sealed mode: the reader program publishes its key (or "off") in the
+  /// log, signed with the recovery key (see [ReaderAnnouncement]).
+  Future<void> publishReaderKey(ReaderAnnouncement a) => _publishOp(LogOp.readerKey(hex(a.bytes)));
+
+  /// Every reader-key announcement in the (checked) log, as (device,
+  /// bytes), unchecked: the caller verifies each with
+  /// [ReaderAnnouncement.verify] against the recovery public key it holds.
+  Future<List<({String device, Uint8List bytes})>> readerAnnouncements() async {
+    final out = <({String device, Uint8List bytes})>[];
+    for (final b in await _verifiedLog()) {
+      for (final op in b.ops) {
+        if (op.type != 'rd') continue;
+        try {
+          out.add((device: b.device, bytes: unhex(op.version)));
+        } on FormatException {
+          continue;
+        }
+      }
+    }
+    return out;
+  }
+
+  /// The newest announcement that verifies against [recoveryPublicKey]
+  /// for [account] (by its signed date), or null. Ties go to the later
+  /// one in the log.
+  Future<({String device, ReaderAnnouncement announcement})?> currentReaderKey({
+    required Uint8List recoveryPublicKey,
+    required String account,
+    DateTime? now,
+  }) async {
+    ({String device, ReaderAnnouncement announcement})? best;
+    for (final r in await readerAnnouncements()) {
+      final a = await ReaderAnnouncement.verify(r.bytes, recoveryPublicKey: recoveryPublicKey, account: account, now: now);
+      if (a == null) continue;
+      if (best == null || !a.issued.isBefore(best.announcement.issued)) best = (device: r.device, announcement: a);
+    }
+    return best;
   }
 
   /// Stage 4d: each device's latest erase-receipt public key, as its own
@@ -1312,14 +1423,14 @@ class SyncEngine {
     for (final id in ids) {
       final mine = sealedNow[id] ?? hex(await sha256(await reseal(id)));
       if (held[id] == mine) continue;
-      if ((await legacy(id)).contains(held[id])) continue;
+      if ((!sealed || manifests.containsKey(id)) && (await legacy(id)).contains(held[id])) continue;
       wrong.add(id);
     }
     if (wrong.isNotEmpty) {
       // What backup would do about it, so the same alarms follow.
       final pieces = [for (final id in wrong) if (!manifests.containsKey(id)) id];
       final mans = [for (final id in wrong) if (manifests.containsKey(id)) id];
-      await _verifyStored(pieces, reseal, legacy: legacy, digests: held, asked: true);
+      await _verifyStored(pieces, reseal, legacy: sealed ? null : legacy, digests: held, asked: true);
       await _verifyStored(mans, reseal, manifest: true, legacy: legacy, digests: held, asked: true);
       return ReleaseCheck.no(ReleaseRefusal.digestMismatch, wrong.first);
     }
@@ -1332,6 +1443,10 @@ class SyncEngine {
       try {
         final bytes = await _withRetry(() => api.getPiece(p), () {});
         if (hex(await sha256(bytes)) != held[p]) throw IntegrityException('not what the server said');
+        // Sealed: the phone can't open it, but sealing is deterministic and
+        // the digest is the one this phone seals from its own content
+        // (step 5 accepted no other), so the bytes are exactly that.
+        if (sealed && !manifests.containsKey(p)) continue;
         final opened = await codec.open(p, bytes, manifest: manifests.containsKey(p));
         final mine = await plainOf(p);
         if (opened.length != mine.length || hex(await sha256(opened)) != hex(await sha256(mine))) {
@@ -1366,7 +1481,7 @@ class SyncEngine {
     final j = await journal.load();
     final jobs = (j['jobs'] as Map?)?.cast<String, dynamic>() ?? {};
     var job = (jobs[fileId] as Map?)?.cast<String, dynamic>();
-    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId was never backed up from this phone');
+    if (job == null) throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, Tx.xWasNeverBackedUpFrom(fileId));
     final resuming = job['state'] != 'committed' && job['metaOnly'] == true && jsonEncode(job['meta']) == jsonEncode(meta);
     if (!resuming && job['state'] != 'committed') {
       throw MetaOnlyRefused(MetaOnlyRefusal.notCommitted, '$fileId is not committed');
@@ -1389,7 +1504,7 @@ class SyncEngine {
         final m = await manifestOf(heads.single.manifestId);
         return ReleaseProof(heads.single.manifestId, heads.single.version, m.mac, m.size);
       }
-      throw MetaOnlyRefused(MetaOnlyRefusal.moved, '$fileId changed in the backup since this phone committed it');
+      throw MetaOnlyRefused(MetaOnlyRefusal.moved, Tx.xChangedInTheBackupSince(fileId));
     }
     final old = await manifestOf(heads.single.manifestId);
     final missing = await _withRetry(() => api.missing([for (final p in old.pieces) p.$1]), () {});
@@ -1411,7 +1526,7 @@ class SyncEngine {
       ((k['jobs'] as Map?) ?? (k['jobs'] = <String, dynamic>{}))[fileId] = job;
       await journal.save(k);
     }
-    final manifest = Manifest(
+    final manifest = await _manifest(
       file: fileId,
       version: job['version'] as String,
       parent: base,
@@ -1570,8 +1685,8 @@ class SyncEngine {
   }) async {
     final all = await history();
     final mine = all[fileId];
-    if (mine == null) throw StateError('the backup has never held $fileId');
-    if (mine.any((v) => v.retired == null)) throw StateError('$fileId is still current in the backup');
+    if (mine == null) throw StateError(Tx.theBackupHasNeverHeldX(fileId));
+    if (mine.any((v) => v.retired == null)) throw StateError(Tx.xIsStillCurrentInThe(fileId));
     final manifests = [
       for (final vs in all.values)
         for (final v in vs) v.manifestId,
@@ -1600,6 +1715,7 @@ class SyncEngine {
   /// the whole-file MAC checked *before* the last piece is handed out, so a
   /// consumer that stops at the file's size never accepts a bad file.
   Stream<Uint8List> contentOf(Manifest m) async* {
+    if (m.isSealed && codec.readers.isEmpty) throw SealedException(Tx.xIsSealedToAReader(m.file));
     final macSink = await Hmac.sha256().newMacSink(secretKey: SecretKeyData(keys.id));
     var total = 0;
     for (var i = 0; i < m.pieces.length; i++) {
@@ -1645,7 +1761,7 @@ class SyncEngine {
       File? target;
       try {
         final m = await manifestOf(op.manifestId);
-        final name = _uniqueName(_safeName((m.meta['title'] as String?) ?? m.file), used, out);
+        final name = _uniqueName(_safeName(((await metaOf(m))['title'] as String?) ?? m.file), used, out);
         final finalFile = File('${out.path}${Platform.pathSeparator}$name');
         // Written beside its final name and renamed when verified, so a
         // failure (or a killed process) never truncates or removes a file

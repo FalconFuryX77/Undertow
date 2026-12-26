@@ -24,3 +24,5 @@ plugins {
 }
 
 include(":app")
+// The storage shells (docs/SHELLS_DESIGN.md), bundled into the app.
+include(":shell")

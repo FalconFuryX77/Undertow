@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// One video the trimmer saved (in Movies/Video Trimmer).
+/// One video the trimmer saved (in Movies/Clips).
 class TrimmedClip {
   final String uri;
   final String name;

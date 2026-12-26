@@ -52,7 +52,7 @@ void main() {
 
     // Autofill is off for the whole window, cover included: the phone's
     // password service is never told about a field in this app.
-    const channel = MethodChannel('com.example.secretvault/security');
+    const channel = MethodChannel('app.media/window');
     final state = await channel.invokeMapMethod<String, Object?>('windowState');
     // View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     expect(state!['autofill'], 8);

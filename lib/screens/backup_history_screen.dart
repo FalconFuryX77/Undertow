@@ -1,6 +1,8 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
@@ -11,14 +13,16 @@ import 'backup_screen.dart' show askBackupRecoveryCode;
 /// Every file this vault's backup has seen, with its versions: a deleted
 /// file or an older version can be brought back as a copy.
 class BackupHistoryScreen extends StatefulWidget {
-  const BackupHistoryScreen({super.key});
+  /// The backup; a stand-in in tests.
+  final VaultSync? sync;
+  const BackupHistoryScreen({super.key, this.sync});
 
   @override
   State<BackupHistoryScreen> createState() => _BackupHistoryScreenState();
 }
 
 class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
-  final VaultSync _sync = VaultSync();
+  late final VaultSync _sync = widget.sync ?? VaultSync();
   List<BackupFileHistory>? _files;
   String? _error;
   String? _progress;
@@ -60,7 +64,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   Future<void> _load() async {
     final session = context.read<VaultService>().session;
     if (session == null) return;
-    final files = await _run('Reading the backup…', (p) => _sync.history(session, onProgress: p));
+    final files = await _run(Tx.readingTheBackup, (p) => _sync.history(session, onProgress: p));
     if (files != null && mounted) setState(() => _files = files);
   }
 
@@ -69,7 +73,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     if (session == null || _busy) return;
     final title = await _run('Restoring…', (_) => _sync.restoreVersion(session, f, v));
     if (title != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Restored as “$title”.')));
+      sayInVault(context, SnackBar(content: Text('Restored as “$title”.')));
       await _load();
     }
   }
@@ -79,16 +83,12 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
   Future<void> _removeNow(BackupFileHistory f) async {
     final session = context.read<VaultService>().session;
     if (session == null || _busy) return;
-    final go = await showDialog<bool>(
+    final go = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Remove from the backup now'),
+        title: Text(Tx.removeFromTheBackupNow),
         content: Text(
-          'Deletes this file\'s encrypted pieces from the server now, instead of at the next "Free up server '
-          'space". Every version of it goes; none can be restored afterwards.\n\n'
-          'What this cannot do: a server that kept copies (its own backups, or a server that does not really '
-          'delete) may still have the encrypted pieces. And the backup\'s log still shows that something was '
-          'saved and later deleted, and when, though not its name or content.',
+          Tx.deletesThisFileSEncryptedPieces,
           style: Ui.detail(color: Ui.ink2),
         ),
         actions: [
@@ -104,14 +104,13 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
     if (go != true || !mounted) return;
     final secret = await askBackupRecoveryCode(
       context,
-      'Removing anything from the backup needs the recovery code, so a phone in the wrong hands can never '
-      'erase what already reached the server.',
+      Tx.removingAnythingFromTheBackupNeeds,
     );
     if (secret == null || !mounted) return;
     final r = await _run('Removing…', (_) => _sync.removeNow(session, f, secret));
     CryptoPrimitives.wipe(secret);
     if (r != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      sayInVault(context, SnackBar(
         content: Text(r.piecesDeleted == 0
             ? 'Nothing left to remove: it was already gone from the server.'
             : 'Removed ${f.title} from the server.'),
@@ -188,7 +187,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
                 : files.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.fromLTRB(Ui.gutter, 32, Ui.gutter, 0),
-                        child: Text('Nothing has been backed up yet.', style: Ui.heading()),
+                        child: Text(Tx.nothingHasBeenBackedUpYet, style: Ui.heading()),
                       )
                     : ListView.separated(
                         key: const Key('history-list'),
@@ -222,7 +221,7 @@ class _BackupHistoryScreenState extends State<BackupHistoryScreen> {
                                         child: TextButton(
                                           key: Key('remove-now-${f.fileId}'),
                                           onPressed: _busy ? null : () => _removeNow(f),
-                                          child: const Text('Remove from the backup now',
+                                          child: Text(Tx.removeFromTheBackupNow,
                                               style: TextStyle(color: Ui.alert)),
                                         ),
                                       ),

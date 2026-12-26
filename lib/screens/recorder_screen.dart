@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../recorder/vault_recorder.dart';
+import '../navigation/vault_routes.dart';
 import '../services/vault_service.dart';
 import 'hidden_recorder_screen.dart';
 import '../theme/ui.dart';
@@ -106,7 +108,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
       if (!mounted) return;
       final vault = context.read<VaultProvider>();
       final moved = await vault.importRecordings(startedHere: true);
-      _say(moved > 0 ? 'Saved to the vault.' : 'Stopped. The recording will appear in the vault shortly.');
+      _say(moved > 0 ? Tx.savedToTheVault : Tx.stoppedTheRecordingWillAppearIn);
     } catch (e) {
       _say('Could not save the recording: $e', error: true);
     } finally {
@@ -217,7 +219,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
               child: Text(
                 rec
                     ? "Recording. Leaving the app or locking the phone doesn't stop it."
-                    : "Tap to record. The audio is encrypted as it's captured and goes straight into the vault.",
+                    : Tx.tapToRecordTheAudioIs,
                 key: const Key('rec-state'),
                 textAlign: TextAlign.center,
                 style: Ui.body(color: Ui.ink2, size: 15),
@@ -240,8 +242,8 @@ class _RecorderScreenState extends State<RecorderScreen> {
               UiRow(
                 icon: Icons.screen_lock_portrait_outlined,
                 title: 'Record with the screen off',
-                detail: 'A volume button or the assistant button starts and stops it, without unlocking.',
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const HiddenRecorderScreen())),
+                detail: Tx.aVolumeButtonOrTheAssistant,
+                onTap: () => pushVaultRoute(context, MaterialPageRoute(builder: (_) => const HiddenRecorderScreen())),
               ),
             ]),
           ],

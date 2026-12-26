@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/vault_item.dart';
+import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../services/vault_clipboard.dart';
@@ -89,14 +90,16 @@ class _TextFileViewState extends State<TextFileView> {
         _editing = _edit.text != text;
       });
       widget.onSaved(item);
-      ScaffoldMessenger.of(context).showSnackBar(
+      sayInVault(
+        context,
         SnackBar(
           content: Text('Saved', style: AppFonts.ui(color: Colors.white)),
         ),
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+      sayInVault(
+        context,
         SnackBar(
           content: Text('Could not save: $e', style: AppFonts.ui(color: Colors.white)),
         ),
@@ -107,7 +110,7 @@ class _TextFileViewState extends State<TextFileView> {
   }
 
   Future<bool> _confirmDiscard() async {
-    final discard = await showDialog<bool>(
+    final discard = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Discard changes?'),
@@ -139,7 +142,7 @@ class _TextFileViewState extends State<TextFileView> {
             _edit.text = _saved;
             _editing = false;
           });
-          Navigator.of(context).pop();
+          popVaultRoute(context);
         }
       },
       child: Column(

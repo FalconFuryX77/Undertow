@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -59,7 +60,7 @@ Future<(SyncIdentity, Uint8List recoverySecret)> createAccount(
   Uint8List? recoverySecret,
 }) async {
   if (recoverySecret != null && recoverySecret.length != 32) {
-    throw ArgumentError('recovery secret must be 32 bytes');
+    throw ArgumentError(Tx.recoverySecretMustBeBytes);
   }
   final rs = recoverySecret ?? randomBytes(32);
   final rk = await RecoveryKeys.fromSecret(rs);
@@ -94,9 +95,9 @@ Future<SyncIdentity> recoverAccess(SyncApi api, String account, Uint8List recove
         return SyncIdentity(account: account, device: device, deviceSeed: seed, srk: hit.$1, epoch: hit.$2);
       }
     }
-    throw IntegrityException('recovery key accepted but no escrow slot opens');
+    throw IntegrityException(Tx.recoveryKeyAcceptedButNoEscrow);
   }
-  throw IntegrityException('recovery secret does not match this account');
+  throw IntegrityException(Tx.recoverySecretDoesNotMatchThis);
 }
 
 /// The accounts on [api]'s server that [recoverySecret] opens.
@@ -113,7 +114,7 @@ Future<int> recoverySlot(SyncApi api, String account, RecoveryKeys rk) async {
       if (e.status != 401) rethrow;
     }
   }
-  throw IntegrityException('recovery secret does not match this account');
+  throw IntegrityException(Tx.recoverySecretDoesNotMatchThis);
 }
 
 /// Revokes [devices] with the recovery secret: the server refuses their

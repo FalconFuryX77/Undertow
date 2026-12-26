@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import '../models/vault_item.dart';
 import '../providers/unlock_provider.dart';
 import '../providers/vault_provider.dart';
 import '../services/security_channel_service.dart';
+import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
 import 'vault_media_server.dart';
@@ -174,9 +176,10 @@ class _MediaPlayerViewState extends State<MediaPlayerView> {
         : const [DeviceOrientation.portraitUp]);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (!mounted) return;
-    await Navigator.of(context).push(
+    await pushVaultRoute(
+      context,
       PageRouteBuilder<void>(
-        settings: const RouteSettings(name: 'vault/video-full'),
+        settings: RouteSettings(name: Tx.vaultVideoFull),
         pageBuilder: (_, _, _) => _FullScreenVideo(controller: c, onToggle: _togglePlay),
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,

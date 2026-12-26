@@ -54,7 +54,7 @@ class StagedVideo {
   static final StagedVideo empty = StagedVideo(-1, 0, DateTime.fromMillisecondsSinceEpoch(0), Duration.zero, false);
   bool get isEmpty => handle < 0;
 
-  static const MethodChannel _channel = MethodChannel('app.vault/recorder');
+  static const MethodChannel _channel = MethodChannel('app.media/rec');
 
   /// The next bytes of the MP4 (at most [max]); empty at the end.
   Future<Uint8List> read(int max) async =>
@@ -117,7 +117,7 @@ class OpenedRecording {
 /// to the vault's public key, so recording works with the vault locked and
 /// the phone can't read the recordings back without the vault.
 class VaultRecorder {
-  static const MethodChannel _channel = MethodChannel('app.vault/recorder');
+  static const MethodChannel _channel = MethodChannel('app.media/rec');
 
   /// Tests put a fake recorder behind the channel and set this.
   static bool? debugAvailable;
@@ -414,13 +414,15 @@ class TriggerSettings {
   final int presses;
 
   /// Whether the assistant button also starts and stops recording (needs
-  /// this app chosen as the phone's digital assistant app).
+  /// this app chosen as the phone's digital assistant app). With [capture]
+  /// it records sound only.
   final bool assist;
 
   /// Capture keys: instead of counting presses of one button, the two do
   /// different things. Up starts a video with sound, and stops it. Down
-  /// takes a photo, every press another. [button] and [presses] are then
-  /// unused.
+  /// takes a photo, every press another. Up while the assistant button's
+  /// sound records ends that file and starts the video. [button] and
+  /// [presses] are then unused.
   final bool capture;
 
   const TriggerSettings({this.button = -1, this.presses = 3, this.assist = false, this.capture = false});

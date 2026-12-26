@@ -3,8 +3,11 @@
 > A field instrument: a well-made tool you carry into a tense place. Calm,
 > dark, exact, with one warm signal light. Nothing glows, nothing shouts.
 
-The vault is the product; the cover (Video Trimmer) is a disguise and keeps
-the look of a plain Android utility. This document is about the vault.
+The vault is the product; the cover (a photo gallery and camera, called
+Pictures by default) is a disguise and keeps the look of a plain Android
+gallery, in one of three themes the user picks in its own settings (Night,
+Paper, Moss). Themes change colours only, never where anything is. This
+document is about the vault.
 
 ## Why it changed
 

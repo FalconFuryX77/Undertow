@@ -25,9 +25,10 @@ phone_guard "$ADB" "$DEVICE" "$PKG" || exit 1
 (
   for _ in $(seq 1 600); do
     if "$ADB" -s "$DEVICE" shell pm list packages 2>/dev/null | grep -q "$PKG"; then
-      # Runtime permissions only. (The app no longer asks for storage access;
-      # changing that app-op made Android kill the app as the test started.)
-      for p in RECORD_AUDIO CAMERA ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION; do
+      # Runtime permissions only (changing a storage app-op made Android
+      # kill the app as the test started). The cover gallery reads photos
+      # and videos: READ_MEDIA_* on Android 13+, storage before.
+      for p in RECORD_AUDIO CAMERA ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_EXTERNAL_STORAGE; do
         "$ADB" -s "$DEVICE" shell pm grant "$PKG" "android.permission.$p" >/dev/null 2>&1 || true
       done
       exit 0

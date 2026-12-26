@@ -1,3 +1,4 @@
+import 'texts.g.dart';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -23,7 +24,11 @@ class SyncKeys {
   /// bytes. Safe: a nonce repeats only for identical plaintext.
   final Uint8List nonce;
 
-  SyncKeys._(this.epoch, this.cdc, this.id, this.piece, this.manifest, this.log, this.nonce);
+  /// Sealed mode (docs/SEALED_DESIGN.md §4.2): hides the throwaway public
+  /// key in each sealed piece, so a sealed piece looks like random bytes.
+  final Uint8List mask;
+
+  SyncKeys._(this.epoch, this.cdc, this.id, this.piece, this.manifest, this.log, this.nonce, this.mask);
 
   static Future<SyncKeys> derive(Uint8List srk, {int epoch = 0}) async {
     Future<Uint8List> k(String what) => hkdf(srk, 'sync/$what/e$epoch');
@@ -35,6 +40,7 @@ class SyncKeys {
       await k('manifest'),
       await k('log'),
       await k('nonce'),
+      await k(Tx.sealedMask),
     );
   }
 }
@@ -51,7 +57,7 @@ class RecoveryKeys {
 
   static Future<RecoveryKeys> fromSecret(Uint8List rs) async {
     final wrap = await hkdf(rs, 'sync/srk-wrap');
-    final seed = await hkdf(rs, 'sync/recovery-signing');
+    final seed = await hkdf(rs, Tx.syncRecoverySigning);
     final kp = await Ed25519().newKeyPairFromSeed(seed);
     final pub = Uint8List.fromList((await kp.extractPublicKey()).bytes);
     return RecoveryKeys._(wrap, kp, pub);

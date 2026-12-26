@@ -36,7 +36,7 @@ void main() {
     final svc = VaultService(storageDir: () async => dir);
     final session = await svc.create(pin: pb('sync-dev-1'), initialChunks: 512);
 
-    VaultItem meta(String id, String title, String mime, VaultCategory c) => VaultItem(
+    VaultItem meta(String id, String title, String mime, ItemKind c) => VaultItem(
           id: id,
           title: title,
           category: c,
@@ -65,7 +65,7 @@ void main() {
       await session.importFile(
         f,
         meta(name, name, name.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg',
-            name.endsWith('.mp4') ? VaultCategory.video : VaultCategory.image),
+            name.endsWith('.mp4') ? ItemKind.video : ItemKind.image),
       );
       f.deleteSync(); // the vault now holds the only copy
       // ignore: avoid_print
@@ -73,7 +73,7 @@ void main() {
     }
     final note = 'Crossed at 14:10. Two vehicles, no plates. ' * 300;
     await session.upsertItem(
-      meta('note-1', 'Field notes', 'text/plain', VaultCategory.note).copyWith(content: note),
+      meta('note-1', 'Field notes', 'text/plain', ItemKind.note).copyWith(content: note),
     );
     // ignore: avoid_print
     print('[sync] sha256 Field notes ${await sha256Hex(utf8.encode(note))}');

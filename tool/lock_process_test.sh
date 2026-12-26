@@ -25,7 +25,7 @@ set -uo pipefail
 DEVICE="${1:?device id}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.example.gesture_unlock.MainActivity"
+ACT="$PKG/com.videotrimmer.local.MainActivity"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 SHOTS="build/tmp/lock_process"
 FAIL=0
@@ -56,7 +56,7 @@ fails_in_log() {
 }
 
 recorder_up() { # the recorder service runs, in the foreground, in …:media
-  local d; d="$(sh dumpsys activity services "$PKG/com.example.gesture_unlock.RecorderService")"
+  local d; d="$(sh dumpsys activity services "$PKG/com.videotrimmer.local.RecorderService")"
   printf '%s\n' "$d" | grep -q "isForeground=true" &&
     printf '%s\n' "$d" | grep -q "$PKG:media"
 }
@@ -68,8 +68,12 @@ no_dialogs() { # no crash / not-responding dialog, no crash in the log
   [ -z "$c" ] || bad "$1: a crash was logged: $(printf '%s' "$c" | head -n 3)"
 }
 
-resumed_main() { # MainActivity of this app is what is on screen
-  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" | grep -q "$ACT\|com.example.gesture_unlock.MainActivity"
+resumed_main() { # this app's MainActivity (or a launcher skin of it) is what is on screen
+  # dumpsys shortens a class in the app's own package: "<pkg>/.MainActivity".
+  # Since the classes moved into com.videotrimmer.local (the app id), that is
+  # how it prints; the full name only matched while they were elsewhere.
+  sh dumpsys activity activities | grep -E "topResumedActivity|mResumedActivity" |
+    grep -qE "$PKG/(com\.videotrimmer\.local)?\.(MainActivity|Pictures|PhotoAlbum|Snapshots|MyCamera)[ }]"
 }
 
 gone_within() { # gone_within <pid> <seconds>: true once that pid no longer runs
@@ -87,6 +91,7 @@ flutter build apk --debug -t integration_test/lock_process_device_test.dart > bu
 "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" install -r "$APK" >/dev/null || { bad "install failed"; exit 1; }
 for p in RECORD_AUDIO CAMERA; do sh pm grant "$PKG" "android.permission.$p" >/dev/null 2>&1 || true; done
+grant_media "$ADB" "$DEVICE" "$PKG"
 mkdir -p "$SHOTS"
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b crash -c 2>/dev/null || true

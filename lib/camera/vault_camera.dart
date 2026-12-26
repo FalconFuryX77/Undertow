@@ -51,13 +51,27 @@ class CameraInfo {
 /// recorded and staged like hidden recordings, then moved in by
 /// [VaultProvider.importRecordings].
 class VaultCamera {
-  static const MethodChannel _channel = MethodChannel('app.vault/camera');
+  static const MethodChannel _channel = MethodChannel('app.media/camera');
 
   static bool get isAvailable => Platform.isAndroid;
 
-  static Future<CameraInfo> open({bool front = false, bool video = false}) async {
-    final m = await _channel.invokeMapMethod<String, Object?>('open', {'front': front, 'video': video});
+  /// [located]: whether photos say where they were taken (the vault's
+  /// camera); the cover's camera never does.
+  static Future<CameraInfo> open({bool front = false, bool video = false, bool located = true}) async {
+    final m = await _channel.invokeMapMethod<String, Object?>('open', {'front': front, 'video': video, 'located': located});
     return CameraInfo.fromMap(m!);
+  }
+
+  /// Waits until the exposure has settled, 0.7 s at most: a photo taken the
+  /// instant the camera opens is dark. Only for one asked for before that
+  /// ([photo] itself never waits). Returns whether it settled in time; if it
+  /// can't be told, the photo is taken all the same.
+  static Future<bool> settle() async {
+    try {
+      return await _channel.invokeMethod<bool>('settle') ?? false;
+    } on PlatformException {
+      return false;
+    }
   }
 
   /// Takes a photo. The JPEG keeps the camera's EXIF, and [located] says
@@ -89,6 +103,16 @@ class VaultCamera {
       error: m['error'] as String?,
     );
   }
+
+  /// The cover's camera: an ordinary video, straight into DCIM/Camera on
+  /// the phone (not the vault). Returns whether it has sound.
+  static Future<bool> startPlainVideo({bool audio = true}) async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('startPlainVideo', {'audio': audio}))!;
+    return m['audio'] == true;
+  }
+
+  /// Stops it and makes it visible in the phone's gallery.
+  static Future<void> stopPlainVideo() => _channel.invokeMethod('stopPlainVideo');
 
   static Future<bool> torch(bool on) async => await _channel.invokeMethod<bool>('torch', {'on': on}) ?? false;
 

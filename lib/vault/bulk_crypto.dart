@@ -1,3 +1,4 @@
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'dart:io';
 import 'dart:math';
 
@@ -109,7 +110,7 @@ class DartBulkCrypto implements BulkCrypto {
 /// Android implementation: one platform call per batch, using the system
 /// AES-GCM (hardware-accelerated on ARMv8) on a background thread.
 class AndroidBulkCrypto implements BulkCrypto {
-  static const _channel = MethodChannel('app.vault/keys');
+  static const _channel = MethodChannel('app.media/hw');
 
   /// Random fill is done in steps so callers still get progress.
   static const int _fillStep = 8 * 1024 * 1024;
@@ -144,7 +145,7 @@ class AndroidBulkCrypto implements BulkCrypto {
     try {
       final out = await _channel.invokeListMethod<Uint8List>('gcmOpenChunks', {
         'key': key,
-        'sealed': sealed,
+        Tx.sealed2: sealed,
         'aads': aads.map(Uint8List.fromList).toList(),
       });
       if (out == null || out.length != sealed.length) {
