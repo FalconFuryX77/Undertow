@@ -2,7 +2,7 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/vault_item.dart';
+import '../recorder/overwrite.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../theme/ui.dart';
@@ -29,7 +29,7 @@ class WaitingLine extends StatefulWidget {
 
 class _WaitingLineState extends State<WaitingLine> {
   late final VaultProvider _vault = context.read<VaultProvider>();
-  List<VaultItem>? _wouldGo;
+  List<WouldGo>? _wouldGo;
 
   @override
   void initState() {
@@ -45,7 +45,7 @@ class _WaitingLineState extends State<WaitingLine> {
   }
 
   Future<void> _look() async {
-    List<VaultItem>? would;
+    List<WouldGo>? would;
     try {
       would = await _vault.wouldGoForWaiting();
     } catch (e) {

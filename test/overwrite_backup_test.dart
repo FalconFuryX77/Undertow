@@ -153,8 +153,10 @@ void main() {
   Iterable<File> blobs() => Directory('${serverData.path}/blobs').listSync(recursive: true).whereType<File>();
 
   /// Makes room for one item more than fits.
-  Future<bool> replace(VaultSync sync, VaultSession s) async =>
-      Overwrite.makeRoom(s, max(0, (await s.room()).free) + mb ~/ 2, since: opened, backup: sync);
+  Future<bool> replace(VaultSync sync, VaultSession s) async {
+    final bytes = max(0, (await s.room()).free) + mb ~/ 2;
+    return Overwrite.inPlaceOfOlder(s, Overwriting(opened), (makeRoom) => makeRoom(bytes), backup: sync);
+  }
 
   Map<String, dynamic> job(VaultSession s, String id) => ((s.extras['sync.journal'] as Map)['jobs'] as Map)[id] as Map<String, dynamic>;
 
@@ -251,7 +253,21 @@ void main() {
     });
   }
 
-  test('cut off between the note and leaving, it is still in the vault, and says nothing', () async {
+  test('it leaves and is noted in one commit: if that fails, neither', () async {
+    final (sync, s, _) = await connected();
+    final video = await put(s, 'v');
+    await sync.backupAll(s);
+    final before = jsonEncode(s.extras);
+    await expectLater(sync.leaveThere(s, s.entryById('v')!, (_) => {'k': 1, 'l': throw StateError('no')}), throwsA(anything));
+    expect(await s.readAll(s.entryById('v')!), video);
+    expect(jsonEncode(s.extras), before);
+    await sync.leaveThere(s, s.entryById('v')!, (title) => {'k': title});
+    expect(s.entryById('v')!.isReleased, isTrue);
+    expect(s.extras['k'], 'v.x');
+    await s.close();
+  });
+
+  test('a note without the release says nothing', () async {
     final (sync, s, _) = await connected();
     await put(s, 'v');
     await sync.backupAll(s);
@@ -295,7 +311,7 @@ void main() {
     await sync.backupAll(s);
     final before = s.extras['sync.journal'] as Map<String, dynamic>;
     Future<void> check(String why, bool goes) async {
-      final list = await Overwrite.wouldGo(s, max(0, (await s.room()).free) + mb ~/ 2, since: opened, backup: sync);
+      final list = await Overwrite.wouldGo(s, max(0, (await s.room()).free) + mb ~/ 2, Overwriting(opened), backup: sync);
       expect(list?.length, goes ? 1 : null, reason: why);
       if (!goes) expect(await replace(sync, s), isFalse, reason: why);
       expect(s.entryById('v')!.fileKey, isNotNull);
@@ -321,7 +337,7 @@ void main() {
     await s.upsertItem(s.entryById('v')!.item.copyWith(title: 'another name'));
     await check('renamed', false);
     await sync.backupAll(s);
-    expect((await Overwrite.wouldGo(s, max(0, (await s.room()).free) + 1, since: opened, backup: sync))?.length, 1);
+    expect((await Overwrite.wouldGo(s, max(0, (await s.room()).free) + 1, Overwriting(opened), backup: sync))?.length, 1);
     await s.close();
   });
 

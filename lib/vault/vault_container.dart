@@ -1452,7 +1452,10 @@ class VaultSession {
   /// (The item may have been edited between the backup's check and this
   /// call, even to the same length; releasing it then would lose the edit
   /// for good.) This reads and decrypts the whole original once more.
-  Future<IndexEntry> release(String id, ReleasedRecord rl, {required Uint8List macKey, KeptCopy? preview}) {
+  ///
+  /// [extras]: settings entries to set in the same commit.
+  Future<IndexEntry> release(String id, ReleasedRecord rl,
+      {required Uint8List macKey, KeptCopy? preview, Map<String, Object?> Function()? extras}) {
     return _locked(() async {
       if (rolledBack) throw ReleaseRefusedException(Tx.theVaultFileWasFoundRolled);
       final root = _r;
@@ -1481,12 +1484,14 @@ class VaultSession {
         byteLength: old.byteLength,
         released: rl.withPreview(key, preview?.length ?? 0, preview?.mime),
       );
+      final undoExtras = _setExtras(root, extras?.call() ?? const {});
       root.index.entries[idx] = fresh;
       _holdUntilShredded(old.extents);
       try {
         await _commit(root);
       } catch (_) {
         root.index.entries[idx] = old;
+        undoExtras();
         await _shredAfterCommit(fresh.extents);
         CryptoPrimitives.wipe(key);
         rethrow;
@@ -1894,10 +1899,15 @@ class VaultSession {
 
   /// Sets several settings entries (null removes one) in a single commit:
   /// either all of them are saved or none.
-  Future<void> putExtras(Map<String, Object?> values) {
+  Future<void> putExtras(Map<String, Object?> values) => changeExtras(() => values);
+
+  /// The same for entries that are changed, not replaced: [change] is called
+  /// once every save before this one is done, and nothing comes between it
+  /// and its own.
+  Future<void> changeExtras(Map<String, Object?> Function() change) {
     return _locked(() async {
       final root = _r;
-      final undo = _setExtras(root, values);
+      final undo = _setExtras(root, change());
       try {
         await _commit(root);
       } catch (_) {
@@ -2029,16 +2039,20 @@ class VaultSession {
     });
   }
 
-  /// Removes several items as [delete] does, and sets [extras] in the same
-  /// commit: either all of it is saved or nothing.
-  Future<void> deleteAll(Set<String> ids, {Map<String, Object?> extras = const {}}) {
+  /// Removes those of several items that are there and, if it is given,
+  /// [still] what they were chosen for; as [delete] does. Sets [extras], of
+  /// what goes (in the order of [ids]), in the same commit: either all of it
+  /// is saved or nothing.
+  Future<void> deleteAll(Set<String> ids,
+      {bool Function(IndexEntry e)? still, Map<String, Object?> Function(List<IndexEntry> gone)? extras}) {
     return _locked(() async {
       final root = _r;
-      final undoExtras = _setExtras(root, extras);
       final entries = root.index.entries;
       final before = List.of(entries);
-      final gone = before.where((e) => ids.contains(e.item.id)).toList();
-      entries.removeWhere((e) => ids.contains(e.item.id));
+      final byId = {for (final e in before) e.item.id: e};
+      final gone = [for (final id in ids) ?byId[id]].where((e) => still?.call(e) ?? true).toList();
+      final undoExtras = _setExtras(root, extras?.call(gone) ?? const {});
+      entries.removeWhere(gone.contains);
       for (final e in gone) {
         _holdUntilShredded(e.extents);
       }

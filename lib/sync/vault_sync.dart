@@ -850,7 +850,9 @@ class VaultSync implements BackupOfItems {
   /// [withPreview], for media), and its title, tags and thumbnail cleared
   /// in the vault and in the sync journal (which keeps every item's
   /// details otherwise). A refused release changes nothing.
-  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys, {required bool withPreview}) async {
+  /// [extras]: see [VaultSession.release].
+  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys,
+      {required bool withPreview, Map<String, Object?> Function()? extras}) async {
     final id = e.item.id;
     Preview? p;
     if (withPreview && previews.wants(e)) {
@@ -880,6 +882,7 @@ class VaultSync implements BackupOfItems {
           ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
           macKey: keys.id,
           preview: kept,
+          extras: extras,
         );
       } on ReleaseRefusedException {
         return;
@@ -957,13 +960,13 @@ class VaultSync implements BackupOfItems {
     return switch (await _hasNow(s, e.item.id, proof)) {
       true => There(DateTime.now(), asked: true),
       null => There(sent, asked: false),
-      false => throw StateError('no longer in the backup'),
+      false => throw StateError('no longer there'),
     };
   }
 
   /// What the phone noted when the backup had all of [e], and when.
   Future<(ReleaseProof, DateTime)> _provenBy(VaultSession s, IndexEntry e) async {
-    if ((await _noted(s))(e) != InBackup.had) throw StateError('not whole in the backup');
+    if ((await _noted(s))(e) != InBackup.had) throw StateError('not whole there');
     final job = ((await VaultJournalStore(s).load())['jobs'] as Map)[e.item.id] as Map;
     return (
       ReleaseProof(job['manifest'] as String, job['version'] as String, job['mac'] as String, (job['size'] as num).toInt()),
@@ -972,14 +975,14 @@ class VaultSync implements BackupOfItems {
   }
 
   @override
-  Future<void> leaveThere(VaultSession s, IndexEntry e) async {
+  Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note) async {
     final id = e.item.id;
     final (proof, _) = await _provenBy(s, e);
     final keys = await _identity(s).keys();
     if (SealedSettings.isOn(s)) {
       // It changes the journal, which a running backup is writing.
-      if ((_operations[s] ?? 0) > 0) throw StateError('a backup is running');
-      await _releaseSealed(s, e, proof, keys, withPreview: false);
+      if ((_operations[s] ?? 0) > 0) throw StateError('busy');
+      await _releaseSealed(s, e, proof, keys, withPreview: false, extras: () => note(SealedSettings.placeholderTitle));
       if (s.entryById(id)?.isReleased != true) throw StateError('not released');
       return;
     }
@@ -1010,6 +1013,7 @@ class VaultSync implements BackupOfItems {
         ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
         macKey: keys.id,
         preview: kept,
+        extras: () => note(e.item.title),
       );
     } finally {
       await p?.close();
@@ -1182,10 +1186,10 @@ class VaultSync implements BackupOfItems {
     final now = DateTime.now();
     fetchedAt.removeWhere((_, v) => now.difference(DateTime.tryParse(v as String? ?? '') ?? now) > const Duration(days: KeepSettings.fetchedDays));
     fetchedAt[id] = now.toIso8601String();
-    await s.putExtras({
-      KeepSettings.fetchedKey: fetchedAt,
-      if (s.extras.containsKey(Overwrite.thereKey)) Overwrite.thereKey: Overwrite.withThere(s, id, null),
-    });
+    await s.changeExtras(() => {
+          KeepSettings.fetchedKey: fetchedAt,
+          if (s.extras.containsKey(Overwrite.thereKey)) Overwrite.thereKey: Overwrite.withThere(s, id, null),
+        });
   }
 
   // ── Alarms ──

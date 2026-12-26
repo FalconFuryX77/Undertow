@@ -53,12 +53,12 @@ class _Waits extends VaultProvider {
   _Waits(this.would, {required super.vaultService}) {
     waitingForRoom.value = const WaitingForRoom(3, 5000000);
   }
-  List<VaultItem>? would;
+  List<WouldGo>? would;
   final List<List<String>> replacedFor = [];
   @override
-  Future<List<VaultItem>?> wouldGoForWaiting() async => would;
+  Future<List<WouldGo>?> wouldGoForWaiting() async => would;
   @override
-  Future<void> replaceForWaiting(List<VaultItem> items) async => replacedFor.add([for (final i in items) i.id]);
+  Future<void> replaceForWaiting(List<WouldGo> items) async => replacedFor.add([for (final x in items) x.item.id]);
 }
 
 /// Lets work started inside the app (by a dialog opening) finish: the
@@ -258,16 +258,26 @@ void main() {
   testWidgets('what came in while locked replaces nothing unasked: which would go is shown, and held to confirm', (t) async {
     phone(t);
     await t.runAsync(released);
-    final items = _Waits([photoItem().copyWith(id: 'old', title: 'Video old.mp4')], vaultService: vault);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), inBackup: false)], vaultService: vault);
     await t.pumpWidget(app(const VaultHomeScreen(), items: items));
     await settle(t, rounds: 10);
     expect(t.widget<Text>(find.byKey(const Key('home-waiting'))).data, allOf(contains('3 recordings wait for room'), endsWith('Replace the oldest?')));
     // Something else would go by now: that is what is shown, and agreed to.
-    items.would = [photoItem().copyWith(id: 'older', title: 'Video older.mp4')];
+    items.would = [
+      (item: photoItem().copyWith(id: 'older', title: 'Video older.mp4'), inBackup: false),
+      (item: photoItem().copyWith(id: 'kept', title: 'Video kept.mp4'), inBackup: true),
+    ];
     await t.tap(find.byKey(const Key('home-replace')));
     await settle(t);
     expect(find.text('Video older.mp4'), findsOneWidget);
     expect(find.text('Video old.mp4'), findsNothing);
+    // What becomes of each stands with it.
+    String detail(String title) => t
+        .widget<Text>(find.descendant(
+            of: find.ancestor(of: find.text(title), matching: find.byType(Column)).first, matching: find.textContaining(' · ')))
+        .data!;
+    expect(detail('Video older.mp4'), endsWith('· Gone for good'));
+    expect(detail('Video kept.mp4'), endsWith('· Stays in the backup'));
     await t.tap(find.byKey(const Key('replace-hold')));
     await settle(t);
     expect(items.replacedFor, isEmpty, reason: 'a tap is not a hold');
@@ -277,7 +287,7 @@ void main() {
     await g.up();
     await settle(t);
     expect(items.replacedFor, [
-      ['older'],
+      ['older', 'kept'],
     ]);
     expect(find.byKey(const Key('replace-waiting')), findsNothing);
     await done(t);
@@ -286,7 +296,7 @@ void main() {
   testWidgets('or room is made another way; and if nothing may go, only that is offered', (t) async {
     phone(t);
     await t.runAsync(released);
-    final items = _Waits([photoItem().copyWith(id: 'old', title: 'Video old.mp4')], vaultService: vault);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), inBackup: false)], vaultService: vault);
     await t.pumpWidget(app(const VaultHomeScreen(), items: items));
     await settle(t, rounds: 10);
     await t.tap(find.byKey(const Key('home-replace')));

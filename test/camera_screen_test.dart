@@ -1155,7 +1155,7 @@ void main() {
       expect(find.text(Tx.replaceCaution), findsOneWidget);
       expect(find.text(Tx.replaceSafe), findsOneWidget);
       expect(find.text(Tx.replaceLimits), findsOneWidget);
-      expect(there('overwrite-backup'), isTrue, reason: 'this vault has no backup');
+      expect(there('overwrite-set-up'), isTrue, reason: 'this vault has no backup');
       // A tap is not a hold.
       await t.ensureVisible(key('overwrite-hold'));
       await t.pumpAndSettle();

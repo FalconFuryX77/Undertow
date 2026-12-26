@@ -4,6 +4,7 @@
 @Timeout(Duration(minutes: 3))
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -32,23 +33,23 @@ class Backup implements BackupOfItems {
   final Set<String> lost = {};
   final List<String> left = [];
 
-  /// Whether the vault had noted what is known of it there by the time it left.
-  final Map<String, bool> noted = {};
+  /// Called while it is asked.
+  Future<void> Function()? onAsk;
 
   @override
   Future<InBackup Function(IndexEntry)> look(VaultSession s) async => (e) => has[e.item.id] ?? InBackup.never;
 
   @override
   Future<There> ask(VaultSession s, IndexEntry e) async {
+    await onAsk?.call();
     if (lost.contains(e.item.id)) throw StateError('not there');
     return There(DateTime(2026, 12, reached ? 24 : 3), asked: reached);
   }
 
   @override
-  Future<void> leaveThere(VaultSession s, IndexEntry e) async {
+  Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note) async {
     left.add(e.item.id);
-    noted[e.item.id] = switch (s.extras[Overwrite.thereKey]) { final Map<dynamic, dynamic> m => m.containsKey(e.item.id), _ => false };
-    await s.deleteAll({e.item.id}); // stands in for a release: its room is free
+    await s.deleteAll({e.item.id}, extras: (_) => note(e.item.title)); // stands in for a release: its room is free
   }
 }
 
@@ -127,9 +128,10 @@ void main() {
     if (room > 0) await put('rest', room, tags: const []);
   }
 
-  Future<void> stage(String id, int bytes) async =>
-      rec.staged[id] = Staged(await RecordingKeys.publicKey(session()), noise(bytes, id.hashCode), const {'part': 1});
+  Future<void> stage(String id, int bytes, {Map<String, Object?> says = const {'part': 1}, bool photo = false}) async =>
+      rec.staged[id] = Staged(await RecordingKeys.publicKey(session()), noise(bytes, id.hashCode), says, photo: photo);
   Overwriting use(List<String> ids) => Overwriting(opened)..ids.addAll(ids);
+  Future<List<String>> would() async => [for (final x in (await provider.wouldGoForWaiting())!) x.item.id];
 
   test('a finished part takes the place of the oldest; that is noted, and of what is gone the id is kept', () async {
     await put('new', 300000, daysOld: 1);
@@ -154,7 +156,7 @@ void main() {
     await vault.unlockWithPin(pb('48291357'));
     await provider.loadVault();
     expect(provider.replaced.value, hasLength(1));
-    await provider.replacedSeen();
+    await provider.replacedSeen(provider.replaced.value);
     expect(provider.replaced.value, isEmpty);
     expect(Overwrite.gone(session()), {'old'}, reason: 'the backup still has to know');
   });
@@ -183,7 +185,7 @@ void main() {
     expect(provider.waitingForRoom.value.count, 1, reason: 'and it goes on waiting');
 
     // Asked for, and answered.
-    expect([for (final i in (await provider.wouldGoForWaiting())!) i.id], ['old']);
+    expect(await would(), ['old']);
     expect(ids(), contains('old'), reason: 'asking takes nothing');
     await provider.replaceForWaiting((await provider.wouldGoForWaiting())!);
     expect(ids(), isNot(contains('old')));
@@ -201,7 +203,7 @@ void main() {
     expect(provider.waitingForRoom.value.count, 1);
     expect(await provider.wouldGoForWaiting(), isNull);
     await session().upsertItem(session().entryById('older')!.item.copyWith(isFavorite: false));
-    expect([for (final i in (await provider.wouldGoForWaiting())!) i.id], ['older']);
+    expect(await would(), ['older']);
   });
 
   test('its owner said yes to what was shown: if that no longer is enough, nothing else goes instead', () async {
@@ -211,13 +213,176 @@ void main() {
     await stage('from the keys', 100000);
     await provider.importRecordings();
     final shown = (await provider.wouldGoForWaiting())!;
-    expect([for (final i in shown) i.id], ['oldest']);
+    expect([for (final x in shown) x.item.id], ['oldest']);
     await session().upsertItem(session().entryById('oldest')!.item.copyWith(isFavorite: true));
     await provider.replaceForWaiting(shown);
     expect(ids(), containsAll(['oldest', 'old']));
     expect(rec.staged, contains('from the keys'));
     expect(provider.waitingForRoom.value.count, 1);
-    expect([for (final i in (await provider.wouldGoForWaiting())!) i.id], ['old'], reason: 'which is asked about now');
+    expect(await would(), ['old'], reason: 'which is asked about now');
+  });
+
+  test('nor is anything lost of which it was said that it stays in the backup', () async {
+    await put('there', 300000, daysOld: 9);
+    await put('nowhere', 300000, daysOld: 5);
+    await fill();
+    backup.has['there'] = InBackup.had;
+    await stage('from the keys', 400000);
+    await provider.importRecordings();
+    final shown = (await provider.wouldGoForWaiting())!;
+    expect([for (final x in shown) (x.item.id, x.inBackup)], [('there', true), ('nowhere', false)]);
+    backup.has.clear(); // the vault was disconnected from it meanwhile
+    await provider.replaceForWaiting(shown);
+    expect(ids(), containsAll(['there', 'nowhere']));
+    expect(provider.waitingForRoom.value.count, 1);
+  });
+
+  test('while the phone has storage, that is not offered, nor done: it can be added to the vault', () async {
+    await put('old', 300000);
+    await fill();
+    await stage('from the keys', 100000);
+    await provider.importRecordings();
+    phoneFree = Overwrite.spareBytes + 100000;
+    expect(await provider.wouldGoForWaiting(), isNull);
+    phoneFree = Overwrite.spareBytes + 99999;
+    final shown = (await provider.wouldGoForWaiting())!;
+    phoneFree = Overwrite.spareBytes + 100000; // something else was deleted while it was shown
+    await provider.replaceForWaiting(shown);
+    await pumpEventQueue(times: 200);
+    expect(ids(), contains('old'));
+    expect(provider.waitingForRoom.value.count, 1);
+    phoneFree = null; // not known: not full
+    expect(await provider.wouldGoForWaiting(), isNull);
+  });
+
+  group('what turns out to be nothing new costs nothing:', () {
+    Future<void> costsNothing(Set<String> stays) async {
+      final before = ids();
+      expect((await provider.moveInReplacing(use(['part']))).moved, 0);
+      expect(ids(), before);
+      expect(provider.replaced.value, isEmpty);
+      expect(rec.staged.keys, stays);
+    }
+
+    setUp(() async {
+      await put('old', 300000);
+      await fill();
+    });
+
+    test('a video that moved in before', () async {
+      await stage('part', 100000);
+      await session().upsertItem(session().entryById('rest')!.item.copyWith(tags: ['camera', 'src:part']));
+      await costsNothing({});
+    });
+
+    test('an empty one', () async {
+      await stage('part', 100000, says: const {'empty': true});
+      await costsNothing({});
+    });
+
+    test('a damaged one', () async {
+      await stage('part', 100000);
+      rec.damaged.add('part');
+      await costsNothing({'part'});
+    });
+
+    test('one that cannot be opened to the end', () async {
+      await stage('part', 100000);
+      rec.failVideo = true;
+      await costsNothing({'part'});
+    });
+
+    test("another vault's", () async {
+      rec.staged['part'] = Staged(Uint8List.fromList(List.filled(16, 99)), noise(100000, 1), const {'part': 1});
+      await costsNothing({'part'});
+      expect(provider.waitingForRoom.value.count, 0);
+    });
+
+    test('and a photo and a sound recording only once they have been opened', () async {
+      for (final photo in [true, false]) {
+        await stage('part', 100000, photo: photo);
+        if (!photo) rec.sounds.add('part');
+        rec.failOpen = true;
+        await costsNothing({'part'});
+        rec.failOpen = false;
+      }
+      expect((await provider.moveInReplacing(use(['part']))).moved, 1);
+      expect(ids(), isNot(contains('old')));
+    });
+  });
+
+  test('a photo and a part of a video at the same time: each has its place, and what went is noted once', () async {
+    for (var i = 0; i < 6; i++) {
+      await put('$i', 120000, daysOld: 9 - i);
+    }
+    await put('there', 120000, daysOld: 20);
+    backup.has['there'] = InBackup.had;
+    await fill();
+    phoneFree = 50000;
+    await stage('part', 300000);
+    final before = ids(), o = use(['part']);
+    final jpegs = [noise(60000, 1), noise(60000, 2)];
+    final part = provider.moveInReplacing(o, one: true);
+    final photos = [for (final j in jpegs) provider.importPhoto(j, overwriting: o)];
+    expect((await part).stuck, isFalse, reason: 'or the video would end');
+    expect(await Future.wait(photos), everyElement(isNotNull));
+    expect(moved(), {'src:part'});
+    final went = before.difference(ids());
+    expect(went, contains('there'));
+    expect(went.length, greaterThan(3));
+    expect([for (final r in Overwrite.log(session())) r.title]..sort(), [for (final id in went) 'Video $id']..sort());
+    expect(session().extras[Overwrite.goneKey], unorderedEquals(went.difference({'there'})));
+    expect(provider.waitingForRoom.value.count, 0);
+  });
+
+  test('several that go together are noted together, the oldest first', () async {
+    await put('b', 200000, daysOld: 5);
+    await put('c', 200000, daysOld: 3);
+    await put('a', 200000, daysOld: 9);
+    await fill();
+    await stage('part', 300000);
+    expect((await provider.moveInReplacing(use(['part']))).moved, 1);
+    expect([for (final r in provider.replaced.value) r.title], ['Video a', 'Video b']);
+    expect(session().extras[Overwrite.goneKey], ['a', 'b']);
+    expect(ids(), contains('c'));
+  });
+
+  test('what goes while the list is looked at stays on it', () async {
+    await put('a', 300000, daysOld: 9);
+    await put('b', 300000, daysOld: 5);
+    await fill();
+    await stage('1', 100000);
+    await provider.moveInReplacing(use(['1']));
+    final shown = provider.replaced.value;
+    expect([for (final r in shown) r.title], ['Video a']);
+    await stage('2', 250000);
+    // At the same time: what is noted in between is not written over.
+    await Future.wait([provider.moveInReplacing(use(['2'])), provider.replacedSeen(shown)]);
+    expect([for (final r in Overwrite.log(session())) r.title], ['Video b']);
+    expect([for (final r in provider.replaced.value) r.title], ['Video b']);
+    expect(Overwrite.gone(session()), {'a', 'b'});
+  });
+
+  test('a favourite marked at the last moment stays', () async {
+    await put('there', 300000, daysOld: 20);
+    await put('old', 300000, daysOld: 9);
+    await put('new', 300000, daysOld: 5);
+    await fill();
+    backup.has['there'] = InBackup.had;
+    backup.lost.add('there');
+    // Chosen by then, and saved just before the vault would delete it.
+    late Future<void> marked;
+    backup.onAsk = () async => unawaited(() async {
+          for (var i = 0; i < 100; i++) {
+            await null; // (no file is read meanwhile: the vault's room is still being looked at)
+          }
+          marked = session().upsertItem(session().entryById('old')!.item.copyWith(isFavorite: true));
+        }());
+    await stage('part', 100000);
+    expect((await provider.moveInReplacing(use(['part']))).moved, 1);
+    await marked;
+    expect(ids(), containsAll(['there', 'old']));
+    expect(Overwrite.gone(session()), {'new'});
   });
 
   test('if what may go is not enough, all of it stays, and it is said', () async {
@@ -272,7 +437,6 @@ void main() {
       expect(ids(), contains('old'));
       expect(provider.replaced.value.single.kept, Kept.inBackupUnchecked);
       expect(provider.replaced.value.single.on, DateTime(2026, 12, 3));
-      expect(backup.noted, {for (final id in backup.left) id: true}, reason: 'noted before it leaves');
       expect(Overwrite.gone(session()), isEmpty);
     });
 
@@ -332,15 +496,15 @@ void main() {
     await put('a', 100000);
     await put('b', 100000);
     final before = session().extras;
-    await expectLater(session().deleteAll({'a', 'b'}, extras: {'k': Object()}), throwsA(anything));
+    await expectLater(session().deleteAll({'a', 'b'}, extras: (_) => {'k': Object()}), throwsA(anything));
     expect(ids(), containsAll(['a', 'b']));
     expect(session().extras, before);
-    await session().deleteAll({'a', 'b', 'never there'}, extras: {'k': 1});
+    await session().deleteAll({'a', 'b', 'never there'}, extras: (gone) => {'k': gone.length});
     expect(ids(), isEmpty);
-    expect(session().extras['k'], 1);
+    expect(session().extras['k'], 2, reason: 'those that were there');
     await vault.lock();
     await vault.unlockWithPin(pb('48291357'));
     expect(ids(), isEmpty);
-    expect(session().extras['k'], 1);
+    expect(session().extras['k'], 2, reason: 'those that were there');
   });
 }

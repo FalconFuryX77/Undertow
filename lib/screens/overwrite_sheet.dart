@@ -2,7 +2,6 @@ import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/vault_item.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
 import '../recorder/overwrite.dart';
@@ -48,7 +47,7 @@ class _AskSheet extends StatelessWidget {
             Text(Tx.replaceNoBackup, style: Ui.body(size: 15, color: Ui.signal)),
             const SizedBox(height: 8),
             OutlinedButton(
-              key: const Key('overwrite-backup'),
+              key: const Key('overwrite-set-up'),
               onPressed: () => pushVaultRoute(context, MaterialPageRoute<void>(builder: (_) => const BackupScreen())),
               child: Text(Tx.replaceSetUpBackup),
             ),
@@ -107,7 +106,7 @@ class _ReplacedSheet extends StatelessWidget {
           OutlinedButton(
             key: const Key('replaced-seen'),
             onPressed: () async {
-              await context.read<VaultProvider>().replacedSeen();
+              await context.read<VaultProvider>().replacedSeen(list);
               if (context.mounted) popVaultRoute(context);
             },
             child: Text(Tx.replacedSeen),
@@ -118,13 +117,13 @@ class _ReplacedSheet extends StatelessWidget {
 
 /// Before what came in while the vault was locked replaces anything: which
 /// would go. Nothing does unless its owner holds the button.
-Future<void> showReplaceForWaiting(BuildContext context, List<VaultItem> wouldGo) async {
+Future<void> showReplaceForWaiting(BuildContext context, List<WouldGo> wouldGo) async {
   final another = await showVaultSheet<bool>(context: context, isScrollControlled: true, builder: (_) => _ReplaceSheet(wouldGo));
   if (another == true && context.mounted) await showMakeRoom(context);
 }
 
 class _ReplaceSheet extends StatelessWidget {
-  final List<VaultItem> wouldGo;
+  final List<WouldGo> wouldGo;
   const _ReplaceSheet(this.wouldGo);
 
   @override
@@ -134,7 +133,12 @@ class _ReplaceSheet extends StatelessWidget {
         children: [
           Text(Tx.replaceForWaitingWhat, style: Ui.body(size: 15)),
           const SizedBox(height: 8),
-          for (final i in wouldGo) _Line(title: i.title, detail: '${formatDay(i.createdAt)} · ${formatBytes(i.fileSizeBytes)}'),
+          for (final (item: i, :inBackup) in wouldGo)
+            _Line(
+              title: i.title,
+              detail: '${formatDay(i.createdAt)} · ${formatBytes(i.fileSizeBytes)} · ${inBackup ? Tx.replaceStays : Tx.replacedGone}',
+              gone: !inBackup,
+            ),
           const SizedBox(height: 16),
           UiHoldButton(
             key: const Key('replace-hold'),

@@ -183,7 +183,8 @@ replacedShow: Show
 replacedSeen: Done, clear this list
 replacedGone: Gone for good
 replaceForWaiting: Replace the oldest?
-replaceForWaitingWhat: So that what waits can move in, these would be deleted, the oldest first. What the backup doesn't have is gone for good.
+replaceForWaitingWhat: So that what waits can move in, these would be taken off this phone.
+replaceStays: Stays in the backup
 replaceNow: Hold to replace them
 makeRoomAnotherWay: Make room another way
 thereAsked: The backup says it has all of it (asked on {0}).

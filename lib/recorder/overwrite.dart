@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import '../models/vault_item.dart';
 import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
 
@@ -26,7 +29,9 @@ abstract class BackupOfItems {
 
   /// Then takes [e] off the phone, so that it is only in the backup and
   /// stays in the vault's list. Throws, and changes nothing, if it can't.
-  Future<void> leaveThere(VaultSession s, IndexEntry e);
+  /// [note]: what to save in the same commit, given the name [e] keeps in
+  /// the vault.
+  Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note);
 }
 
 /// What is known of an item that gave way and is only in the backup now. Its
@@ -95,9 +100,10 @@ class Overwriting {
   /// When the camera was opened: nothing recorded since gives way.
   final DateTime since;
 
-  /// If its owner was asked: the ids of the items shown, and nothing else
-  /// gives way.
-  final Set<String>? only;
+  /// If its owner was asked: the ids of the items shown, and whether each was
+  /// said to stay in the backup. Nothing else gives way, and none of those is
+  /// gone for good.
+  final Map<String, bool>? only;
 
   /// The staged files that may do so. Whatever else waits for room has to
   /// be asked about.
@@ -125,16 +131,20 @@ class Overwrite {
   /// For whoever knows the PIN: the caller asks for it.
   static Future<void> setReplacing(VaultSession s, bool on) => s.putExtra(extraKey, on ? true : null);
 
-  static List<Replaced> log(VaultSession s) => _log(s.extras);
-  static List<Replaced> _log(Map<String, dynamic> extras) => switch (extras[logKey]) {
+  static List<Replaced> log(VaultSession s) => switch (s.extras[logKey]) {
         final List<dynamic> l => [for (final j in l) ?Replaced.of(j)],
         _ => const [],
       };
-  static Future<void> seen(VaultSession s) => s.putExtra(logKey, null);
 
-  static Set<String> gone(VaultSession s) => _gone(s.extras);
-  static Set<String> _gone(Map<String, dynamic> extras) =>
-      switch (extras[goneKey]) { final List<dynamic> l => l.whereType<String>().toSet(), _ => {} };
+  /// [shown] have been looked at. What gave way since then has not.
+  static Future<void> seen(VaultSession s, List<Replaced> shown) => s.changeExtras(() {
+        final looked = [for (final r in shown) jsonEncode(r.toJson())];
+        final rest = [for (final r in log(s)) if (!looked.remove(jsonEncode(r.toJson()))) r.toJson()];
+        return {logKey: rest.isEmpty ? null : rest};
+      });
+
+  static Set<String> gone(VaultSession s) =>
+      switch (s.extras[goneKey]) { final List<dynamic> l => l.whereType<String>().toSet(), _ => {} };
 
   static Map<String, dynamic> _there(VaultSession s) =>
       switch (s.extras[thereKey]) { final Map<dynamic, dynamic> m => m.cast<String, dynamic>(), _ => const {} };
@@ -154,10 +164,15 @@ class Overwrite {
   /// The backup didn't hand item [id] over whole, at [now]. True if that is
   /// new; false too if the item didn't give way.
   static Future<bool> notWhole(VaultSession s, String id, DateTime now) async {
-    final t = there(s, id);
-    if (t == null) return false;
-    await s.putExtra(thereKey, withThere(s, id, There(t.on, asked: t.asked, failed: now)));
-    return t.failed == null;
+    var isNew = false;
+    if (there(s, id) == null) return false;
+    await s.changeExtras(() {
+      final t = there(s, id);
+      if (t == null) return const {};
+      isNew = t.failed == null;
+      return {thereKey: withThere(s, id, There(t.on, asked: t.asked, failed: now))};
+    });
+    return isNew;
   }
 
   /// Set by the app's own camera, sound recorder and capture keys, and by
@@ -225,67 +240,102 @@ class Overwrite {
     return (_) => set ? InBackup.unsure : InBackup.never;
   }
 
+  /// What may give way in [s] for [o], and by which way: what [_look] says,
+  /// but nothing is lost of which its owner was told that it stays in the
+  /// backup.
+  static InBackup Function(IndexEntry e) _wayFor(Overwriting o, InBackup Function(IndexEntry e) look) => (e) {
+        final only = o.only;
+        if (only != null && !only.containsKey(e.item.id)) return InBackup.unsure;
+        final now = look(e);
+        return only?[e.item.id] == true && now == InBackup.never ? InBackup.unsure : now;
+      };
+
   /// What would go so that a file of [bytes] moves into [s] without the
-  /// phone's help; empty: nothing has to. Null: there isn't enough that may.
-  static Future<List<IndexEntry>?> wouldGo(VaultSession s, int bytes, {required DateTime since, BackupOfItems? backup}) async {
+  /// phone's help, and what the backup has of each; empty: nothing has to.
+  /// Null: there isn't enough that may.
+  static Future<List<({IndexEntry entry, InBackup backup})>?> wouldGo(VaultSession s, int bytes, Overwriting o,
+      {BackupOfItems? backup}) async {
     if (s.rolledBack) return null;
     final room = await s.room();
     if (room.fits(bytes, 0)) return const [];
-    final went = pick(s.entries, bytes: bytes - room.free, since: since, backup: await _look(s, backup));
-    return went?.map((x) => x.entry).toList();
+    return pick(s.entries, bytes: bytes - room.free, since: o.since, backup: _wayFor(o, await _look(s, backup)));
+  }
+
+  static final Expando<Future<void>> _last = Expando();
+
+  /// Runs [store], which puts new files into [s] where older ones may have to
+  /// give way: what it is handed makes room for a file of so many bytes
+  /// ([_makeRoom]). To be called when that file is there and known to be
+  /// good, never ahead of it.
+  ///
+  /// One at a time in each vault, with the storing: a photo during a video
+  /// would otherwise take the place just made for a part of it, and both
+  /// would count on the same recordings.
+  static Future<T> inPlaceOfOlder<T>(
+    VaultSession s,
+    Overwriting o,
+    Future<T> Function(Future<bool> Function(int bytes) makeRoom) store, {
+    BackupOfItems? backup,
+  }) {
+    final run = (_last[s] ?? Future<void>.value()).then((_) => store((bytes) => _makeRoom(s, bytes, o, backup)));
+    _last[s] = run.then<void>((_) {}, onError: (Object _) {});
+    return run;
   }
 
   /// Makes room in [s] for a file of [bytes]: takes away what [wouldGo]
   /// says and notes it, in the same commit as it goes. False if that isn't
   /// possible; nothing is gone then, or only from the phone, to the backup.
   ///
-  /// Called when the file that takes the place is there, never ahead of it.
   /// Of a vault file that was found rolled back nothing is given up, as
   /// with [VaultSession.release].
-  static Future<bool> makeRoom(VaultSession s, int bytes,
-      {required DateTime since, Set<String>? only, BackupOfItems? backup}) async {
+  static Future<bool> _makeRoom(VaultSession s, int bytes, Overwriting o, BackupOfItems? backup) async {
     if (s.rolledBack) return false;
-    final look = await _look(s, backup);
+    final way = _wayFor(o, await _look(s, backup));
     final refused = <String>{};
+    // (Called inside the commit: with what is noted by then.)
+    List<Object?> logWith(Iterable<Replaced> more) => [for (final r in [...log(s), ...more]) r.toJson()];
     while (true) {
       final room = await s.room();
       if (room.fits(bytes, 0)) return true;
       final list = pick(
-        s.entries.where((e) => only == null || only.contains(e.item.id)),
+        s.entries,
         bytes: bytes - room.free,
-        since: since,
-        backup: (e) => refused.contains(e.item.id) ? InBackup.unsure : look(e),
+        since: o.since,
+        backup: (e) => refused.contains(e.item.id) ? InBackup.unsure : way(e),
       );
       if (list == null) return false;
       final there = list.where((x) => x.backup == InBackup.had).firstOrNull?.entry;
-      final extras = s.extras;
-      Replaced note(IndexEntry e, Kept kept, [DateTime? on]) => Replaced(e.item.title, e.item.createdAt, e.byteLength, kept, on);
-      if (there != null) {
-        final id = there.item.id;
-        final There known;
-        try {
-          known = await backup!.ask(s, there);
-          // Noted first: cut off in between, it must not look like an item
-          // whose copy in the backup was read back.
-          await s.putExtra(thereKey, withThere(s, id, known));
-          await backup.leaveThere(s, there);
-        } catch (_) {
-          if (!s.isOpen) rethrow;
-          if (_there(s).containsKey(id)) await s.putExtra(thereKey, withThere(s, id, null));
-          refused.add(id);
-          continue;
-        }
-        // As it is named now: of a sealed item the vault keeps no title.
-        final now = s.entryById(id) ?? there;
-        await s.putExtra(logKey, [
-          for (final r in [..._log(s.extras), note(now, known.asked ? Kept.inBackup : Kept.inBackupUnchecked, known.on)]) r.toJson(),
-        ]);
+      if (there == null) {
+        await s.deleteAll(
+          {for (final x in list) x.entry.item.id},
+          still: (e) => mayGo(e, since: o.since),
+          extras: (went) => {
+            logKey: logWith([for (final e in went) Replaced(e.item.title, e.item.createdAt, e.byteLength, Kept.gone)]),
+            goneKey: [...gone(s), for (final e in went) e.item.id],
+          },
+        );
         continue;
       }
-      await s.deleteAll({for (final x in list) x.entry.item.id}, extras: {
-        logKey: [for (final r in [..._log(extras), for (final x in list) note(x.entry, Kept.gone)]) r.toJson()],
-        goneKey: [..._gone(extras), for (final x in list) x.entry.item.id],
-      });
+      final id = there.item.id, recorded = there.item.createdAt;
+      try {
+        final known = await backup!.ask(s, there);
+        await backup.leaveThere(
+          s,
+          there,
+          (title) => {
+            thereKey: withThere(s, id, known),
+            logKey: logWith([
+              Replaced(title, recorded, there.byteLength, known.asked ? Kept.inBackup : Kept.inBackupUnchecked, known.on),
+            ]),
+          },
+        );
+      } catch (_) {
+        if (!s.isOpen) rethrow;
+        refused.add(id);
+      }
     }
   }
 }
+
+/// An item that would give way, and whether it stays in the backup.
+typedef WouldGo = ({VaultItem item, bool inBackup});

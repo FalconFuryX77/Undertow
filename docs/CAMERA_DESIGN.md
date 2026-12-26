@@ -340,6 +340,9 @@ First what the backup has, then the rest; the oldest first in each. If all of
 it together is not enough, nothing goes, and the recording ends as in a vault
 without the switch.
 
+"Before the camera was opened" goes by the phone's clock. If that is set back
+in between, it doesn't hold: something recorded since may then go too.
+
 **How a video goes on.** The vault's file never gets smaller, and a running
 video is written outside it. So deleting alone gives the phone nothing back:
 
@@ -350,7 +353,10 @@ video is written outside it. So deleting alone gives the phone nothing back:
 3. The part moves into their place, and its file outside is deleted. Only that
    gives the phone room again.
 
-Something goes only when the finished part that takes its place is there. If
+Something goes only when the finished part that takes its place is there, and
+has been opened: one that moved in before, is empty, can't be read or belongs
+to another vault costs nothing. It is one after the other: a photo taken while
+a part moves in waits, in the phone's memory, until that is done. If
 the app dies between 2 and 3, the part is still outside, encrypted, and moves
 in at the next unlock.
 
@@ -362,10 +368,13 @@ at Best (15 MB a second) ends by itself unless the phone is faster.
 
 **Who may.** Only a recording its owner began in the open vault. One that began
 by itself ("Record as soon as the camera opens") may once something has been
-pressed. Nothing is replaced while the vault is locked: the capture keys need
-no PIN, and whoever holds the locked phone could push out what is in it. After
-the unlock a line asks, and shows which would go. Only those shown may then
-go: if they turn out not to be enough (one was made a favourite, or the backup
+pressed. Nothing is replaced while the
+vault is locked: the capture keys need no PIN, and whoever holds the locked
+phone could push out what is in it. After the unlock a line asks, but only if
+the phone is full as well; otherwise storage can be added to the vault. It
+shows which would go, and of each whether it stays in the backup or is gone for
+good. Only those shown may then go, and only in that way: if they turn out not
+to be enough (one was made a favourite, or the backup
 hasn't got it after all), nothing else goes instead, and the line asks again.
 
 **The backup is never told to delete.** Of what it has, only the phone's copy

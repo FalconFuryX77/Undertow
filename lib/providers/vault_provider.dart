@@ -310,11 +310,11 @@ class VaultProvider extends ChangeNotifier {
     if (s.isOpen && identical(_vault.session, s)) replaced.value = Overwrite.log(s);
   }
 
-  /// They have been looked at.
-  Future<void> replacedSeen() async {
+  /// [shown] have been looked at.
+  Future<void> replacedSeen(List<Replaced> shown) async {
     final s = _vault.session;
     if (s == null) return;
-    await Overwrite.seen(s);
+    await Overwrite.seen(s, shown);
     _showReplaced(s);
   }
 
@@ -323,7 +323,7 @@ class VaultProvider extends ChangeNotifier {
   Future<bool> mayReplace(Overwriting o, int bytes) async {
     final s = _vault.session;
     if (s == null || !Overwrite.isOn(s)) return false;
-    return await Overwrite.wouldGo(s, bytes, since: o.since, backup: _backupOfItems) != null;
+    return await Overwrite.wouldGo(s, bytes, o, backup: _backupOfItems) != null;
   }
 
   /// Moves the files [o] names into the open vault, the smallest first;
@@ -345,22 +345,30 @@ class VaultProvider extends ChangeNotifier {
   }
 
   /// What would go if everything that waits moved in now, the first to go
-  /// first; null: there isn't enough that may, or the vault isn't set to
-  /// it. Of what came in while the vault was locked its owner is asked.
-  Future<List<VaultItem>?> wouldGoForWaiting() async {
+  /// first; null: there isn't enough that may, the vault isn't set to it, or
+  /// the phone isn't full, so that storage can be added instead. Of what came
+  /// in while the vault was locked its owner is asked.
+  Future<List<WouldGo>?> wouldGoForWaiting() async {
     final s = _vault.session;
-    if (s == null || !Overwrite.isOn(s) || _waiting.isEmpty) return null;
-    final went = await Overwrite.wouldGo(s, _waiting.values.fold(0, (a, b) => a + b),
-        since: await _firstWaiting(), backup: _backupOfItems);
-    return went == null || went.isEmpty ? null : [for (final e in went) e.item];
+    if (s == null || !Overwrite.isOn(s) || !await _phoneFullForWaiting()) return null;
+    final went = await Overwrite.wouldGo(s, _waitingBytes, Overwriting(await _firstWaiting()), backup: _backupOfItems);
+    if (went == null || went.isEmpty) return null;
+    return [for (final x in went) (item: x.entry.item, inBackup: x.backup == InBackup.had)];
   }
 
+  int get _waitingBytes => _waiting.values.fold(0, (a, b) => a + b);
+  Future<bool> _phoneFullForWaiting() async => _waiting.isNotEmpty && Overwrite.phoneFull(await phoneFree(), _waitingBytes);
+
   /// Its owner was shown [items], from [wouldGoForWaiting], and has said yes:
-  /// these may go, and no others. If they turn out not to be enough (one is a
-  /// favourite now, or the backup hasn't got it after all), what still waits
-  /// is asked about once more.
-  Future<void> replaceForWaiting(List<VaultItem> items) async => moveInReplacing(
-      Overwriting(await _firstWaiting(), only: {for (final i in items) i.id})..ids.addAll(_waiting.keys));
+  /// these may go, as was said there, and no others. If they turn out not to
+  /// be enough (one is a favourite now, or the backup hasn't got it after
+  /// all), what still waits is asked about once more. If the phone has
+  /// storage again, none goes.
+  Future<void> replaceForWaiting(List<WouldGo> items) async {
+    if (!await _phoneFullForWaiting()) return roomMade();
+    await moveInReplacing(
+        Overwriting(await _firstWaiting(), only: {for (final x in items) x.item.id: x.inBackup})..ids.addAll(_waiting.keys));
+  }
 
   /// When the first of what waits was finished: nothing newer gives way.
   Future<DateTime> _firstWaiting() async {
@@ -449,30 +457,38 @@ class VaultProvider extends ChangeNotifier {
         // The pairs it may still need, if it stays where it is.
         var needs = const <RecordingKeyPair>[];
         // Opening a video reads all of it, gigabytes: not if it can't fit.
-        // (In the vault it may be a little smaller than it is here.)
+        // (In the vault it may be a little smaller than it is here.) Nothing
+        // goes for it yet.
         Future<bool> fits() async {
-          if (overwriting != null) {
-            // It is there and finished; only now may something go for it.
-            if (await Overwrite.makeRoom(session, p.size, since: overwriting.since, only: overwriting.only, backup: _backupOfItems)) return true;
-          }
-          final room = await session.room(), atLeast = p.size - p.size ~/ 16 - (1 << 20);
+          final room = await session.room(), atLeast = max(0, p.size - p.size ~/ 16 - (1 << 20));
+          if (overwriting != null && await Overwrite.wouldGo(session, atLeast, overwriting, backup: _backupOfItems) != null) return true;
           if (room.fits(atLeast, await phoneFree())) return true;
           if (room.fits(atLeast, null)) _forPhone.add(p.id);
           return false;
         }
 
+        // [put] stores it, in [bytes]: it has been opened and is this
+        // vault's, so only now may something go for it. (If not enough may,
+        // [put] finds no room, and it waits.)
+        Future<void> store(int bytes, Future<void> Function() put) => _vault.whileBusy(() => overwriting == null
+            ? put()
+            : Overwrite.inPlaceOfOlder(session, overwriting, backup: _backupOfItems, (makeRoom) async {
+                await makeRoom(bytes);
+                await put();
+              }));
+
         _forPhone.remove(p.id);
         // One bad file must not hold up the rest.
         try {
-          if (only != null && !await fits()) {
-            waiting[p.id] = p.size;
-            continue;
-          }
           final tag = 'src:${p.id}';
           if (session.entries.any((e) => e.item.tags.contains(tag))) {
             // Moved in before, but the app stopped before the staging copy
             // was removed: don't import it twice.
             await VaultRecorder.discard(p.id);
+            continue;
+          }
+          if (only != null && !await fits()) {
+            waiting[p.id] = p.size;
             continue;
           }
           OpenedRecording? found;
@@ -494,7 +510,7 @@ class VaultProvider extends ChangeNotifier {
               waiting[p.id] = p.size;
               continue;
             }
-            if (await _importVideo(session, p.id, mine, tag, mark)) moved++;
+            if (await _importVideo(session, p.id, mine, tag, mark, store)) moved++;
             needs = const [];
             continue;
           }
@@ -506,7 +522,8 @@ class VaultProvider extends ChangeNotifier {
           if (r.photo) {
             // From the capture keys. Its own date is the moment it was taken.
             final name = 'Photo ${_stamp(r.startedAt)}$mark.jpg';
-            await _vault.whileBusy(
+            await store(
+              r.data.length,
               () => session.importBytes(
                 r.data,
                 VaultItem(
@@ -527,7 +544,8 @@ class VaultProvider extends ChangeNotifier {
             continue;
           }
           final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}$mark.${r.ext}';
-          await _vault.whileBusy(
+          await store(
+            r.data.length,
             () => session.importBytes(
               r.data,
               VaultItem(
@@ -614,8 +632,9 @@ class VaultProvider extends ChangeNotifier {
 
   /// Streams one staged camera video into the vault as an MP4, or a raw
   /// photo as a DNG: decrypted and packed on the fly, never whole in memory
-  /// or on disk.
-  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, String mark) async {
+  /// or on disk. [store]: see [_importRecordings].
+  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, String mark,
+      Future<void> Function(int bytes, Future<void> Function() put) store) async {
     StagedVideo? v;
     for (final k in keys) {
       v = await VaultRecorder.openVideo(id, k);
@@ -634,7 +653,8 @@ class VaultProvider extends ChangeNotifier {
           ? 'Photo ${_stamp(video.startedAt)}$mark.dng'
           : 'Video ${_stamp(video.startedAt)}$part$cut$mark.mp4';
       videoProgress.value = 0;
-      await _vault.whileBusy(
+      await store(
+        video.length,
         () => session.importStream(
           video.length,
           VaultItem(
@@ -687,16 +707,19 @@ class VaultProvider extends ChangeNotifier {
     try {
       if (!session.isOpen) throw StateError('locked');
       await _vault.whileBusy(() async {
-        try {
-          await session.importBytes(jpeg, item);
-        } catch (e) {
-          if (overwriting == null || !session.isOpen || !Overwrite.isOn(session)) rethrow;
-          if (e is! NeedsMoreShellsException && !phoneIsFull(e)) rethrow;
-          if (!Overwrite.phoneFull(await phoneFree(), jpeg.length)) rethrow;
-          if (!await Overwrite.makeRoom(session, jpeg.length, since: overwriting.since, backup: _backupOfItems)) rethrow;
+        Future<void> put() => session.importBytes(jpeg, item);
+        if (overwriting == null || !Overwrite.isOn(session)) return put();
+        await Overwrite.inPlaceOfOlder(session, overwriting, backup: _backupOfItems, (makeRoom) async {
+          try {
+            return await put();
+          } catch (e) {
+            if (!session.isOpen || (e is! NeedsMoreShellsException && !phoneIsFull(e))) rethrow;
+            if (!Overwrite.phoneFull(await phoneFree(), jpeg.length)) rethrow;
+            if (!await makeRoom(jpeg.length)) rethrow;
+          }
           _showReplaced(session);
-          await session.importBytes(jpeg, item);
-        }
+          await put();
+        });
       });
     } catch (e) {
       if (!session.isOpen) {

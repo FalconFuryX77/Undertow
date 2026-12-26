@@ -79,6 +79,12 @@ class FakeRecorder {
   /// ...or damaged.
   final Set<String> damaged = {};
 
+  /// Sound recordings, not videos.
+  final Set<String> sounds = {};
+
+  /// A video can't be read to its end just now.
+  bool failVideo = false;
+
   /// Called when a file is looked at.
   Future<void> Function(String id)? onLook;
 
@@ -105,9 +111,13 @@ class FakeRecorder {
         if (failOpen || damaged.contains(a['id'])) throw PlatformException(code: 'bulk');
         final s = staged[a['id']]!;
         if (!mine(s)) return null;
+        if (sounds.contains(a['id'])) {
+          return {'data': s.data, 'ext': 'm4a', 'startedAt': at.millisecondsSinceEpoch, 'durationMs': 0, 'complete': true};
+        }
         if (!s.photo) return {'video': true};
         return {'photo': true, 'data': s.data, 'ext': 'jpg', 'startedAt': at.millisecondsSinceEpoch, 'durationMs': 0, 'complete': true};
       case 'videoOpen':
+        if (failVideo) throw PlatformException(code: 'bulk');
         final s = staged[a['id']]!;
         if (!mine(s)) return null;
         opened.add(a['id'] as String);
