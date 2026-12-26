@@ -227,8 +227,8 @@ void main() {
       await s.putExtra(Overwrite.logKey, [
         for (final r in [
           Replaced('Video a.mp4', DateTime(2026, 11, 2), 3000000, Kept.gone),
-          Replaced('Video b.mp4', DateTime(2026, 11, 3), 4000000, Kept.inBackup, on),
-          Replaced('Video c.mp4', DateTime(2026, 11, 4), 5000000, Kept.inBackupUnchecked, on),
+          Replaced('Video b.mp4', DateTime(2026, 11, 3), 4000000, Kept.elsewhere, on),
+          Replaced('Video c.mp4', DateTime(2026, 11, 4), 5000000, Kept.elsewhereUnchecked, on),
         ])
           r.toJson(),
       ]);
@@ -258,14 +258,14 @@ void main() {
   testWidgets('what came in while locked replaces nothing unasked: which would go is shown, and held to confirm', (t) async {
     phone(t);
     await t.runAsync(released);
-    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), inBackup: false)], vaultService: vault);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), stays: false)], vaultService: vault);
     await t.pumpWidget(app(const VaultHomeScreen(), items: items));
     await settle(t, rounds: 10);
     expect(t.widget<Text>(find.byKey(const Key('home-waiting'))).data, allOf(contains('3 recordings wait for room'), endsWith('Replace the oldest?')));
     // Something else would go by now: that is what is shown, and agreed to.
     items.would = [
-      (item: photoItem().copyWith(id: 'older', title: 'Video older.mp4'), inBackup: false),
-      (item: photoItem().copyWith(id: 'kept', title: 'Video kept.mp4'), inBackup: true),
+      (item: photoItem().copyWith(id: 'older', title: 'Video older.mp4'), stays: false),
+      (item: photoItem().copyWith(id: 'kept', title: 'Video kept.mp4'), stays: true),
     ];
     await t.tap(find.byKey(const Key('home-replace')));
     await settle(t);
@@ -296,7 +296,7 @@ void main() {
   testWidgets('or room is made another way; and if nothing may go, only that is offered', (t) async {
     phone(t);
     await t.runAsync(released);
-    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), inBackup: false)], vaultService: vault);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), stays: false)], vaultService: vault);
     await t.pumpWidget(app(const VaultHomeScreen(), items: items));
     await settle(t, rounds: 10);
     await t.tap(find.byKey(const Key('home-replace')));

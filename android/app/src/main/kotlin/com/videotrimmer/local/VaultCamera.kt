@@ -103,20 +103,20 @@ class VaultCamera(
      * video's end, and that not long. Whatever becomes of it, the video
      * goes on. It ends once: with its bytes, or with why there are none.
      */
-    private inner class Shot(val reader: PhotoReader<ByteArray>, val located: Boolean, val result: MethodChannel.Result) {
+    private inner class Shot(val from: PhotoReader<ByteArray>, val located: Boolean, val result: MethodChannel.Result) {
         val over = CountDownLatch(1)
-        val number = reader.match.ask { end(it) }
+        val number = from.match.ask { end(it) }
 
         /** [mayStillCome]: a picture that is given up here, and must not be taken for the next photo's. */
         fun end(bytes: ByteArray?, why: String? = null, mayStillCome: Boolean = true) {
             if (!shot.compareAndSet(this, null)) return
-            if (bytes == null) reader.match.giveUp(number, mayStillCome)
+            if (bytes == null) from.match.giveUp(number, mayStillCome)
             over.countDown()
             main.post {
                 if (bytes == null) {
                     result.error("camera", why, null)
                 } else {
-                    result.success(mapOf("data" to bytes, "width" to reader.width, "height" to reader.height, "located" to located))
+                    result.success(mapOf("data" to bytes, "width" to from.width, "height" to from.height, "located" to located))
                 }
             }
         }

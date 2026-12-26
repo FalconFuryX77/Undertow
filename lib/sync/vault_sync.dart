@@ -920,7 +920,7 @@ class VaultSync implements BackupOfItems {
   Duration _asked = Duration.zero;
 
   @override
-  Future<InBackup Function(IndexEntry e)> look(VaultSession s) {
+  Future<Elsewhere Function(IndexEntry e)> look(VaultSession s) {
     _asked = Duration.zero;
     return _noted(s);
   }
@@ -928,8 +928,8 @@ class VaultSync implements BackupOfItems {
   /// By this phone's own notes. Only what the backup had whole, as it is
   /// now; what is half sent, renamed since, still in the queue or of a
   /// backup that isn't trusted just now can't be told.
-  Future<InBackup Function(IndexEntry e)> _noted(VaultSession s) async {
-    if (!status(s).isConnected) return (_) => InBackup.never;
+  Future<Elsewhere Function(IndexEntry e)> _noted(VaultSession s) async {
+    if (!status(s).isConnected) return (_) => Elsewhere.never;
     final j = await VaultJournalStore(s).load();
     final jobs = (j['jobs'] as Map?) ?? const {};
     final settling = {...((j['qpieces'] as Map?) ?? const {}).keys, ...((j['qdel'] as Map?) ?? const {}).keys};
@@ -943,7 +943,7 @@ class VaultSync implements BackupOfItems {
         !alarms(s).any((a) => holdKinds.contains(a.kind));
     return (e) {
       final job = jobs[e.item.id];
-      if (job is! Map) return InBackup.never;
+      if (job is! Map) return Elsewhere.never;
       final whole = trusted &&
           job['state'] == 'committed' &&
           job['queued'] != true &&
@@ -951,7 +951,7 @@ class VaultSync implements BackupOfItems {
           DateTime.tryParse('${job['at']}') != null &&
           !settling.contains(e.item.id) &&
           jsonEncode(job['meta']) == jsonEncode(_metaFor(e));
-      return whole ? InBackup.had : InBackup.unsure;
+      return whole ? Elsewhere.had : Elsewhere.unsure;
     };
   }
 
@@ -985,7 +985,7 @@ class VaultSync implements BackupOfItems {
 
   /// What the phone noted when the backup had all of [e], and when.
   Future<(ReleaseProof, DateTime)> _provenBy(VaultSession s, IndexEntry e) async {
-    if ((await _noted(s))(e) != InBackup.had) throw StateError('not whole there');
+    if ((await _noted(s))(e) != Elsewhere.had) throw StateError('not whole there');
     final job = ((await VaultJournalStore(s).load())['jobs'] as Map)[e.item.id] as Map;
     return (
       ReleaseProof(job['manifest'] as String, job['version'] as String, job['mac'] as String, (job['size'] as num).toInt()),

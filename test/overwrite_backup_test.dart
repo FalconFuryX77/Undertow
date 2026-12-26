@@ -202,7 +202,7 @@ void main() {
     expect(await replace(sync, s), isTrue);
     expect(s.entryById('video')!.isReleased, isTrue);
     expect(s.entryById('never sent')!.isReleased, isFalse, reason: 'older, but it exists nowhere else');
-    expect(Overwrite.log(s).single.kept, Kept.inBackup);
+    expect(Overwrite.log(s).single.kept, Kept.elsewhere);
     expect(Overwrite.there(s, 'video')!.asked, isTrue);
     expect(DateTime.now().difference(Overwrite.there(s, 'video')!.on), lessThan(const Duration(minutes: 1)));
     expect(Overwrite.there(s, 'never sent'), isNull);
@@ -309,7 +309,7 @@ void main() {
     expect(s.entryById('photo')!.isReleased, isTrue, reason: 'what the backup has goes first');
     expect(s.entryById('photo')!.released!.previewKey, isNull);
     expect(s.entryById('never sent'), isNotNull);
-    expect(Overwrite.log(s).map((r) => r.kept), [Kept.inBackupUnchecked]);
+    expect(Overwrite.log(s).map((r) => r.kept), [Kept.elsewhereUnchecked]);
     await s.close();
   });
 
@@ -460,7 +460,7 @@ void main() {
     expect(clock.elapsed, lessThan(const Duration(seconds: 6)));
     await silent.close();
     expect(s.entryById('v')!.isReleased, isTrue);
-    expect(Overwrite.log(s).single.kept, Kept.inBackupUnchecked);
+    expect(Overwrite.log(s).single.kept, Kept.elsewhereUnchecked);
     expect(Overwrite.log(s).single.on, DateTime.utc(2026, 12, 3, 11).toLocal());
     expect((Overwrite.there(s, 'v')!.asked, Overwrite.there(s, 'v')!.on), (false, DateTime.utc(2026, 12, 3, 11).toLocal()));
     await expectLater(
@@ -480,7 +480,7 @@ void main() {
     await sync.backupAll(s);
     await s.putExtra('sync.auto', false);
     expect(await replace(sync, s), isTrue);
-    expect(Overwrite.log(s).single.kept, Kept.inBackupUnchecked);
+    expect(Overwrite.log(s).single.kept, Kept.elsewhereUnchecked);
     await s.close();
   });
 

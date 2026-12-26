@@ -353,7 +353,7 @@ class VaultProvider extends ChangeNotifier {
     if (s == null || !Overwrite.isOn(s) || !await _phoneFullForWaiting()) return null;
     final went = await Overwrite.wouldGo(s, _waitingBytes, Overwriting(await _firstWaiting()), backup: _backupOfItems);
     if (went == null || went.isEmpty) return null;
-    return [for (final x in went) (item: x.entry.item, inBackup: x.backup == InBackup.had)];
+    return [for (final x in went) (item: x.entry.item, stays: x.backup == Elsewhere.had)];
   }
 
   int get _waitingBytes => _waiting.values.fold(0, (a, b) => a + b);
@@ -367,7 +367,7 @@ class VaultProvider extends ChangeNotifier {
   Future<void> replaceForWaiting(List<WouldGo> items) async {
     if (!await _phoneFullForWaiting()) return roomMade();
     await moveInReplacing(
-        Overwriting(await _firstWaiting(), only: {for (final x in items) x.item.id: x.inBackup})..ids.addAll(_waiting.keys));
+        Overwriting(await _firstWaiting(), only: {for (final x in items) x.item.id: x.stays})..ids.addAll(_waiting.keys));
   }
 
   /// When the first of what waits was finished: nothing newer gives way.

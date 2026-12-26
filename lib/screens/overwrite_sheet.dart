@@ -92,7 +92,7 @@ class _ReplacedSheet extends StatelessWidget {
 
   static String _became(Replaced r) => switch (r.kept) {
         Kept.gone => Tx.replacedGone,
-        final k => whereItIs(There(r.on ?? r.recorded, asked: k == Kept.inBackup)),
+        final k => whereItIs(There(r.on ?? r.recorded, asked: k == Kept.elsewhere)),
       };
 
   @override
@@ -133,11 +133,11 @@ class _ReplaceSheet extends StatelessWidget {
         children: [
           Text(Tx.replaceForWaitingWhat, style: Ui.body(size: 15)),
           const SizedBox(height: 8),
-          for (final (item: i, :inBackup) in wouldGo)
+          for (final (item: i, :stays) in wouldGo)
             _Line(
               title: i.title,
-              detail: '${formatDay(i.createdAt)} · ${formatBytes(i.fileSizeBytes)} · ${inBackup ? Tx.replaceStays : Tx.replacedGone}',
-              gone: !inBackup,
+              detail: '${formatDay(i.createdAt)} · ${formatBytes(i.fileSizeBytes)} · ${stays ? Tx.replaceStays : Tx.replacedGone}',
+              gone: !stays,
             ),
           const SizedBox(height: 16),
           UiHoldButton(

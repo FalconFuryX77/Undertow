@@ -26,7 +26,7 @@ import 'waiting_recordings_test.dart' show FakeRecorder, Staged, mb, noise;
 
 /// A backup that has what the test says.
 class Backup implements BackupOfItems {
-  final Map<String, InBackup> has = {};
+  final Map<String, Elsewhere> has = {};
   bool reached = true;
 
   /// It says now that it hasn't got these.
@@ -37,7 +37,7 @@ class Backup implements BackupOfItems {
   Future<void> Function()? onAsk, onLeft;
 
   @override
-  Future<InBackup Function(IndexEntry)> look(VaultSession s) async => (e) => has[e.item.id] ?? InBackup.never;
+  Future<Elsewhere Function(IndexEntry)> look(VaultSession s) async => (e) => has[e.item.id] ?? Elsewhere.never;
 
   @override
   Future<There> ask(VaultSession s, IndexEntry e) async {
@@ -227,11 +227,11 @@ void main() {
     await put('there', 300000, daysOld: 9);
     await put('nowhere', 300000, daysOld: 5);
     await fill();
-    backup.has['there'] = InBackup.had;
+    backup.has['there'] = Elsewhere.had;
     await stage('from the keys', 400000);
     await provider.importRecordings();
     final shown = (await provider.wouldGoForWaiting())!;
-    expect([for (final x in shown) (x.item.id, x.inBackup)], [('there', true), ('nowhere', false)]);
+    expect([for (final x in shown) (x.item.id, x.stays)], [('there', true), ('nowhere', false)]);
     backup.has.clear(); // the vault was disconnected from it meanwhile
     await provider.replaceForWaiting(shown);
     expect(ids(), containsAll(['there', 'nowhere']));
@@ -317,7 +317,7 @@ void main() {
       await put('$i', 120000, daysOld: 9 - i);
     }
     await put('there', 120000, daysOld: 20);
-    backup.has['there'] = InBackup.had;
+    backup.has['there'] = Elsewhere.had;
     await fill();
     phoneFree = 50000;
     await stage('part', 300000);
@@ -338,7 +338,7 @@ void main() {
 
   test('a photo does not take the place just made for a part', () async {
     await put('there', 800000, daysOld: 20);
-    backup.has['there'] = InBackup.had;
+    backup.has['there'] = Elsewhere.had;
     await fill();
     phoneFree = 50000;
     await stage('part', 600000);
@@ -399,7 +399,7 @@ void main() {
     await put('old', 300000, daysOld: 9);
     await put('new', 300000, daysOld: 5);
     await fill();
-    backup.has['there'] = InBackup.had;
+    backup.has['there'] = Elsewhere.had;
     backup.lost.add('there');
     // It is chosen while the mark is on its way: behind something else that
     // is being saved, and ahead of the deleting.
@@ -463,13 +463,13 @@ void main() {
       await put('old', 300000, daysOld: 9);
       await put('there', 300000, daysOld: 2);
       await fill();
-      backup.has['there'] = InBackup.had;
+      backup.has['there'] = Elsewhere.had;
       await stage('part', 100000);
       backup.reached = false;
       expect((await provider.moveInReplacing(use(['part']))).moved, 1);
       expect(backup.left, ['there']);
       expect(ids(), contains('old'));
-      expect(provider.replaced.value.single.kept, Kept.inBackupUnchecked);
+      expect(provider.replaced.value.single.kept, Kept.elsewhereUnchecked);
       expect(provider.replaced.value.single.on, DateTime(2026, 12, 3));
       expect(Overwrite.gone(session()), isEmpty);
     });
@@ -478,7 +478,7 @@ void main() {
       await put('old', 300000, daysOld: 9);
       await put('lost', 300000, daysOld: 20); // the oldest, so the next to go if nothing kept it
       await fill();
-      backup.has['lost'] = InBackup.had;
+      backup.has['lost'] = Elsewhere.had;
       backup.lost.add('lost');
       await stage('part', 100000);
       expect((await provider.moveInReplacing(use(['part']))).moved, 1);

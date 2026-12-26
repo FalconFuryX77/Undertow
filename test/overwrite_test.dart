@@ -34,8 +34,8 @@ IndexEntry entry(
 }
 
 void main() {
-  List<String>? picked(List<IndexEntry> from, int bytes, {Map<String, InBackup> backup = const {}}) =>
-      Overwrite.pick(from, bytes: bytes, since: opened, backup: (e) => backup[e.item.id] ?? InBackup.never)
+  List<String>? picked(List<IndexEntry> from, int bytes, {Map<String, Elsewhere> backup = const {}}) =>
+      Overwrite.pick(from, bytes: bytes, since: opened, backup: (e) => backup[e.item.id] ?? Elsewhere.never)
           ?.map((p) => p.entry.item.id)
           .toList();
 
@@ -68,7 +68,7 @@ void main() {
 
   test('what the backup has goes before it; what it may have, never', () {
     final all = [for (var i = 1; i <= 6; i++) entry('$i', daysOld: 10 - i)];
-    const backup = {'1': InBackup.unsure, '3': InBackup.had, '5': InBackup.had};
+    const backup = {'1': Elsewhere.unsure, '3': Elsewhere.had, '5': Elsewhere.had};
     expect(picked(all, 500, backup: backup), ['3', '5', '2', '4', '6']);
     expect(picked(all, 250, backup: backup), ['3', '5', '2']);
     expect(picked(all, 501, backup: backup), isNull);

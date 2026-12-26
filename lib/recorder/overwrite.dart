@@ -5,7 +5,7 @@ import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
 
 /// What the backup has of an item, as far as the phone knows.
-enum InBackup {
+enum Elsewhere {
   /// All of it, when the phone last heard from the backup.
   had,
 
@@ -20,7 +20,7 @@ enum InBackup {
 abstract class BackupOfItems {
   /// What it has of the open vault's items, from what the phone noted when
   /// it backed them up: this asks no server.
-  Future<InBackup Function(IndexEntry e)> look(VaultSession s);
+  Future<Elsewhere Function(IndexEntry e)> look(VaultSession s);
 
   /// Asks the backup whether it has all of [e]; if it can't be asked, when
   /// the phone last knew. Throws if it says it hasn't, or [e] can't be left
@@ -59,8 +59,10 @@ class There {
         );
 }
 
-/// What became of an item that gave way.
-enum Kept { inBackup, inBackupUnchecked, gone }
+/// What became of an item that gave way: still in the backup ([There.asked]
+/// or not), or gone for good. The names are saved with it, and can be read
+/// in the app file: no telling word in them.
+enum Kept { elsewhere, elsewhereUnchecked, gone }
 
 /// An item that gave way to a new recording.
 class Replaced {
@@ -212,16 +214,16 @@ class Overwrite {
   /// each. No more than it takes. Null if all of them together are not
   /// enough: then none goes, and the recording ends as in a vault without
   /// the switch.
-  static List<({IndexEntry entry, InBackup backup})>? pick(
+  static List<({IndexEntry entry, Elsewhere backup})>? pick(
     Iterable<IndexEntry> entries, {
     required int bytes,
     required DateTime since,
-    required InBackup Function(IndexEntry e) backup,
+    required Elsewhere Function(IndexEntry e) backup,
   }) {
     final may = [
       for (final e in entries)
         if (mayGo(e, since: since))
-          if (backup(e) case final b when b != InBackup.unsure) (entry: e, backup: b),
+          if (backup(e) case final b when b != Elsewhere.unsure) (entry: e, backup: b),
     ]..sort((a, b) {
         final byBackup = a.backup.index.compareTo(b.backup.index);
         if (byBackup != 0) return byBackup;
@@ -237,26 +239,26 @@ class Overwrite {
 
   /// Without a [backup] that can be asked: a vault that never had one has
   /// nothing there; of any other it can't be told.
-  static Future<InBackup Function(IndexEntry e)> _look(VaultSession s, BackupOfItems? backup) async {
+  static Future<Elsewhere Function(IndexEntry e)> _look(VaultSession s, BackupOfItems? backup) async {
     if (backup != null) return backup.look(s);
     final set = s.extras.containsKey('sync.config') || s.extras.containsKey('sync.journal');
-    return (_) => set ? InBackup.unsure : InBackup.never;
+    return (_) => set ? Elsewhere.unsure : Elsewhere.never;
   }
 
   /// What may give way in [s] for [o], and by which way: what [_look] says,
   /// but nothing is lost of which its owner was told that it stays in the
   /// backup.
-  static InBackup Function(IndexEntry e) _wayFor(Overwriting o, InBackup Function(IndexEntry e) look) => (e) {
+  static Elsewhere Function(IndexEntry e) _wayFor(Overwriting o, Elsewhere Function(IndexEntry e) look) => (e) {
         final only = o.only;
-        if (only != null && !only.containsKey(e.item.id)) return InBackup.unsure;
+        if (only != null && !only.containsKey(e.item.id)) return Elsewhere.unsure;
         final now = look(e);
-        return only?[e.item.id] == true && now == InBackup.never ? InBackup.unsure : now;
+        return only?[e.item.id] == true && now == Elsewhere.never ? Elsewhere.unsure : now;
       };
 
   /// What would go so that a file of [bytes] moves into [s] without the
   /// phone's help, and what the backup has of each; empty: nothing has to.
   /// Null: there isn't enough that may.
-  static Future<List<({IndexEntry entry, InBackup backup})>?> wouldGo(VaultSession s, int bytes, Overwriting o,
+  static Future<List<({IndexEntry entry, Elsewhere backup})>?> wouldGo(VaultSession s, int bytes, Overwriting o,
       {BackupOfItems? backup}) async {
     if (s.rolledBack) return null;
     final room = await s.room();
@@ -304,10 +306,10 @@ class Overwrite {
         s.entries,
         bytes: bytes - room.free,
         since: o.since,
-        backup: (e) => refused.contains(e.item.id) ? InBackup.unsure : way(e),
+        backup: (e) => refused.contains(e.item.id) ? Elsewhere.unsure : way(e),
       );
       if (list == null) return false;
-      final there = list.where((x) => x.backup == InBackup.had).firstOrNull?.entry;
+      final there = list.where((x) => x.backup == Elsewhere.had).firstOrNull?.entry;
       if (there == null) {
         await s.deleteAll(
           {for (final x in list) x.entry.item.id},
@@ -328,7 +330,7 @@ class Overwrite {
           (title) => {
             thereKey: withThere(s, id, known),
             logKey: logWith([
-              Replaced(title, recorded, there.byteLength, known.asked ? Kept.inBackup : Kept.inBackupUnchecked, known.on),
+              Replaced(title, recorded, there.byteLength, known.asked ? Kept.elsewhere : Kept.elsewhereUnchecked, known.on),
             ]),
           },
         );
@@ -341,4 +343,4 @@ class Overwrite {
 }
 
 /// An item that would give way, and whether it stays in the backup.
-typedef WouldGo = ({VaultItem item, bool inBackup});
+typedef WouldGo = ({VaultItem item, bool stays});
