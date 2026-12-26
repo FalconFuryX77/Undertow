@@ -19,8 +19,13 @@
 #   limit      Android's time limit for the service, set to 40 s for this
 #   restricted left, then the app's battery use set to "Restricted"
 #   refused    the same before the restore, then left
+#   limitoff, restrictedoff   as "limit" and "restricted", the screen off
+#   standbyoff the screen off, the app put into Android's strictest standby
+#              bucket and called idle
 #   stop       "Stop" in the list of active apps
 #   swiped     swiped out of the recent apps
+#   ends       left, and the restore ends by itself (RATE: 150000, say)
+#   endson     the same with the app on screen (RATE: 600000, say)
 #   views      a recording of leaving, the recent apps, and coming back from
 #              there, from the launcher and after the screen was off. The
 #              app's window can't be recorded while it is protected; "bare"
@@ -28,6 +33,10 @@
 #              phone sees ("views" after "bare" goes to views_bare)
 #   killed     the process killed three times while files come back; each time
 #              opened again, and the restore started again
+#
+# After "stop", "swiped" and "killed" the restore is started again, and in
+# the end every file is compared. Every case ends with a look at what is
+# left of the service: its record, its wake lock, its notification.
 #
 # Pictures of the screen go to build/tmp/restore_left.
 #
@@ -79,8 +88,19 @@ shake() { # a hard shake; then how long until the process is gone (at most $1 s)
   done
   for i in $(seq 1 $(($1 * 4))); do alive || break; sleep 0.25; done
   if alive; then echo "      shaken at $t0: the process still runs $1 s later | $(said)"; return 1; fi
-  t1="$(events | grep am_proc_died | grep -F "$PID" | tail -n 1 | awk '{print $1}')"
-  echo "      shaken at $t0: the process ended at ${t1:-?} ($(python -c "print('%.1f s later' % (${t1:-0} - $t0))"))"
+  echo "      shaken: the process ended $(died_since "$t0")"
+}
+died_since() { # died_since <time>: Android's own time of the end
+  local t1; t1="$(events | grep am_proc_died | grep -F "$PID" | tail -n 1 | awk '{print $1}')"
+  [ -n "$t1" ] && python -c "print('%.1f s later' % ($t1 - $1))" || echo "(no time from Android)"
+}
+left() { # left <when>: what there is of the service, one line
+  local rec wake note
+  rec="$(sh dumpsys activity services "$PKG" | grep -c "ServiceRecord.*SyncService")"
+  # The locks held now; further down are those of the past.
+  wake="$(sh dumpsys power | awk '/^Wake Locks: size/{f=1} f&&/^ *$/{f=0} f' | grep -c "files:sync")"
+  note="$(sh dumpsys notification --noredact | grep "NotificationRecord(" | grep -c "pkg=$PKG")"
+  echo "      $1: service $rec, wake lock $wake, notification $note"
 }
 picture() { "$ADB" -s "$DEVICE" exec-out screencap -p > "$L.$1.png"; echo "      picture: $L.$1.png"; }
 service() { # the service as Android sees it
@@ -89,8 +109,9 @@ service() { # the service as Android sees it
 gone_after() { # gone_after <seconds>: how long until the process is gone
   local t0; t0=$(date +%s)
   for _ in $(seq 1 $(($1 * 4))); do alive || break; sleep 0.25; done
-  alive && echo "      the process still runs $1 s later | $(said)" || echo "      the process has ended, within $(($(date +%s) - t0 + 1)) s"
+  alive && echo "      the process still runs $1 s later | $(said)" || echo "      the process has ended, within $(($(date +%s) - t0 + 1)) s${2:+; $(died_since "$2")}"
 }
+android_says() { "$ADB" -s "$DEVICE" logcat -d -v time 2>/dev/null | tr -d '\r' | grep -F "$PKG" | grep -iE "ActivityManager|AppRestriction" | grep -iE "timeout|time limit|foreground service|stopping|idle|restrict" | tail -n 4 | cut -c1-210 | sed 's/^/        /'; }
 record() { # record <name> <seconds>: goes on while the script does
   "$ADB" -s "$DEVICE" shell "screenrecord --time-limit $2 /sdcard/restore_left_$1.mp4" >/dev/null 2>&1 & REC=$!
   sleep 1.5
@@ -138,8 +159,8 @@ begin() { # servers, a fresh install, and the restore up to its first file
   grant_media "$ADB" "$DEVICE" "$PKG"
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
   if [ "$CASE" = decoy ]; then typed decoy; else typed ''; fi
-  if [ "$CASE" = notice ]; then sh pm grant "$PKG" android.permission.POST_NOTIFICATIONS; fi
-  if [ "$CASE" = limit ]; then sh device_config put activity_manager data_sync_fgs_timeout_duration 40000; fi
+  case "$CASE" in home|limit|restricted) ;; *) sh pm grant "$PKG" android.permission.POST_NOTIFICATIONS ;; esac
+  if [ "${CASE%off}" = limit ]; then sh device_config put activity_manager data_sync_fgs_timeout_duration 40000; fi
   if [ "$CASE" = refused ]; then sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; fi
   "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b events -c
   sh am start -n "$ACT" >/dev/null
@@ -147,8 +168,14 @@ begin() { # servers, a fresh install, and the restore up to its first file
   PID="$(sh pidof "$PKG")"; APPUID="$(sh pm list packages -U "$PKG" | sed -n 's/.*uid://p' | head -n 1)"
   echo "      $(said)"
   app | grep -q "coming back" || return 1
+  # Android may hold a service's notification back for its first 10 s.
+  if [ "$CASE" != endson ]; then sleep 11; fi
+  left "while files come back"
 }
 finish() {
+  # The restore still runs where nothing in the case has ended it.
+  if [ -n "${PID:-}" ] && alive && app | tail -n 1 | grep -q "covered=\|busy=true"; then shake 30; fi
+  left "afterwards"
   echo "      Android's events:"; events | sed 's/^ */        /' | cut -c1-140
   "$ADB" -s "$DEVICE" logcat -d -v time > "$L.logcat.txt" 2>/dev/null
   app > "$L.app.txt"
@@ -202,23 +229,40 @@ for CASE in "$@"; do
       sh rm -f /sdcard/restore_left.xml ;;
     limit)
       sh input keyevent KEYCODE_HOME; echo "      Home"
-      looks 60 5; open_again; until_said "started again" 40 ;;
+      gone_after 70; android_says; open_again; until_said "reopened" 60 ;;
     restricted)
       sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
-      sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; echo "      battery use: Restricted"
-      looks 30 2; open_again; until_said "started again" 40 ;;
+      T0="$(now)"; sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; echo "      battery use: Restricted"
+      gone_after 40 "$T0"; android_says; open_again; until_said "reopened" 60 ;;
+    limitoff)
+      sh input keyevent KEYCODE_SLEEP; echo "      the screen off"
+      gone_after 70; android_says; left "with the screen still off"; open_again; until_said "reopened" 60 ;;
+    restrictedoff)
+      sh input keyevent KEYCODE_SLEEP; echo "      the screen off"; looks 10 5
+      T0="$(now)"; sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; echo "      battery use: Restricted"
+      gone_after 40 "$T0"; android_says; left "with the screen still off"; open_again; until_said "reopened" 60 ;;
+    standbyoff)
+      sh input keyevent KEYCODE_SLEEP; echo "      the screen off"; looks 10 5
+      sh am set-standby-bucket "$PKG" restricted; sh cmd activity make-uid-idle "$PKG"; echo "      standby bucket: $(sh am get-standby-bucket "$PKG"), called idle"
+      looks 90 15; android_says ;;
+    ends)
+      sh input keyevent KEYCODE_HOME; echo "      Home"
+      gone_after 200; left "still away"; open_again; until_said "reopened" 60 ;;
+    endson)
+      for _ in $(seq 1 120); do app | tail -n 1 | grep -q "busy=false" && break; sleep 1; done
+      sleep 3; look; left "ended, the vault open on screen" ;;
     refused)
       service; sh input keyevent KEYCODE_HOME; echo "      Home"
       gone_after 15; open_again; until_said "started again" 40 ;;
     stop)
       sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
-      sh am stop-app "$PKG"; echo "      Stop"; gone_after 15
-      open_again; until_said "started again" 40 ;;
+      typed resume; T0="$(now)"; sh am stop-app "$PKG"; echo "      Stop"; gone_after 15 "$T0"
+      left "still away"; open_again; until_said "reopened" 60; until_said "resumed:|FAIL" 300; until_said "resumed, backed|FAIL" 60 ;;
     swiped)
       sh input keyevent KEYCODE_HOME; echo "      Home"; looks 10 5
       TASK="$(sh dumpsys activity recents | grep -F "$PKG" | grep -oE "Task\{[^ ]+ #[0-9]+" | grep -oE "[0-9]+$" | head -n 1)"
-      sh am stack remove "$TASK"; echo "      swiped out of the recent apps (task $TASK)"; gone_after 15
-      open_again; until_said "started again" 40 ;;
+      typed resume; T0="$(now)"; sh am stack remove "$TASK"; echo "      swiped out of the recent apps (task $TASK)"; gone_after 15 "$T0"
+      left "still away"; open_again; until_said "reopened" 60; until_said "resumed:|FAIL" 300; until_said "resumed, backed|FAIL" 60 ;;
     views)
       record recents 14; sh input keyevent KEYCODE_HOME; sleep 2
       sh input keyevent KEYCODE_APP_SWITCH; sleep 3; picture recents_list
@@ -235,7 +279,7 @@ for CASE in "$@"; do
         "$ADB" -s "$DEVICE" logcat -c; LEFT=$(date +%s); open_again
         until_said "reopened" 90; PID="$(sh pidof "$PKG")"
       done
-      until_said "resumed|FAIL" 240 ;;
+      until_said "resumed:|FAIL" 240; until_said "resumed, backed|FAIL" 60 ;;
     *) echo "unknown case $CASE" ;;
   esac
   finish
