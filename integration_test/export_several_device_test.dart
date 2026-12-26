@@ -11,7 +11,6 @@
 //   3. the reading back of a big copy ends when told to;
 //   4. a lock while writing: the unfinished copy is gone when it completes;
 //   5. deleted from the list: gone, and the folder is let go.
-import 'dart:async';
 import 'dart:io';
 
 import 'package:cryptography/cryptography.dart';
@@ -21,7 +20,6 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/services/export_store.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
-import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
 
