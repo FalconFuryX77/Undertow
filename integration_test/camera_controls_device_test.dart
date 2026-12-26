@@ -3,8 +3,9 @@
 // and looked at (size, codec, sound), zoom, brightness, focus, flash and
 // light are compared with what the camera itself reports for the pictures
 // it then takes, a raw photo and a recording cut into parts move into the
-// vault, nothing on the storage is readable meanwhile, and a camera another
-// app takes away leaves the recording kept.
+// vault, nothing on the storage is readable meanwhile, what a full vault
+// can't take waits and moves in once there is room, and a camera another app
+// takes away leaves the recording kept.
 //
 // What this camera doesn't offer isn't tested; the lines "[ctl] ..." say
 // what was. Run through tool/camera_controls_test.sh, which opens the
@@ -24,6 +25,9 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/vault/platform_keys.dart';
+import 'package:gesture_unlock/vault/shells/piece_sizes.dart';
+import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:gesture_unlock/viewers/image_view.dart';
 import 'package:integration_test/integration_test.dart';
@@ -273,7 +277,73 @@ void main() {
     expect(parts.length, greaterThan(1));
     expect(parts.last.$1.item.title, contains('(part '));
 
-    // ── 6. Another app takes the camera away ──
+    // ── 6. A vault without room: what does not fit waits, over a restart too ──
+    final smallDir = await Directory('${dir.path}/small').create();
+    VaultService small() => VaultService(
+          crypto: VaultCrypto(binding: AndroidDeviceBinding(), growChunks: 4, pieceSizes: PieceSizes(capBytes: 4 * 1024 * 1024)), // 3 MiB of data
+          storageDir: () async => smallDir,
+        );
+    var svc2 = small();
+    await svc2.create(pin: pb('small-t1'), initialChunks: 16);
+    var vault2 = VaultProvider(vaultService: svc2);
+    final pub2 = await RecordingKeys.publicKey(svc2.session!);
+    final filler = VaultItem(
+      id: 'filler', title: 'filler', category: ItemKind.document, mimeType: 'application/octet-stream', //
+      fileSizeBytes: 0, createdAt: DateTime.now(), updatedAt: DateTime.now(),
+    );
+    // Room for about one part.
+    await svc2.session!.importBytes(Uint8List(await svc2.session!.roomLeft() - 350000), filler);
+    await open(video: true, quality: const CameraQuality(video: 'small'));
+    await camera.invokeMethod('startVideo', {'key': pub2, 'audio': true, 'partBytes': 200000});
+    await Future<void>.delayed(const Duration(seconds: 10));
+    expect((await VaultCamera.stopVideo())!.error, isNull);
+    final all = staged().length;
+    final now = await vault2.importRecordings(startedHere: true);
+    await open();
+    // Larger than the little that is kept for the vault's index.
+    final shot = Uint8List.fromList([...(await VaultCamera.photo()).data, ...Uint8List(300000)]);
+    // The last bit of room goes, then the photo finds none.
+    final left = await svc2.session!.roomLeft();
+    if (left > 0) {
+      await svc2.session!.importBytes(
+        Uint8List(left),
+        VaultItem(
+          id: 'filler2', title: 'filler', category: ItemKind.document, mimeType: 'application/octet-stream', //
+          fileSizeBytes: 0, createdAt: DateTime.now(), updatedAt: DateTime.now(),
+        ),
+      );
+    }
+    expect(await vault2.importPhoto(shot), isNull);
+    say('full vault: $now of $all parts moved in, ${vault2.waitingForRoom.value.count} files wait with '
+        '${vault2.waitingForRoom.value.bytes} bytes');
+    expect(now, lessThan(all));
+    expect(vault2.waitingForRoom.value.count, all - now + 1);
+    expect(staged().length, all - now + 1);
+
+    await svc2.lock();
+    vault2.dispose();
+    svc2 = small();
+    vault2 = VaultProvider(vaultService: svc2);
+    expect(await svc2.unlockWithPin(pb('small-t1')), isNotNull);
+    await vault2.importRecordings();
+    expect(vault2.waitingForRoom.value.count, all - now + 1, reason: 'still no room');
+    await vault2.deleteItem(filler);
+    for (var i = 0; i < 100 && staged().isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(staged(), isEmpty, reason: 'all of it moved in by itself');
+    final s2 = svc2.session!;
+    final clips = [for (final e in s2.entries) if (e.item.category == ItemKind.video) e];
+    expect(clips, hasLength(all));
+    for (final e in clips) {
+      expect((await VaultRecorder.probeMedia(await s2.readAll(e)))['frame'], isNotNull, reason: e.item.title);
+    }
+    expect(await s2.readAll(s2.entries.singleWhere((e) => e.item.category == ItemKind.image)), shot);
+    say('after a new start and with room: ${clips.length} parts, the photo as it was');
+    await svc2.lock();
+    vault2.dispose();
+
+    // ── 7. Another app takes the camera away ──
     await open(video: true);
     await VaultCamera.startVideo(pub);
     await Future<void>.delayed(const Duration(seconds: 2));
