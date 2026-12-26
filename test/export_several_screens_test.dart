@@ -280,7 +280,7 @@ void main() {
 
   testWidgets('an item only in the backup is fetched first if asked for; one that can\'t be is named', (t) async {
     var online = false;
-    fetchOriginal = (s, id, {onProgress, cancelled}) async {
+    fetchOriginal = (s, id, {onProgress, stop}) async {
       if (!online) throw FetchCancelled();
       throw StateError('not in this test');
     };
