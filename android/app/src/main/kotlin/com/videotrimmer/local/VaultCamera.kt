@@ -7,10 +7,13 @@ import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.hardware.HardwareBuffer
 import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
@@ -38,6 +41,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -50,6 +54,10 @@ import kotlin.math.roundToInt
  * vault's public key), and move into the vault through [Mp4Exporter], which
  * writes their time, place and phone into the MP4. So are raw photos, as
  * they are made ([RawWriter]).
+ *
+ * The vault's screen opens it for both at once: photos until a video
+ * begins, and during the video as large as the camera can beside it
+ * ([Snapshots]). The cover's opens it for one or the other.
  *
  * How large and how good is [Quality]'s business. Flash and light are off
  * whenever the camera opens: they give away who holds the phone.
@@ -70,13 +78,46 @@ class VaultCamera(
         /** After a tap, how long the picture stays focused there. */
         private const val TAP_MS = 5000L
 
-        /** The longest a photo waits for a tap's focus, or the flash's test light. */
+        /** The longest a photo waits for the flash's test light, and a hold for focus. */
         private const val WAIT_MS = 1500L
+
+        /** The longest a photo may take during a video, and the longest the video's end waits for it. */
+        private const val SHOT_MS = 5000L
+        private const val LAST_SHOT_MS = 1500L
+
+        /** The longest a camera may take to its first picture. */
+        private const val FIRST_MS = 5000L
     }
 
     /** Tapped, or held: measured there, until another tap or [TAP_MS] later. */
     private class Focus(val area: MeteringRectangle) {
         var held = false
+    }
+
+    /** One of a session's streams: to [surface], and the same pictures to [also]. */
+    private class Stream(val surface: Surface, val tenBit: Boolean = false, val also: Surface? = null)
+
+    /**
+     * A photo asked for while a video runs. Nothing waits for it but the
+     * video's end, and that not long. Whatever becomes of it, the video
+     * goes on. It ends once: with its bytes, or with why there are none.
+     */
+    private inner class Shot(val reader: ImageReader, val located: Boolean, val result: MethodChannel.Result) {
+        /** The time stamp of its picture, as soon as the camera says it. */
+        @Volatile var exposed: Long? = null
+        val over = CountDownLatch(1)
+
+        fun end(bytes: ByteArray?, why: String? = null) {
+            if (!shot.compareAndSet(this, null)) return
+            over.countDown()
+            main.post {
+                if (bytes == null) {
+                    result.error("camera", why, null)
+                } else {
+                    result.success(mapOf("data" to bytes, "width" to reader.width, "height" to reader.height, "located" to located))
+                }
+            }
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -92,11 +133,28 @@ class VaultCamera(
     private var session: CameraCaptureSession? = null
     private var chars: CameraCharacteristics? = null
     private var front = false
-    private var videoMode = false
+
+    /** Open for videos only (the cover's camera). */
+    private var videoOnly = false
+
+    /** Open for photos and videos (the vault's). */
+    private var both = false
     private var quality = Quality()
     private var plans: List<VideoPlan> = emptyList()
+    private var offer = CameraOffer(emptyList(), emptySet())
     private var jpeg: ImageReader? = null
     private var raw: ImageReader? = null
+
+    /** What photos may be during a video of each plan, once asked. */
+    private val snapshots = HashMap<VideoPlan, Snapshot?>()
+
+    /** Where the photos of the video now recording arrive. */
+    private var snap: ImageReader? = null
+    private val shot = AtomicReference<Shot?>()
+
+    /** The preview's size now, and when no video is recording. */
+    private var previewSize = 0 to 0
+    private var idleSize = 0 to 0
 
     /** The preview's width by its height, on the sensor. */
     private var aspect = 4.0 / 3
@@ -112,6 +170,10 @@ class VaultCamera(
 
     /** Asked for and not applied yet: only the latest counts, as fingers move faster than a camera. */
     private val zoomWanted = AtomicReference<Double?>()
+
+    /** Photos and videos asked for and not begun: they don't wait for focus. */
+    private val asked = AtomicInteger()
+    private val waiting = AtomicReference<CountDownLatch?>()
     private var brightness = 0
     private var focus: Focus? = null
     private var recorder: VideoRecorder? = null
@@ -140,13 +202,31 @@ class VaultCamera(
             "open" -> op(result) {
                 located = call.argument<Boolean>("located") != false
                 quality = Quality.from(call)
+                both = call.argument<Boolean>("both") == true
                 open(call.argument<Boolean>("front") == true, call.argument<Boolean>("video") == true, call.argument<String>("lens"))
             }
+            "firstPicture" -> op(result) { firstPicture() }
+            "locate" -> op(result) {
+                if (located && device != null) place.start(cbThread.looper)
+                place.allowed
+            }
+            "videoPhoto" -> op(result) { videoPhoto(VideoLevel.of(call.argument<String>("level"))) }
             "startPlainVideo" -> op(result) { startPlainVideo(call.argument<Boolean>("audio") == true) }
             "stopPlainVideo" -> op(result) { stopPlainVideo() }
             "settle" -> op(result) { settle() }
-            "photo" -> op(result) { photo(call.argument<ByteArray>("key")) }
-            "startVideo" -> op(result) {
+            "photo" -> shoot {
+                try {
+                    if (recorder == null) {
+                        val p = photo(call.argument<ByteArray>("key"))
+                        main.post { result.success(p) }
+                    } else {
+                        photoDuringVideo(result, if (debug) call.argument<String>("spoil") else null)
+                    }
+                } catch (e: Throwable) {
+                    main.post { result.error("camera", e.message ?: e.toString(), null) }
+                }
+            }
+            "startVideo" -> op(result, ::shoot) {
                 // Smaller parts: tests, and debug builds only.
                 val part = call.argument<Number>("partBytes")?.toLong()?.takeIf { debug } ?: RecordingRoom.PART_BYTES
                 startVideo(call.argument<ByteArray>("key")!!, call.argument<Boolean>("audio") == true, part)
@@ -175,9 +255,19 @@ class VaultCamera(
         }
     }
 
-    /** Runs [block] on the camera's own thread, one operation at a time. */
-    private fun op(result: MethodChannel.Result, block: () -> Any?) {
+    /** On the camera's own thread, as all that is done with it. What is being focused doesn't hold it up. */
+    private fun shoot(block: () -> Unit) {
+        asked.incrementAndGet()
+        waiting.get()?.countDown()
         ops.execute {
+            asked.decrementAndGet()
+            block()
+        }
+    }
+
+    /** Runs [block] on the camera's own thread, one operation at a time. */
+    private fun op(result: MethodChannel.Result, on: (() -> Unit) -> Unit = { ops.execute(it) }, block: () -> Any?) {
+        on {
             try {
                 val v = block()
                 main.post { result.success(v) }
@@ -225,11 +315,12 @@ class VaultCamera(
         val c = manager.getCameraCharacteristics(id)
         chars = c
         front = c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        videoMode = video
+        videoOnly = video
+        snapshots.clear()
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: throw IllegalStateException("camera has no stream configuration")
         val previews = map.getOutputSizes(SurfaceTexture::class.java).map { it.width to it.height }
-        val offer = PhoneOffer.camera(c)
+        offer = PhoneOffer.camera(c)
         val jpegs = PhoneOffer.jpegs(c)
         val rawSize = PhoneOffer.raw(c)
         plans = quality.video.plans(offer, PhoneOffer.encoders, quality.tenBit)
@@ -239,10 +330,14 @@ class VaultCamera(
         if (video) {
             val plan = plans.firstOrNull() ?: throw IllegalStateException("no video size this phone can encode")
             preview = Sizes.pick(previews, plan.width.toDouble() / plan.height, 1920 * 1080)
-            startSession(listOf(previewOn(preview)))
+            startSession(listOf(Stream(previewOn(preview))))
         } else {
-            preview = openStills(previews, map.getOutputSizes(ImageFormat.JPEG).map { it.width to it.height }, jpegs, rawSize)
+            // Open for both, the screen shows what a video will: a photo then
+            // has more above and below, never less than was seen.
+            val wide = plans.firstOrNull()?.takeIf { both }?.let { Sizes.pick(previews, it.width.toDouble() / it.height, 1920 * 1080) }
+            preview = openStills(previews, PhoneOffer.usualJpegs(c), jpegs, rawSize, wide)
         }
+        idleSize = preview
         aspect = preview.first.toDouble() / preview.second
         repeatPreview()
         onMain { orientationListener.enable() }
@@ -261,7 +356,7 @@ class VaultCamera(
             "video" to video,
             "photo" to jpeg?.let { listOf(it.width, it.height) },
             "rawOn" to (raw != null),
-        ) + offers(id, c, offer, jpegs, rawSize)
+        ) + offers(id, c, jpegs, rawSize)
     }
 
     /** Makes the texture's surface that large. */
@@ -270,7 +365,10 @@ class VaultCamera(
         return onMain {
             p.setSize(size.first, size.second)
             p.surface
-        }.also { previewSurface = it }
+        }.also {
+            previewSurface = it
+            previewSize = size
+        }
     }
 
     /**
@@ -283,6 +381,7 @@ class VaultCamera(
         usual: List<Pair<Int, Int>>,
         jpegs: List<Pair<Int, Int>>,
         rawSize: Pair<Int, Int>?,
+        wide: Pair<Int, Int>?,
     ): Pair<Int, Int> {
         val large = quality.photo.pick(jpegs)
         val less = quality.photo.pick(usual)
@@ -290,11 +389,12 @@ class VaultCamera(
         val tries = listOf(large to r, less to r, large to null, less to null, PhotoLevel.STANDARD.pick(usual) to null).distinct()
         var failed: Throwable? = null
         for ((still, rawToo) in tries) {
-            val preview = Sizes.pick(previews, still.first.toDouble() / still.second, 1440 * 1080)
+            val preview = wide ?: Sizes.pick(previews, still.first.toDouble() / still.second, 1440 * 1080)
             try {
                 jpeg = ImageReader.newInstance(still.first, still.second, ImageFormat.JPEG, 2)
                 raw = rawToo?.let { ImageReader.newInstance(it.first, it.second, ImageFormat.RAW_SENSOR, 2) }
-                startSession(listOfNotNull(previewOn(preview), jpeg?.surface, raw?.surface))
+                previewOn(preview)
+                startSession(idleStreams())
                 return preview
             } catch (e: Exception) {
                 failed = e
@@ -302,6 +402,24 @@ class VaultCamera(
             }
         }
         throw failed!!
+    }
+
+    /** The screen, and what is open for photos. */
+    private fun idleStreams() = listOfNotNull(previewSurface, jpeg?.surface, raw?.surface).map { Stream(it) }
+
+    /** After a video, or one that couldn't begin: as before it. */
+    private fun idle() {
+        endOfSnaps()
+        resizePreview(idleSize)
+        startSession(idleStreams())
+        repeatPreview()
+    }
+
+    private fun resizePreview(size: Pair<Int, Int>) {
+        if (size == previewSize) return
+        session?.close()
+        session = null
+        previewOn(size)
     }
 
     private fun closeReaders() {
@@ -317,7 +435,6 @@ class VaultCamera(
     private fun offers(
         id: String,
         c: CameraCharacteristics,
-        offer: CameraOffer,
         jpegs: List<Pair<Int, Int>>,
         rawSize: Pair<Int, Int>?,
     ): Map<String, Any?> {
@@ -327,15 +444,18 @@ class VaultCamera(
         val min = range.lower.toDouble()
         val max = range.upper.toDouble()
         val stops = if (main == null) listOf(1.0) else Zoom.stops(main, PhoneOffer.lensesBehind(manager, c), min, max)
-        zoomRange = min..Zoom.furthest(stops, max)
+        zoomRange = min..max
         // Lenses this phone doesn't change by itself: cameras of their own.
-        val others = if (main == null) emptyList() else manager.cameraIdList.filter { it != id }.mapNotNull {
-            val o = manager.getCameraCharacteristics(it)
-            val l = PhoneOffer.lens(o)
-            if (l == null || o.get(CameraCharacteristics.LENS_FACING) != c.get(CameraCharacteristics.LENS_FACING) ||
-                !PhoneOffer.takesPictures(o)
-            ) null else it to Zoom.stops(main, listOf(l), 0.0, 1000.0).firstOrNull { z -> z != 1.0 }
-        }.filter { it.second != null }
+        // Each is counted from the first one that looks the same way.
+        val same = manager.cameraIdList.map { it to manager.getCameraCharacteristics(it) }
+            .filter { it.second.get(CameraCharacteristics.LENS_FACING) == c.get(CameraCharacteristics.LENS_FACING) }
+        val usual = same.firstOrNull()?.let { PhoneOffer.lens(it.second) }
+        val base = if (usual == null || main == null) 1.0 else Zoom.times(usual, main)
+        val others = if (usual == null) emptyList() else Zoom.others(
+            same.filter { it.first != id && PhoneOffer.takesPictures(it.second) }
+                .mapNotNull { (i, o) -> PhoneOffer.lens(o)?.let { i to Zoom.times(usual, it) } },
+            base, stops,
+        )
         val bias = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
         val dir = RecorderService.stagingDir(activity)
         return mapOf(
@@ -344,6 +464,7 @@ class VaultCamera(
             "zoomMin" to zoomRange.start,
             "zoomMax" to zoomRange.endInclusive,
             "zoomStops" to stops,
+            "zoomBase" to base,
             "lightLevels" to lightLevels(),
             "canFocus" to (regions(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) > 0 || regions(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) > 0),
             "brightnessMin" to (bias?.lower ?: 0),
@@ -408,14 +529,24 @@ class VaultCamera(
         if (device !== d) return // closed, or opened anew, since
         device = null
         session = null
+        shot.get()?.end(null, "the camera was taken away")
         if (plain != null) stopPlainVideo()
         val rec = recorder ?: return
         recorder = null
         finished = result(rec, rec.stop() ?: "the camera was taken away")
     }
 
-    /** [tenBit]: the one of [outputs] that gets 10 bits a colour. */
-    private fun startSession(outputs: List<Surface>, tenBit: Surface? = null) {
+    private fun outputs(streams: List<Stream>): List<OutputConfiguration> = streams.map { s ->
+        OutputConfiguration(s.surface).also {
+            if (s.tenBit && Build.VERSION.SDK_INT >= 33) it.dynamicRangeProfile = DynamicRangeProfiles.HLG10
+            if (s.also != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                it.enableSurfaceSharing()
+                it.addSurface(s.also)
+            }
+        }
+    }
+
+    private fun startSession(streams: List<Stream>) {
         val d = device ?: throw IllegalStateException("camera closed")
         session?.close()
         session = null
@@ -435,18 +566,14 @@ class VaultCamera(
             d.createCaptureSession(
                 SessionConfiguration(
                     SessionConfiguration.SESSION_REGULAR,
-                    outputs.map { o ->
-                        OutputConfiguration(o).also {
-                            if (o === tenBit && Build.VERSION.SDK_INT >= 33) it.dynamicRangeProfile = DynamicRangeProfiles.HLG10
-                        }
-                    },
+                    outputs(streams),
                     cbExecutor,
                     callback,
                 ),
             )
         } else {
             @Suppress("DEPRECATION")
-            d.createCaptureSession(outputs, callback, cb)
+            d.createCaptureSession(streams.map { it.surface }, callback, cb)
         }
         check(latch.await(10, TimeUnit.SECONDS)) { "the camera session didn't start" }
         session = s ?: throw IllegalStateException("the camera session failed")
@@ -465,14 +592,20 @@ class VaultCamera(
             ?.filter { it.upper == fps }
             ?.maxByOrNull { it.lower }
 
+    /** Pictures are for a video, or for one that may begin. */
+    private val forVideo get() = videoOnly || recorder != null
+
     /** A running picture, onto the screen and into the video if one is recording. */
-    private fun running(d: CameraDevice): CaptureRequest.Builder {
+    private fun running(
+        d: CameraDevice,
+        template: Int = if (recorder != null || plainSurface != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW,
+    ): CaptureRequest.Builder {
         val into = recorder?.inputSurface ?: plainSurface
-        val b = d.createCaptureRequest(if (into != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW)
+        val b = d.createCaptureRequest(template)
         previewSurface?.let { b.addTarget(it) }
         into?.let { b.addTarget(it) }
         controls(b)
-        if (videoMode) fpsRange(recorder?.plan?.fps ?: 30)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        if (forVideo) fpsRange(recorder?.plan?.fps ?: 30)?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         return b
     }
 
@@ -482,7 +615,7 @@ class VaultCamera(
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
         val f = focus
         if (f == null) {
-            afMode(videoMode)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
+            afMode(forVideo)?.let { b.set(CaptureRequest.CONTROL_AF_MODE, it) }
         } else {
             if (regions(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) > 0) {
                 b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
@@ -504,7 +637,7 @@ class VaultCamera(
             if (Build.VERSION.SDK_INT >= 35 && lightLevels() > 1) {
                 b.set(CaptureRequest.FLASH_STRENGTH_LEVEL, (torchStrength * lightLevels()).roundToInt().coerceIn(1, lightLevels()))
             }
-        } else if (!videoMode) {
+        } else if (!forVideo) {
             val ae = when (flash) {
                 "on" -> CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH
                 "auto" -> CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
@@ -527,13 +660,24 @@ class VaultCamera(
 
     /**
      * Runs the preview until [ready], or [longestMs] at most; whether it
-     * was. Then the preview goes on without the listener.
+     * was. Then the preview goes on without the listener. [yields]: a
+     * photo or video asked for meanwhile ends the wait.
      */
-    private fun previewUntil(longestMs: Long, first: (() -> Unit)? = null, ready: (CaptureResult) -> Boolean): Boolean {
+    private fun previewUntil(
+        longestMs: Long,
+        first: (() -> Unit)? = null,
+        yields: Boolean = false,
+        ready: (CaptureResult) -> Boolean,
+    ): Boolean {
         val latch = CountDownLatch(1)
         repeatPreview { if (ready(it)) latch.countDown() }
         first?.invoke()
+        if (yields) {
+            waiting.set(latch)
+            if (asked.get() > 0) latch.countDown()
+        }
         val inTime = latch.await(longestMs, TimeUnit.MILLISECONDS)
+        waiting.set(null)
         try {
             repeatPreview()
         } catch (_: Exception) {
@@ -558,6 +702,12 @@ class VaultCamera(
     private fun settle(): Boolean {
         check(device != null && session != null) { "camera closed" }
         return previewUntil(Exposure.SETTLE_MS) { Exposure.settled(it.get(CaptureResult.CONTROL_AE_STATE)) }
+    }
+
+    /** Waits for the first picture; whether it came. A video that begins by itself waits for it. */
+    private fun firstPicture(): Boolean {
+        check(device != null && session != null) { "camera closed" }
+        return previewUntil(FIRST_MS) { true }
     }
 
     private val debug = activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -655,7 +805,7 @@ class VaultCamera(
         if (af) once({ it.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL) })
         var from = if (af) Long.MAX_VALUE else 0L
         var found = false
-        previewUntil(WAIT_MS, first = {
+        previewUntil(WAIT_MS, yields = true, first = {
             if (af) once({ it.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START) }) { from = it }
         }) { r ->
             val state = r.get(CaptureResult.CONTROL_AF_STATE)
@@ -818,13 +968,147 @@ class VaultCamera(
         return file.name
     }
 
+    // ─── Photos during a video ─────────────────────────────────────
+
+    /** How large a photo during a video of this [level] will be, or null: none. */
+    private fun videoPhoto(level: VideoLevel): List<Int>? {
+        val plan = level.plans(offer, PhoneOffer.encoders, quality.tenBit).firstOrNull() ?: return null
+        return snapshotFor(plan)?.let { listOf(it.width, it.height) }
+    }
+
+    /** Worked out once for each plan while the camera is open, and before the video begins. */
+    private fun snapshotFor(plan: VideoPlan): Snapshot? {
+        if (snapshots.containsKey(plan)) return snapshots[plan]
+        val c = chars ?: return null
+        val record = device?.let { PhoneOffer.recordSize(it.id) }
+        val promise = PhoneOffer.promise(c)
+        val screen = PhoneOffer.screen(activity)
+        return Snapshots.pick(
+            Snapshots.sizes(quality.photo, PhoneOffer.usualJpegs(c), record, plan), plan,
+            ask = { size, shared -> says(plan, size, shared) },
+            promised = { size, shared -> Snapshots.promised(promise, size, shared, plan, record, screen) },
+        ).also { snapshots[plan] = it }
+    }
+
+    /**
+     * Whether the camera says it can do a video of [plan] with photos of
+     * [size] beside it; null where it can't be asked (before Android 10,
+     * and some later ones). Asked with stand-ins of the same kind and size:
+     * no picture ever reaches them, and the open session isn't touched.
+     */
+    private fun says(plan: VideoPlan, size: Pair<Int, Int>, shared: Boolean): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val d = device ?: return null
+        val readers = ArrayList<ImageReader>()
+        fun standIn(w: Int, h: Int, usage: Long) =
+            ImageReader.newInstance(w, h, ImageFormat.PRIVATE, 1, usage).also { readers.add(it) }.surface
+        return try {
+            val screen = if (shared) plan.width to plan.height else idleSize
+            val shown = standIn(screen.first, screen.second, HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
+            val encoder = standIn(plan.width, plan.height, HardwareBuffer.USAGE_VIDEO_ENCODE)
+            val still = ImageReader.newInstance(size.first, size.second, ImageFormat.JPEG, 1).also { readers.add(it) }.surface
+            val streams = if (shared) listOf(Stream(shown, also = encoder)) else listOf(Stream(shown), Stream(encoder, plan.tenBit))
+            d.isSessionConfigurationSupported(
+                SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR, outputs(streams + Stream(still)), cbExecutor,
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(s: CameraCaptureSession) = Unit
+                        override fun onConfigureFailed(s: CameraCaptureSession) = Unit
+                    },
+                ),
+            )
+        } catch (_: UnsupportedOperationException) {
+            null
+        } catch (_: CameraAccessException) {
+            false
+        } catch (_: RuntimeException) {
+            false // sizes or surfaces it can't combine
+        } finally {
+            readers.forEach { it.close() }
+        }
+    }
+
+    /** Photos of [s] arrive from now on, as long as the video runs. */
+    private fun readyForSnaps(s: Snapshot): ImageReader {
+        val r = jpeg?.takeIf { it.width == s.width && it.height == s.height } ?: ImageReader.newInstance(s.width, s.height, ImageFormat.JPEG, 2)
+        r.setOnImageAvailableListener({ reader ->
+            // Each is taken out and closed, also one that comes too late: the
+            // camera would stop for want of room if they stayed.
+            val img = reader.acquireNextImage() ?: return@setOnImageAvailableListener
+            val of = shot.get()?.takeIf { it.exposed == null || it.exposed == img.timestamp }
+            val bytes = try {
+                val buf = img.planes[0].buffer
+                if (of == null) null else ByteArray(buf.remaining()).also { buf.get(it) }
+            } finally {
+                img.close()
+            }
+            if (bytes != null) of?.end(bytes)
+        }, cb)
+        snap = r
+        return r
+    }
+
+    private fun endOfSnaps() {
+        shot.get()?.end(null, "the video ended first")
+        val r = snap ?: return
+        snap = null
+        r.setOnImageAvailableListener(null, null)
+        if (r !== jpeg) r.close()
+    }
+
+    /**
+     * One photo, into the running video's pictures and beside them. The
+     * request that keeps the video going isn't touched. [spoil], in debug
+     * builds: "refused" by the camera, or "late".
+     */
+    private fun photoDuringVideo(result: MethodChannel.Result, spoil: String?) {
+        val r = snap ?: throw IllegalStateException("no photos during this video")
+        val d = device ?: throw IllegalStateException("camera closed")
+        val s = session ?: throw IllegalStateException("camera closed")
+        check(shot.get() == null) { "one photo at a time" }
+        val b = try {
+            running(d, CameraDevice.TEMPLATE_VIDEO_SNAPSHOT)
+        } catch (_: IllegalArgumentException) {
+            running(d) // the oldest cameras don't have it
+        }
+        b.addTarget(r.surface)
+        b.set(CaptureRequest.JPEG_ORIENTATION, captureRotation())
+        b.set(CaptureRequest.JPEG_QUALITY, quality.photo.quality.toByte())
+        val where = if (located) place.now() else null
+        where?.let { b.set(CaptureRequest.JPEG_GPS_LOCATION, it) }
+        val stray = if (spoil == "refused") ImageReader.newInstance(64, 64, ImageFormat.JPEG, 1) else null
+        stray?.let { b.addTarget(it.surface) }
+        val mine = Shot(r, where != null, result)
+        shot.set(mine)
+        cb.postDelayed({ mine.end(null, "the photo didn't arrive") }, SHOT_MS)
+        try {
+            if (spoil == "late") return
+            s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(cs: CameraCaptureSession, q: CaptureRequest, timestamp: Long, frame: Long) {
+                    mine.exposed = timestamp
+                }
+
+                override fun onCaptureFailed(cs: CameraCaptureSession, q: CaptureRequest, failure: CaptureFailure) =
+                    mine.end(null, "the camera left it out")
+
+                override fun onCaptureBufferLost(cs: CameraCaptureSession, q: CaptureRequest, target: Surface, frame: Long) {
+                    if (target == r.surface) mine.end(null, "the camera lost it")
+                }
+            }, cb)
+        } catch (e: Exception) {
+            mine.end(null, e.message ?: e.toString())
+        } finally {
+            stray?.close()
+        }
+    }
+
     // ─── Video ─────────────────────────────────────────────────────
 
     private fun startVideo(key: ByteArray, audio: Boolean, partBytes: Long): Map<String, Any?> {
-        check(videoMode) { "not in video mode" }
+        check(videoOnly || both) { "not in video mode" }
         check(recorder == null) { "already recording" }
         finished = null
-        val surface = previewSurface ?: throw IllegalStateException("camera closed")
+        check(previewSurface != null) { "camera closed" }
         val bootClock = chars?.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE) ==
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME
         // Never take the microphone from a hidden recording in progress.
@@ -838,33 +1122,46 @@ class VaultCamera(
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val sounds = if (mic) quality.video.sounds(PhoneOffer.unprocessedSound(activity)) else emptyList()
         var failed: Throwable? = null
-        // A camera can refuse what it lists: then the next lower one.
-        for (plan in plans) {
+        // A camera can refuse what it lists: then without photos, then the
+        // next lower one.
+        val tries = plans.flatMap { p -> listOf(if (both) snapshotFor(p) else null, null).distinct().map { p to it } }
+        for ((plan, photos) in tries) {
             val rec = VideoRecorder(
                 RecorderService.stagingDir(activity), key, plan, sounds, captureRotation(), bootClock, place.now(),
                 onWriting = inUse.writer(),
                 partBytes = partBytes,
             )
             try {
+                val from = System.nanoTime()
                 rec.prepare()
-                startSession(listOf(surface, rec.inputSurface), tenBit = rec.inputSurface.takeIf { plan.tenBit })
+                val prepared = System.nanoTime()
+                resizePreview(if (photos?.shared == true) plan.width to plan.height else idleSize)
+                val screen = previewSurface!!
+                startSession(
+                    (if (photos?.shared == true) listOf(Stream(screen, also = rec.inputSurface))
+                    else listOf(Stream(screen), Stream(rec.inputSurface, plan.tenBit))) +
+                        listOfNotNull(photos?.let { Stream(readyForSnaps(it).surface) }),
+                )
+                val opened = System.nanoTime()
                 recorder = rec
                 repeatPreview()
                 rec.start()
                 return mapOf(
+                    "photo" to photos?.let { listOf(it.width, it.height) }, "shared" to (photos?.shared == true),
+                    "prepareMs" to (prepared - from) / 1_000_000, "sessionMs" to (opened - prepared) / 1_000_000,
                     "id" to rec.files.first().name, "audio" to rec.hasAudio, "stereo" to (rec.sound?.channels == 2),
                     "width" to plan.width, "height" to plan.height, "fps" to plan.fps, "hevc" to plan.hevc, "tenBit" to plan.tenBit,
                 )
             } catch (e: Throwable) {
                 recorder = null
                 rec.abort()
+                endOfSnaps()
                 failed = e
                 if (device == null) break // taken away meanwhile
             }
         }
         try {
-            startSession(listOf(surface))
-            repeatPreview()
+            idle()
         } catch (_: Throwable) {
         }
         throw failed ?: IllegalStateException("no video size this phone can encode")
@@ -906,6 +1203,8 @@ class VaultCamera(
         recorder = null
         try {
             session?.stopRepeating()
+            // The photo just asked for still counts.
+            shot.get()?.over?.await(LAST_SHOT_MS, TimeUnit.MILLISECONDS)
             session?.abortCaptures()
         } catch (_: Exception) {
         }
@@ -913,8 +1212,7 @@ class VaultCamera(
         session = null
         val error = rec.stop()
         try {
-            previewSurface?.let { startSession(listOf(it)) }
-            repeatPreview()
+            idle()
         } catch (_: Exception) {
             // The camera went away meanwhile; the video is saved regardless.
         }
@@ -925,7 +1223,7 @@ class VaultCamera(
 
     @Suppress("DEPRECATION")
     private fun startPlainVideo(audio: Boolean): Map<String, Any> {
-        check(videoMode) { "not in video mode" }
+        check(videoOnly) { "not in video mode" }
         check(recorder == null && plain == null) { "already recording" }
         val g = gallery ?: throw IllegalStateException("no gallery")
         val surface = previewSurface ?: throw IllegalStateException("camera closed")
@@ -951,7 +1249,7 @@ class VaultCamera(
             r.setOrientationHint(captureRotation())
             r.prepare()
             val input = r.surface
-            startSession(listOf(surface, input))
+            startSession(listOf(Stream(surface), Stream(input)))
             plainSurface = input
             repeatPreview()
             r.start()
@@ -962,8 +1260,7 @@ class VaultCamera(
             r.release()
             activity.contentResolver.delete(uri, null, null)
             try {
-                startSession(listOf(surface))
-                repeatPreview()
+                idle()
             } catch (_: Throwable) {
             }
             throw e
@@ -997,8 +1294,7 @@ class VaultCamera(
             if (ok) gallery?.publish(uri) else activity.contentResolver.delete(uri, null, null)
         }
         try {
-            previewSurface?.let { startSession(listOf(it)) }
-            repeatPreview()
+            idle()
         } catch (_: Exception) {
         }
         return ok
@@ -1030,6 +1326,7 @@ class VaultCamera(
         } catch (_: Exception) {
         }
         device = null
+        endOfSnaps()
         closeReaders()
         torch = false
         torchStrength = 1.0

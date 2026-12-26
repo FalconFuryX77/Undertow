@@ -1,12 +1,15 @@
 package com.videotrimmer.local
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.Point
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.media.AudioManager
+import android.media.CamcorderProfile
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -48,6 +51,32 @@ object PhoneOffer {
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyList()
         return (map.getOutputSizes(format).orEmpty().toList() + map.getHighResolutionOutputSizes(format).orEmpty().toList())
             .map { it.width to it.height }.distinct()
+    }
+
+    /** The JPEG sizes without those a camera lists as slow. */
+    fun usualJpegs(c: CameraCharacteristics): List<Pair<Int, Int>> =
+        c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.JPEG).orEmpty().map { it.width to it.height }
+
+    fun promise(c: CameraCharacteristics): Promise = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
+        CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_FULL, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> Promise.FULL
+        CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> Promise.LIMITED
+        else -> Promise.LEGACY
+    }
+
+    /** What Android's tables call RECORD: the largest video of the camera's own profiles. */
+    fun recordSize(id: String): Pair<Int, Int>? = try {
+        @Suppress("DEPRECATION")
+        CamcorderProfile.get(id.toInt(), CamcorderProfile.QUALITY_HIGH)?.let { it.videoFrameWidth to it.videoFrameHeight }
+    } catch (_: Exception) { // no number, or no profiles
+        null
+    }
+
+    /** The phone's screen, its longer side first. */
+    fun screen(activity: Activity): Pair<Int, Int> {
+        val p = Point()
+        @Suppress("DEPRECATION")
+        activity.windowManager.defaultDisplay.getRealSize(p)
+        return maxOf(p.x, p.y) to minOf(p.x, p.y)
     }
 
     /** Whether this camera takes pictures at all: some only measure depth. */

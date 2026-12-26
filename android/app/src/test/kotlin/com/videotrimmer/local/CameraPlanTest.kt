@@ -186,7 +186,68 @@ class CameraPlanTest {
         assertEquals(listOf(1.0), Zoom.stops(main, listOf(main), 1.0, 8.0))
         assertEquals("a lens the phone doesn't let one reach", listOf(1.0, 3.0), Zoom.stops(main, listOf(wide, main, tele), 1.0, 8.0))
         assertEquals("a hair below the range", listOf(0.65, 1.0), Zoom.stops(main, listOf(wide, main), 0.65, 8.0))
-        assertEquals(8.0, Zoom.furthest(listOf(1.0), 8.0), 0.0)
-        assertEquals(30.0, Zoom.furthest(listOf(0.6, 1.0, 3.0), 100.0), 0.0)
+    }
+
+    @Test
+    fun `lenses that are cameras of their own are offered where the open one lacks them`() {
+        val main = Lens(5.4, 7.2)
+        val wide = Lens(2.2, 5.0)
+        assertEquals(0.6, Zoom.times(main, wide), 0.0)
+        assertEquals(1.0, Zoom.times(main, main), 0.0)
+        val lenses = listOf("0" to 1.0, "2" to 0.6, "3" to 3.0)
+        // The usual one is open and changes to no other.
+        assertEquals(listOf("2" to 0.6, "3" to 3.0), Zoom.others(lenses.drop(1), 1.0, listOf(1.0)))
+        // It reaches the wide one by itself: that one isn't offered twice.
+        assertEquals(listOf("3" to 3.0), Zoom.others(lenses.drop(1), 1.0, listOf(0.6, 1.0)))
+        // The wide one is open: its own 1 is the usual one's 0.6.
+        assertEquals(listOf("0" to 1.0, "3" to 3.0), Zoom.others(listOf(lenses[0], lenses[2]), 0.6, listOf(1.0)))
+        assertEquals("two alike", listOf("3" to 3.0), Zoom.others(listOf("3" to 3.0, "4" to 3.0), 1.0, listOf(1.0)))
+    }
+
+    // Photos during a video.
+    private val stills = listOf(4080 to 3072, 4000 to 2252, 3264 to 2448, 1920 to 1440, 1920 to 1080, 1280 to 720)
+    private fun video(s: Pair<Int, Int>, fps: Int = 30, ten: Boolean = false) = VideoPlan(s.first, s.second, fps, ten, 8_000_000, ten)
+
+    @Test
+    fun `a photo during a video is asked for as large as photos are, then smaller`() {
+        assertEquals(
+            listOf(4080 to 3072, 1920 to 1080), // 4:3 no larger than 1080p there is none here
+            Snapshots.sizes(PhotoLevel.STANDARD, stills, hd, video(hd)),
+        )
+        assertEquals(
+            listOf(4080 to 3072, 1920 to 1440, 1920 to 1080),
+            Snapshots.sizes(PhotoLevel.STANDARD, stills, uhd, video(hd)),
+        )
+        assertEquals("small ones stay small", 1920 to 1440, Snapshots.sizes(PhotoLevel.SMALL, stills, uhd, video(uhd))[0])
+        assertEquals("its largest video isn't known", listOf(4080 to 3072, 1280 to 720), Snapshots.sizes(PhotoLevel.FULL, stills, null, video(sd)))
+        assertEquals(emptyList<Pair<Int, Int>>(), Snapshots.sizes(PhotoLevel.FULL, emptyList(), uhd, video(sd)))
+    }
+
+    @Test
+    fun `the largest photo the camera says it can do, in a stream of its own if that goes`() {
+        val sizes = listOf(4080 to 3072, 1920 to 1440, 1920 to 1080)
+        fun pick(v: VideoPlan, can: (Pair<Int, Int>, Boolean) -> Boolean?) = Snapshots.pick(sizes, v, can) { _, _ -> false }
+        assertEquals(Snapshot(4080, 3072), pick(video(hd)) { _, _ -> true })
+        assertEquals("one stream for the screen and the video", Snapshot(4080, 3072, shared = true), pick(video(hd)) { _, shared -> shared })
+        assertEquals("before a smaller photo", Snapshot(4080, 3072, shared = true), pick(video(hd)) { s, shared -> shared || s.first < 2000 })
+        assertEquals("never for 4K", Snapshot(1920, 1440), pick(video(uhd)) { s, shared -> shared || s.first < 2000 })
+        assertEquals("nor for 10 bits", Snapshot(1920, 1440), pick(video(hd, ten = true)) { s, shared -> shared || s.first < 2000 })
+        assertEquals("none", null, pick(video(hd)) { _, _ -> false })
+    }
+
+    @Test
+    fun `a camera that can't be asked gets what Android's tables promise, and no more`() {
+        val screen = 2400 to 1080
+        fun can(p: Promise, v: VideoPlan, on: Pair<Int, Int> = screen) =
+            Snapshots.pick(listOf(4080 to 3072, 1920 to 1440, 1920 to 1080), v, { _, _ -> null }) { s, shared ->
+                Snapshots.promised(p, s, shared, v, uhd, on)
+            }
+        assertEquals(Snapshot(4080, 3072), can(Promise.FULL, video(hd)))
+        assertEquals("the video is larger than the screen", Snapshot(1920, 1440), can(Promise.FULL, video(hd), on = 1600 to 720))
+        assertEquals(Snapshot(1920, 1440), can(Promise.FULL, video(uhd)))
+        assertEquals(Snapshot(1920, 1440), can(Promise.FULL, video(hd, ten = true)))
+        assertEquals(Snapshot(1920, 1440), can(Promise.LIMITED, video(hd)))
+        assertEquals(null, can(Promise.LEGACY, video(hd)))
+        assertFalse(Snapshots.promised(Promise.LIMITED, 1920 to 1080, false, video(hd), null, screen))
     }
 }

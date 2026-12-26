@@ -153,6 +153,81 @@ object Sizes {
     }
 }
 
+/** How much a camera promises, in Android's own words. */
+enum class Promise { LEGACY, LIMITED, FULL }
+
+/** A photo taken while a video runs. */
+data class Snapshot(
+    val width: Int,
+    val height: Int,
+    /** The screen and the encoder get one stream, so that the photo has one of its own. */
+    val shared: Boolean = false,
+)
+
+/**
+ * How large a photo during a video can be. Worked out before the video
+ * begins: nothing is tried while one is recording.
+ */
+object Snapshots {
+    /**
+     * The sizes to ask for, the best first: as photos are otherwise; no
+     * larger than the camera's largest video ([record]); no larger than
+     * this one. [usual]: without the sizes a camera lists as slow, which
+     * may stop the other pictures while it takes one.
+     */
+    fun sizes(level: PhotoLevel, usual: List<Pair<Int, Int>>, record: Pair<Int, Int>?, video: VideoPlan): List<Pair<Int, Int>> {
+        if (usual.isEmpty()) return emptyList()
+        fun within(w: Int, h: Int) = usual.filter { it.first <= w && it.second <= h }
+        val medium = record?.let { within(it.first, it.second) }.orEmpty()
+        val small = within(video.width, video.height)
+        return listOfNotNull(
+            level.pick(usual),
+            medium.takeIf { it.isNotEmpty() }?.let(level::pick),
+            small.takeIf { it.isNotEmpty() }?.let { Sizes.pick(it, video.width.toDouble() / video.height, video.width * video.height) },
+        ).distinct()
+    }
+
+    /**
+     * What Android's tables promise (CameraDevice, "Regular capture", and
+     * the table for 10 bits), for a phone that can't be asked. [screen]:
+     * its longer side first.
+     */
+    fun promised(
+        promise: Promise,
+        size: Pair<Int, Int>,
+        shared: Boolean,
+        video: VideoPlan,
+        record: Pair<Int, Int>?,
+        screen: Pair<Int, Int>,
+    ): Boolean {
+        if (shared) return false // that a camera can do this is promised nowhere
+        if (promise == Promise.LEGACY) return false
+        if (record != null && size.first <= record.first && size.second <= record.second) return true
+        // "Video recording with maximum-size video snapshot": for a video no
+        // larger than the screen, and 1080p.
+        return promise == Promise.FULL && !video.tenBit && small(video) &&
+            video.width <= screen.first && video.height <= screen.second
+    }
+
+    private fun small(v: VideoPlan) = v.width <= 1920 && v.height <= 1080
+
+    /** The first of [sizes] that goes; null: no photos during this video. [ask] says null where the phone can't be asked. */
+    fun pick(
+        sizes: List<Pair<Int, Int>>,
+        video: VideoPlan,
+        ask: (size: Pair<Int, Int>, shared: Boolean) -> Boolean?,
+        promised: (size: Pair<Int, Int>, shared: Boolean) -> Boolean,
+    ): Snapshot? {
+        // In one stream both get the same: not more than a screen needs, and
+        // not 10 bits, which this app's screen would show in wrong colours.
+        val ways = if (small(video) && !video.tenBit) listOf(false, true) else listOf(false)
+        for (size in sizes) {
+            for (shared in ways) if (ask(size, shared) ?: promised(size, shared)) return Snapshot(size.first, size.second, shared)
+        }
+        return null
+    }
+}
+
 /** Where a recording is cut into parts, and when it has to stop. */
 object RecordingRoom {
     /**
@@ -235,21 +310,27 @@ object FocusArea {
 data class Lens(val focalLength: Double, val sensorWidth: Double)
 
 object Zoom {
-    /** At most this much of a purely digital zoom is offered beyond the longest lens. */
-    private const val DIGITAL = 10.0
+    private fun tenth(z: Double) = (z * 10).roundToInt() / 10.0
+
+    /** How much closer [lens] sees than [main]: 0.6, 1, 3. */
+    fun times(main: Lens, lens: Lens): Double = tenth((lens.focalLength / lens.sensorWidth) / (main.focalLength / main.sensorWidth))
+
+    /**
+     * Of [lenses], cameras of their own by what each is [times] the usual
+     * one, those that the open camera ([base] times the usual one, changing
+     * lens at [stops]) doesn't have itself.
+     */
+    fun others(lenses: List<Pair<String, Double>>, base: Double, stops: List<Double>): List<Pair<String, Double>> =
+        lenses.filter { l -> stops.none { abs(it * base - l.second) < 0.1 } }.distinctBy { it.second }.sortedBy { it.second }
 
     /**
      * The zoom at which each of [lenses] takes over, as the zoom of the
      * [main] one is 1: 0.6, 1, 3. Only those within [min]..[max].
      */
     fun stops(main: Lens, lenses: List<Lens>, min: Double, max: Double): List<Double> {
-        fun reach(l: Lens) = l.focalLength / l.sensorWidth
-        val all = lenses.map { (reach(it) / reach(main) * 10).roundToInt() / 10.0 } + 1.0
+        val all = lenses.map { times(main, it) } + 1.0
         // A phone's widest stop is often a hair below what it lets one set.
         return all.map { if (it < min && it > min - 0.1) min else it }
             .filter { it in min..max }.distinctBy { (it * 10).roundToInt() }.sorted()
     }
-
-    /** The furthest zoom worth offering: [max] as the phone says, but not a blur. */
-    fun furthest(stops: List<Double>, max: Double): Double = min(max, (stops.maxOrNull() ?: 1.0) * DIGITAL)
 }
