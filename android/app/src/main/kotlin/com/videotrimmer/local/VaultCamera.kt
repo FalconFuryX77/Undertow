@@ -1352,6 +1352,7 @@ class VaultCamera(
         "ids" to rec.files.map { it.name },
         "durationMs" to rec.durationMs,
         "stalledMs" to rec.stalledMs,
+        "soundMissingMs" to rec.soundMissingMs,
         "error" to error,
     )
 

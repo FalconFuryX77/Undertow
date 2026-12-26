@@ -1,10 +1,6 @@
 package com.videotrimmer.local
 
-import android.annotation.SuppressLint
 import android.location.Location
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.AudioTimestamp
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -71,9 +67,9 @@ class VideoRecorder(
     @Volatile private var quit = false
     private lateinit var video: MediaCodec
     private var audio: MediaCodec? = null
-    private var mic: AudioRecord? = null
+    private var mic: Microphone? = null
+    private var feed: SoundFeed? = null
     private var drain: Thread? = null
-    private var audioThread: Thread? = null
     @Volatile private var stopping = false
     @Volatile private var error: String? = null
 
@@ -85,6 +81,11 @@ class VideoRecorder(
     private var firstPts = -1L
     @Volatile private var lastPts = -1L
 
+    /** When the last sound that was written began, and what is missing of it. */
+    private var soundUs = 0L
+    private var gaps: SoundGaps? = null
+    private val cutWait = CutWait()
+
     val durationMs: Long get() = if (firstPts < 0) 0 else (lastPts - firstPts) / 1000
 
     /** Its staged files, in order. */
@@ -95,6 +96,9 @@ class VideoRecorder(
 
     /** The storage held the encoder up this long in all: pictures are missing. */
     val stalledMs: Long get() = out?.stalledMs ?: 0
+
+    /** So much of the sound is missing. */
+    val soundMissingMs: Long get() = (gaps?.missingUs ?: 0) / 1000
 
     val part: Int get() = out?.part ?: 0
 
@@ -193,7 +197,7 @@ class VideoRecorder(
     /** Stops without a video: the [early] seconds are wiped, or what [begin] left half done is removed. */
     fun discard() {
         stopping = true
-        audioThread?.join(1000)
+        feed?.quit()
         quit = true
         drain?.join(3000)
     }
@@ -208,21 +212,12 @@ class VideoRecorder(
         return if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createEncoderByType(f.getString(MediaFormat.KEY_MIME)!!)
     }
 
-    @SuppressLint("MissingPermission")
     private fun prepareAudio(s: SoundPlan): Boolean {
-        var rec: AudioRecord? = null
+        var rec: Microphone? = null
         var enc: MediaCodec? = null
         try {
-            val mask = if (s.channels == 2) AudioFormat.CHANNEL_IN_STEREO else AudioFormat.CHANNEL_IN_MONO
-            val minBuf = AudioRecord.getMinBufferSize(s.rate, mask, AudioFormat.ENCODING_PCM_16BIT)
-            rec = AudioRecord(
-                if (s.unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.CAMCORDER,
-                s.rate,
-                mask,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf * 4, 16384 * s.channels),
-            )
-            check(rec.state == AudioRecord.STATE_INITIALIZED) { "no such microphone" }
+            val source = if (s.unprocessed) MediaRecorder.AudioSource.UNPROCESSED else MediaRecorder.AudioSource.CAMCORDER
+            rec = Microphone.open(source, s.rate, s.channels, bootClock) ?: return false
             val f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, s.rate, s.channels).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, s.bitRate)
@@ -244,55 +239,16 @@ class VideoRecorder(
     fun start() {
         video.start()
         audio?.start()
-        mic?.startRecording()
-        drain = Thread({ drainLoop() }, "video-writer").apply { start() }
-        if (hasAudio) audioThread = Thread({ audioLoop() }, "video-audio").apply { start() }
-    }
-
-    private fun clockNanos(): Long = if (bootClock) SystemClock.elapsedRealtimeNanos() else System.nanoTime()
-
-    private fun audioLoop() {
-        val rec = mic ?: return
-        val enc = audio ?: return
-        val s = sound ?: return
-        val frame = 2 * s.channels
-        val pcm = ByteArray(2048 * frame)
-        val ts = AudioTimestamp()
-        val base = if (bootClock) AudioTimestamp.TIMEBASE_BOOTTIME else AudioTimestamp.TIMEBASE_MONOTONIC
-        var frames = 0L
-        var lastUs = 0L
-        try {
-            while (true) {
-                if (stopping) {
-                    val idx = enc.dequeueInputBuffer(100_000)
-                    if (idx >= 0) {
-                        enc.queueInputBuffer(idx, 0, 0, lastUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        break
-                    }
-                    continue
-                }
-                val n = rec.read(pcm, 0, pcm.size)
-                if (n < 0) throw IllegalStateException("microphone read failed ($n)")
-                if (n == 0) continue
-                var startNs = clockNanos() - n / frame * 1_000_000_000L / s.rate
-                if (rec.getTimestamp(ts, base) == AudioRecord.SUCCESS) {
-                    startNs = ts.nanoTime + (frames - ts.framePosition) * 1_000_000_000L / s.rate
-                }
-                frames += n / frame
-                lastUs = startNs / 1000
-                val idx = enc.dequeueInputBuffer(100_000)
-                if (idx >= 0) {
-                    val buf = enc.getInputBuffer(idx)!!
-                    buf.clear()
-                    val take = minOf(n, buf.remaining())
-                    buf.put(pcm, 0, take)
-                    enc.queueInputBuffer(idx, 0, take, lastUs, 0)
-                }
+        mic?.start()
+        sound?.let { s ->
+            gaps = SoundGaps(s.rate)
+            feed = SoundFeed(mic!!, AacInput(audio!!, 2 * s.channels), s.rate, 2 * s.channels) {
+                if (error == null) error = "audio: ${it.message}"
+                requestStop()
             }
-        } catch (e: Throwable) {
-            if (error == null) error = "audio: ${e.message}"
-            stopping = true
         }
+        drain = Thread({ drainLoop() }, "video-writer").apply { start() }
+        feed?.start()
     }
 
     private fun drainLoop() {
@@ -307,9 +263,8 @@ class VideoRecorder(
                     beginning = null
                     it.run()
                 }
-                if (!videoDone) videoDone = drainOne(video, VIDEO_TRACK, info)
-                val a = audio
-                if (!audioDone && a != null) audioDone = drainOne(a, AUDIO_TRACK, info)
+                if (!videoDone) videoDone = drainOne(video, VIDEO_TRACK, info, 5_000) == Got.THE_LAST
+                if (!audioDone) audioDone = takeAll { drainOne(audio!!, AUDIO_TRACK, info, if (videoDone) 5_000 else 0) }
                 val o = out
                 o?.flushIfDue()
                 val now = SystemClock.elapsedRealtime()
@@ -330,6 +285,9 @@ class VideoRecorder(
                 // An encoder that never reports the end mustn't hold the file open.
                 if (now > deadline) break
             }
+            val o = out
+            val f = feed
+            if (o != null && f != null) f.untilUs?.let { lost(o, gaps!!.end(maxOf(f.fromUs, firstPts), it)) }
         } catch (e: Throwable) {
             if (error == null) error = e.message ?: e.toString()
             stopping = true
@@ -346,16 +304,16 @@ class VideoRecorder(
         }
     }
 
-    /** One output buffer of [codec]; true once its stream has ended. */
-    private fun drainOne(codec: MediaCodec, track: Int, info: MediaCodec.BufferInfo): Boolean {
-        val idx = codec.dequeueOutputBuffer(info, 5_000)
+    /** One output buffer of [codec], if it has one within [waitUs]. */
+    private fun drainOne(codec: MediaCodec, track: Int, info: MediaCodec.BufferInfo, waitUs: Long): Got {
+        val idx = codec.dequeueOutputBuffer(info, waitUs)
         if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
             val f = codec.outputFormat
             tracks[track] = f
             out?.record(trackRecord(track, f))
-            return false
+            return Got.ONE
         }
-        if (idx < 0) return false
+        if (idx < 0) return Got.NOTHING
         val buf = codec.getOutputBuffer(idx)
         if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
             val raw = ByteArray(info.size)
@@ -374,14 +332,18 @@ class VideoRecorder(
             if (data !== raw) raw.fill(0)
         }
         codec.releaseOutputBuffer(idx, false)
-        return info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+        return if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) Got.THE_LAST else Got.ONE
     }
 
     private fun write(out: PartWriter, s: Sample) {
+        if (early?.tooOld(s) == true) return
         if (s.video) {
             if (firstPts < 0) firstPts = s.ptsUs
             lastPts = maxOf(lastPts, s.ptsUs)
-            if (out.full || cutForRoom) nextPartAt(out, s.key)
+            if (out.full || cutForRoom) nextPartAt(out, s)
+        } else {
+            soundUs = s.ptsUs
+            lost(out, gaps!!.add(s.ptsUs))
         }
         out.record(
             ByteBuffer.allocate(15).put(RecordingFormat.REC_SAMPLE.toByte()).put((if (s.video) VIDEO_TRACK else AUDIO_TRACK).toByte())
@@ -390,9 +352,14 @@ class VideoRecorder(
         )
     }
 
-    /** The part is full: the next one begins with a picture that stands on its own. */
-    private fun nextPartAt(out: PartWriter, key: Boolean) {
-        if (key) {
+    /** So much sound is missing here, in microseconds: told with the video, wherever it is opened. */
+    private fun lost(out: PartWriter, us: Long) {
+        if (us > 0) out.record(RecordingFormat.lost(us))
+    }
+
+    /** The part is full: the next one begins with a picture that stands on its own, once the sound has come so far. */
+    private fun nextPartAt(out: PartWriter, s: Sample) {
+        if (s.key && (feed == null || cutWait.over(s.ptsUs, soundUs))) {
             if (cutForRoom) cutAt = out.current
             cutForRoom = false
             out.nextPart()
@@ -450,6 +417,7 @@ class VideoRecorder(
     private fun requestStop() {
         if (stopping) return
         stopping = true
+        feed?.stop()
         try {
             video.signalEndOfInputStream()
         } catch (_: Exception) {
@@ -463,8 +431,7 @@ class VideoRecorder(
      */
     fun stop(): String? {
         requestStop()
-        audioThread?.join(3000)
-        // Up to 64 MB may still wait for a slow storage.
+        // The encoders get five seconds to end ([drainLoop]). And up to 64 MB may still wait for a slow storage.
         drain?.join(30_000)
         return error
     }
@@ -484,10 +451,10 @@ class VideoRecorder(
     }
 
     private fun release() {
-        try {
-            mic?.stop()
-        } catch (_: Throwable) {
-        }
+        // Neither may be used any more when they are let go.
+        feed?.quit()
+        mic?.stop()
+        feed?.join(1000)
         mic?.release()
         mic = null
         for (c in listOfNotNull(if (::video.isInitialized) video else null, audio)) {

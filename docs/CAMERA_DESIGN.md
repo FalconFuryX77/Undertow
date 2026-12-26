@@ -212,13 +212,33 @@ One screen for photos and videos, without modes.
   four times a second. Writing gets its own thread and a queue of at most
   64 MB, so that one slow flush costs no pictures. If the queue is full,
   pictures are lost, and the app says so at the end.
-- **Sound.** If its encoder takes nothing for a tenth of a second, or the
-  microphone's buffer runs over, that moment of the sound is lost, and the app
-  doesn't say so. In the video it is a gap in its place: the frame before it
-  lasts until the next one begins (`Mp4Writer`, Mp4Export.kt). It counts as a
+- **Sound.** One thread does nothing but read the microphone; another gives the
+  encoder what was read, and waits for it as long as it takes (`SoundFeed`).
+  In between at most 10 seconds wait, in memory: 0.9 MB, or 1.9 MB in stereo.
+  Each bit is wiped once the encoder has it, and all of it however the
+  recording ends. If that is full, the microphone's own buffer fills: 4
+  seconds, or less on a phone that refuses so much. That one belongs to
+  Android, and the app can't wipe it. Only when it runs over is sound lost. At
+  Stop, what was recorded until then is still encoded, for five seconds at
+  most; what the microphone records after it is not in the video.
+- **Why sound was lost before.** What the encoder has finished is taken by the
+  thread that also takes the pictures, and it took one piece of sound each
+  time round. On the emulator that was too slow: with the queue, but still one
+  piece at a time, all 10 seconds of it filled up within a minute, three times
+  out of three. Now it takes all that is ready; then at most 2 seconds of the
+  queue were used.
+- **Sound that is missing** is told from the times of what was recorded: what
+  comes after it is late. The seconds are counted, kept with the recording,
+  encrypted, and told at the end, or in the item's name if it was recorded
+  while the vault was locked. In the video it is a gap in its place: the frame
+  before it lasts until the next one begins (`Mp4Writer`, Mp4Export.kt). It counts as a
   gap when the sound would otherwise be heard more than 35 ms before its
   picture, however that came about; from 45 ms on it is noticed (ITU-R
-  BT.1359). Else the frames stay evenly spaced, as the encoder made them.
+  BT.1359). Else the frames stay evenly spaced, as the encoder made them. A
+  sound recording has no times; there what comes after moves up.
+- **Sound that is behind at a cut.** A part should have the sound of its own
+  pictures. If the sound is a second or more behind, the part goes on until it
+  has caught up, over three more key frames at most, about three seconds.
 - **Heat.** From Android's "severe" the screen says the phone is getting hot
   and names a lower level. The app doesn't stop: every second is already
   stored, and if Android takes the camera away the file is finished and kept.
@@ -310,9 +330,9 @@ started, two at Best.
 
 - For that the camera's picture and the microphone are encoded from the moment
   the camera opens, **before anything is pressed**. The switch says so.
-- What is encoded is only in memory. What is older is overwritten with zeros
-  and let go of; all of it is when the camera closes or the app is no longer in
-  front. No file exists before a video is started.
+- What is encoded is only in memory, and so is sound that waits for its
+  encoder. What is older is overwritten with zeros and let go of; all of it is
+  when the camera closes or the app is no longer in front. No file exists before a video is started.
 - Encoded pictures depend on the ones before them, so what is kept begins at
   one that stands on its own. They come every second: up to a second more is
   kept than said.

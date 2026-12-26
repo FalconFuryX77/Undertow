@@ -405,8 +405,8 @@ class VaultCamera {
   /// Stops and finishes the staged files; of a video that ended by itself,
   /// what it came to. [ids]: of all its parts, in order. [error] says why
   /// it ended early, [stalled] how much picture was lost because the
-  /// storage was too slow.
-  static Future<({String id, List<String> ids, Duration duration, Duration stalled, String? error})?> stopVideo() async {
+  /// storage was too slow, [soundMissing] how much sound.
+  static Future<({String id, List<String> ids, Duration duration, Duration stalled, Duration soundMissing, String? error})?> stopVideo() async {
     final m = await _channel.invokeMapMethod<String, Object?>('stopVideo');
     if (m == null) return null;
     return (
@@ -414,6 +414,7 @@ class VaultCamera {
       ids: [...((m['ids'] as List?) ?? [m['id']]).cast<String>()],
       duration: Duration(milliseconds: (m['durationMs'] as num?)?.toInt() ?? 0),
       stalled: Duration(milliseconds: (m['stalledMs'] as num?)?.toInt() ?? 0),
+      soundMissing: Duration(milliseconds: (m['soundMissingMs'] as num?)?.toInt() ?? 0),
       error: m['error'] as String?,
     );
   }

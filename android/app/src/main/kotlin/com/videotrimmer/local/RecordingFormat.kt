@@ -78,6 +78,7 @@ import javax.crypto.spec.SecretKeySpec
  *   photo: 0x20 photo: u64 time (ms), u32 length of the JPEG
  *          0x22 raw photo: u64 time (ms); how long it gets isn't known yet
  *          0x21 part: u32 len, that much of the file
+ *   audio, video: 4 missing: u64 how much of the sound is, here (µs)
  *   all:   3 end
  * Segments are written about once a second, so if the phone dies mid-way
  * only the last second is lost. The final flag lets a reader tell a finished
@@ -95,6 +96,9 @@ object RecordingFormat {
     const val REC_CONFIG = 1
     const val REC_FRAME = 2
     const val REC_END = 3
+
+    /** In any recording with sound: how much of it is missing here, in microseconds (8 bytes). */
+    const val REC_LOST = 4
     const val REC_TRACK = 0x10
     const val REC_SAMPLE = 0x11
     const val REC_START = 0x12
@@ -115,6 +119,9 @@ object RecordingFormat {
 
     /** Larger than any JPEG a phone camera makes; a reader refuses more. */
     const val MAX_PHOTO = 64 * 1024 * 1024
+
+    /** The record that [us] microseconds of the sound are missing. */
+    fun lost(us: Long): ByteArray = ByteBuffer.allocate(9).put(REC_LOST.toByte()).putLong(us).array()
 
     /** A staged file's name says nothing: not what it is, whose, or when. */
     fun newFile(dir: File): File =
@@ -344,7 +351,7 @@ class SegmentWriter(
 }
 
 /** Writes one encrypted audio recording (AAC frames). Not thread-safe. */
-class RecordingWriter(file: File, recPublicKey: ByteArray, v1: Boolean = false) {
+class RecordingWriter(file: File, recPublicKey: ByteArray, private val v1: Boolean = false) {
     private val w = SegmentWriter(file, recPublicKey, v1)
 
     val closed: Boolean get() = w.closed
@@ -362,6 +369,11 @@ class RecordingWriter(file: File, recPublicKey: ByteArray, v1: Boolean = false) 
         w.pending.write(length and 0xff)
         w.pending.write(data, offset, length)
         if (w.pending.size() >= 32 * 1024) w.flush()
+    }
+
+    /** So much sound is missing here, in microseconds. */
+    fun lost(us: Long) {
+        if (us > 0 && !v1) w.pending.write(RecordingFormat.lost(us))
     }
 
     /** Writes what's buffered if a second has passed, so a crash loses little. */
@@ -604,6 +616,8 @@ class Recording(
     val frames: List<ByteArray>,
     /** False when the recording was cut short (phone died) or damaged. */
     val complete: Boolean,
+    /** So much of the sound is missing, in microseconds. */
+    val missingUs: Long = 0,
 ) {
     val durationMs: Long get() = frames.size * 1024L * 1000L / maxOf(1, sampleRate)
 
@@ -717,6 +731,7 @@ object RecordingReader {
         var channels = 1
         var csd = ByteArray(0)
         val frames = ArrayList<ByteArray>()
+        var missingUs = 0L
         var ended = false
         try {
             while (b.hasRemaining() && !ended) {
@@ -731,6 +746,7 @@ object RecordingReader {
                         val len = b.short.toInt() and 0xffff
                         frames.add(ByteArray(len).also { b.get(it) })
                     }
+                    RecordingFormat.REC_LOST -> missingUs += b.long
                     RecordingFormat.REC_END -> ended = true
                     else -> break
                 }
@@ -742,7 +758,7 @@ object RecordingReader {
         // Decrypted with this vault's key but no audio (the recorder failed
         // before the encoder started, or the phone died in the first
         // second): the owner gets an empty recording and discards it.
-        return Recording(startedAt, sampleRate, channels, csd, frames, finalSeen && ended)
+        return Recording(startedAt, sampleRate, channels, csd, frames, finalSeen && ended, missingUs)
     }
 }
 

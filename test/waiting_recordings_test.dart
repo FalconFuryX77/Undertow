@@ -112,7 +112,7 @@ class FakeRecorder {
         final s = staged[a['id']]!;
         if (!mine(s)) return null;
         if (sounds.contains(a['id'])) {
-          return {'data': s.data, 'ext': 'm4a', 'startedAt': at.millisecondsSinceEpoch, 'durationMs': 0, 'complete': true};
+          return {'data': s.data, 'ext': 'm4a', 'startedAt': at.millisecondsSinceEpoch, 'durationMs': 0, 'complete': true, ...s.says};
         }
         if (!s.photo) return {'video': true};
         return {'photo': true, 'data': s.data, 'ext': 'jpg', 'startedAt': at.millisecondsSinceEpoch, 'durationMs': 0, 'complete': true};
@@ -231,6 +231,36 @@ void main() {
   }
 
   const video = 'Video 2026-12-24 14.03.09';
+
+  group('sound that is missing', () {
+    Future<void> three() async {
+      Future<void> put(String id, int seed, Map<String, Object?> says) async => rec.staged[id] = Staged(await key(), noise(20000, seed), says);
+      await put('v', 1, {'soundMissingMs': 3240});
+      await put('s', 2, {'soundMissingMs': 12000, 'complete': false});
+      await put('t', 3, {'soundMissingMs': 99});
+      rec.sounds.addAll(['s', 't']);
+    }
+
+    test('is in the name of what was recorded while the vault was locked', () async {
+      await three();
+      expect(await provider.importRecordings(), 3);
+      expect(titles(), [
+        'Recording 2026-12-24 14.03.09 (cut short) (12.0 s of sound missing) (while locked).m4a',
+        'Recording 2026-12-24 14.03.09 (while locked).m4a',
+        '$video (3.2 s of sound missing) (while locked).mp4',
+      ]);
+      expect(provider.soundMissing, Duration.zero, reason: 'nobody waits to be told');
+    });
+
+    test('of what the open vault recorded it is told to the screen, each time anew', () async {
+      await three();
+      expect(await provider.importRecordings(startedHere: true), 3);
+      expect(titles(), ['Recording 2026-12-24 14.03.09 (cut short).m4a', 'Recording 2026-12-24 14.03.09.m4a', '$video.mp4']);
+      expect(provider.soundMissing, const Duration(milliseconds: 12099), reason: 'the camera counts its own');
+      await provider.importRecordings(startedHere: true);
+      expect(provider.soundMissing, Duration.zero);
+    });
+  });
 
   group('how much still fits', () {
     /// A file of [VaultSession.roomLeft] fits; one that is larger by the

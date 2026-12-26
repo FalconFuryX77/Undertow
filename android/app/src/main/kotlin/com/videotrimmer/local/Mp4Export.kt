@@ -62,6 +62,8 @@ class MediaScan(
     val complete: Boolean,
     /** Which part of a long recording it is: 1 for the first, or the only one. */
     val part: Int = 1,
+    /** So much of the sound is missing, in microseconds. */
+    val missingUs: Long = 0,
 ) {
     val payloadBytes: Long get() {
         var n = 0L
@@ -91,6 +93,7 @@ class MediaScan(
                 var startedAt = 0L
                 var place: DoubleArray? = null
                 var part = 1
+                var missingUs = 0L
                 val tracks = LinkedHashMap<Int, MediaTrack>()
                 var cap = 4096
                 var track = ByteArray(cap)
@@ -145,6 +148,7 @@ class MediaScan(
                                     sync[n] = flags and 1 != 0
                                     n++
                                 }
+                                RecordingFormat.REC_LOST -> missingUs += b.long
                                 RecordingFormat.REC_END -> {
                                     ended = true
                                     break
@@ -160,7 +164,7 @@ class MediaScan(
                     }
                 }
                 if (!video) return null
-                return MediaScan(startedAt, place, tracks.values.toList(), track, size, pts, sync, n, r.finalSeen && ended, part)
+                return MediaScan(startedAt, place, tracks.values.toList(), track, size, pts, sync, n, r.finalSeen && ended, part, missingUs)
             }
         }
 
@@ -255,6 +259,7 @@ class Mp4Exporter private constructor(
                     RecordingFormat.REC_START -> b.long
                     RecordingFormat.REC_PLACE -> b.position(b.position() + RecordingFormat.PLACE_LEN - 1)
                     RecordingFormat.REC_VIDEO_PART -> b.short
+                    RecordingFormat.REC_LOST -> b.long
                     RecordingFormat.REC_COLOR -> b.position(b.position() + 5)
                     RecordingFormat.REC_TRACK -> skipTrack(b)
                     RecordingFormat.REC_SAMPLE -> {
@@ -307,17 +312,19 @@ class Mp4Exporter private constructor(
 object Mp4Writer {
     private const val MOVIE_TIMESCALE = 1000
     private const val VIDEO_TIMESCALE = 90000
-    private const val AAC_FRAME = 1024
+
+    /** Moments of sound in one frame of AAC. */
+    const val AAC_FRAME = 1024
 
     /**
      * Sound that is further than this ahead of its picture has a gap before
-     * it. Less than the least that the recorder leaves out itself: a block of
-     * 2048 samples, 42.7 ms at 48 kHz ([VideoRecorder.audioLoop]). Less than
+     * it. Less than the least that a recorder used to leave out itself: a
+     * block of 2048 samples, 42.7 ms at 48 kHz. Less than
      * the 45 ms from which sound that comes too early is noticed (ITU-R
      * BT.1359). And far more than its times are unsteady: they are read anew
      * for each block, on an emulator within 0.02 ms.
      */
-    private const val GAP_US = 35_000L
+    const val GAP_US = 35_000L
 
     /**
      * So many frames later it must still be missing, about a third of a
@@ -325,7 +332,8 @@ object Mp4Writer {
      * few blocks a time that is too late (94 ms on an emulator), and then the
      * right one again: nothing is missing there.
      */
-    private const val GAP_LASTS = 16
+    const val GAP_LASTS = 16
+
     /** Seconds from 1904-01-01 (MP4) to 1970-01-01 (Unix). */
     private const val MP4_EPOCH_OFFSET = 2_082_844_800L
 

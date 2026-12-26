@@ -430,6 +430,17 @@ class VaultProvider extends ChangeNotifier {
     });
   }
 
+  /// How much is missing of the sound recordings that came in last, and that
+  /// the open vault made itself.
+  Duration soundMissing = Duration.zero;
+
+  /// In the name of what came in while the vault was locked, if sound is
+  /// missing. Of what it records while open, that is said at its end.
+  static String _silent(Duration missing, bool startedHere) {
+    final s = startedHere ? null : secondsMissing(missing);
+    return s == null ? '' : ' (${Tx.xOfSoundMissing(s)})';
+  }
+
   /// In the name of everything that came in while the vault was locked.
   static const String whileLocked = ' (while locked)';
   static const String whileLockedTag = 'while-locked';
@@ -441,6 +452,7 @@ class VaultProvider extends ChangeNotifier {
     final keys = RecordingKeys.all(session);
     if (keys.isEmpty) return 0; // this vault has never recorded
     var moved = 0;
+    soundMissing = Duration.zero;
     final seen = _startedHereIn(session);
     final waitedBefore = _waiting.keys.toSet();
     final waiting = <String, int>{};
@@ -510,7 +522,7 @@ class VaultProvider extends ChangeNotifier {
               waiting[p.id] = p.size;
               continue;
             }
-            if (await _importVideo(session, p.id, mine, tag, mark, store)) moved++;
+            if (await _importVideo(session, p.id, mine, tag, startedHere, store)) moved++;
             needs = const [];
             continue;
           }
@@ -543,7 +555,8 @@ class VaultProvider extends ChangeNotifier {
             moved++;
             continue;
           }
-          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}$mark.${r.ext}';
+          if (startedHere) soundMissing += r.soundMissing;
+          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}${_silent(r.soundMissing, startedHere)}$mark.${r.ext}';
           await store(
             r.data.length,
             () => session.importBytes(
@@ -633,7 +646,7 @@ class VaultProvider extends ChangeNotifier {
   /// Streams one staged camera video into the vault as an MP4, or a raw
   /// photo as a DNG: decrypted and packed on the fly, never whole in memory
   /// or on disk. [store]: see [_importRecordings].
-  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, String mark,
+  Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, bool startedHere,
       Future<void> Function(int bytes, Future<void> Function() put) store) async {
     StagedVideo? v;
     for (final k in keys) {
@@ -649,9 +662,10 @@ class VaultProvider extends ChangeNotifier {
     try {
       final cut = video.complete ? '' : ' (cut short)';
       final part = video.part > 1 ? ' (part ${video.part})' : '';
+      final mark = startedHere ? '' : whileLocked;
       final title = video.raw
           ? 'Photo ${_stamp(video.startedAt)}$mark.dng'
-          : 'Video ${_stamp(video.startedAt)}$part$cut$mark.mp4';
+          : 'Video ${_stamp(video.startedAt)}$part$cut${_silent(video.soundMissing, startedHere)}$mark.mp4';
       videoProgress.value = 0;
       await store(
         video.length,
@@ -665,7 +679,7 @@ class VaultProvider extends ChangeNotifier {
             fileSizeBytes: video.length,
             createdAt: video.startedAt,
             updatedAt: DateTime.now(),
-            tags: ['camera', tag, if (mark.isNotEmpty) whileLockedTag],
+            tags: ['camera', tag, if (!startedHere) whileLockedTag],
           ),
           video.read,
           onProgress: (f) => videoProgress.value = f,

@@ -54,7 +54,11 @@ class StagedVideo {
   /// Which part of a long recording it is, from 1.
   final int part;
   final bool raw;
-  const StagedVideo(this.handle, this.length, this.startedAt, this.duration, this.complete, {this.part = 1, this.raw = false});
+
+  /// So much of its sound is missing.
+  final Duration soundMissing;
+  const StagedVideo(this.handle, this.length, this.startedAt, this.duration, this.complete,
+      {this.part = 1, this.raw = false, this.soundMissing = Duration.zero});
 
   /// This vault's, but nothing was recorded: discard it.
   static final StagedVideo empty = StagedVideo(-1, 0, DateTime.fromMillisecondsSinceEpoch(0), Duration.zero, false);
@@ -70,6 +74,10 @@ class StagedVideo {
     if (!isEmpty) await _channel.invokeMethod('videoClose', {'handle': handle});
   }
 }
+
+/// Seconds of sound that are missing, as they are told; null: too little to
+/// tell.
+String? secondsMissing(Duration d) => d < const Duration(milliseconds: 100) ? null : (d.inMilliseconds / 1000).toStringAsFixed(1);
 
 class PendingRecording {
   final String id;
@@ -98,7 +106,10 @@ class OpenedRecording {
 
   /// This vault's, and a photo from the capture keys: [data] is its JPEG.
   final bool photo;
-  const OpenedRecording(this.data, this.ext, this.startedAt, this.duration, this.complete)
+
+  /// So much of the sound is missing.
+  final Duration soundMissing;
+  const OpenedRecording(this.data, this.ext, this.startedAt, this.duration, this.complete, {this.soundMissing = Duration.zero})
       : empty = false,
         video = false,
         photo = false;
@@ -108,6 +119,7 @@ class OpenedRecording {
         complete = true,
         empty = false,
         video = false,
+        soundMissing = Duration.zero,
         photo = true;
   OpenedRecording.empty({this.video = false})
       : data = Uint8List(0),
@@ -116,6 +128,7 @@ class OpenedRecording {
         duration = Duration.zero,
         complete = false,
         photo = false,
+        soundMissing = Duration.zero,
         empty = !video;
 }
 
@@ -259,6 +272,7 @@ class VaultRecorder {
       DateTime.fromMillisecondsSinceEpoch((m['startedAt'] as num).toInt()),
       Duration(milliseconds: (m['durationMs'] as num).toInt()),
       m['complete'] == true,
+      soundMissing: Duration(milliseconds: (m['soundMissingMs'] as num?)?.toInt() ?? 0),
     );
   }
 
@@ -277,6 +291,7 @@ class VaultRecorder {
       m['complete'] == true,
       part: (m['part'] as num?)?.toInt() ?? 1,
       raw: m['raw'] == true,
+      soundMissing: Duration(milliseconds: (m['soundMissingMs'] as num?)?.toInt() ?? 0),
     );
   }
 

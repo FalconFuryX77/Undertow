@@ -643,7 +643,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     setState(() => _stopping = true);
     _tick?.cancel();
     final replacing = _goesOn && _wasFull ? _overwriting : null;
-    final ({String id, List<String> ids, Duration duration, Duration stalled, String? error})? r;
+    final ({String id, List<String> ids, Duration duration, Duration stalled, Duration soundMissing, String? error})? r;
     try {
       r = await VaultCamera.stopVideo();
     } catch (e) {
@@ -665,14 +665,17 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     }
     // The next one can begin while this one moves in.
     _say(Tx.savingTheVideoToTheVault);
+    final silent = secondsMissing(r?.soundMissing ?? Duration.zero);
+    void end(String text, {required bool error}) =>
+        _say(silent == null ? text : '$text ${Tx.soundMissingX(silent)}', error: error || silent != null);
     try {
       final before = _movedMeanwhile;
       if (!_byItself) _overwriting?.ids.addAll(r?.ids ?? const []);
       final moved = await _moveIn(replacing);
       final (text, isError) = _whatBecameOf(r?.ids ?? const [], r?.error, r?.stalled ?? Duration.zero, before + moved);
-      _say(text, error: isError);
+      end(text, error: isError);
     } catch (e) {
-      _say(Tx.theVideoWasnTMovedIn, error: true);
+      end(Tx.theVideoWasnTMovedIn, error: true);
     }
     _saved();
   }

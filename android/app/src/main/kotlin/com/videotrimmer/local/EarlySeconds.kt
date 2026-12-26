@@ -43,6 +43,15 @@ class EarlySeconds(private val keepUs: Long, private val maxBytes: Long = MAX_BY
     @Volatile var lengthUs = 0L
         private set
 
+    /** When the video begins that was made of it: with its first picture. */
+    private var beganUs = Long.MIN_VALUE
+
+    /**
+     * Whether [s] is sound from before that. It may have waited for its
+     * encoder until now, but is older than what was to be kept.
+     */
+    fun tooOld(s: Sample): Boolean = !s.video && s.ptsUs < beganUs
+
     fun add(s: Sample) {
         samples.add(s)
         bytes += s.data.size
@@ -76,7 +85,12 @@ class EarlySeconds(private val keepUs: Long, private val maxBytes: Long = MAX_BY
     /** All of it, in order, for a video that begins with it: the first picture stands on its own. Empty afterwards. */
     fun take(): List<Sample> {
         val from = samples.firstOrNull { it.video && it.key }?.ptsUs
-        if (from == null) wipe() else dropBefore(from)
+        if (from == null) {
+            wipe()
+        } else {
+            dropBefore(from)
+            beganUs = from
+        }
         val all = samples.toList()
         samples.clear()
         bytes = 0

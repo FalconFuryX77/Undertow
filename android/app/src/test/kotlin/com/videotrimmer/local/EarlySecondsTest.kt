@@ -2,6 +2,7 @@ package com.videotrimmer.local
 
 import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +78,19 @@ class EarlySecondsTest {
         assertTrue(first!!.key)
         assertEquals(all.filter { it.ptsUs >= first!!.ptsUs }, written)
         assertTrue(all.wiped() && e.empty)
+    }
+
+    @Test
+    fun `sound that comes late, from before the first picture, is not for the video`() {
+        val e = EarlySeconds(2_000_000)
+        fun sound(us: Long) = Sample(false, true, us, ByteArray(4), 0)
+        e.run(6)
+        assertFalse("nothing has begun", e.tooOld(sound(0)))
+        val first = e.take().first { it.video }
+        assertTrue(first.ptsUs > 0)
+        assertTrue(e.tooOld(sound(first.ptsUs - 1)))
+        assertFalse(e.tooOld(sound(first.ptsUs)))
+        assertFalse("a picture never is", e.tooOld(Sample(true, false, first.ptsUs - 1, ByteArray(4), 0)))
     }
 
     @Test

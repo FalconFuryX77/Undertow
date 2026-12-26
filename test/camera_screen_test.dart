@@ -142,7 +142,8 @@ void main() {
   var early = false;
   Map<String, Object?> status = const {};
 
-  /// The files of the video that ends next.
+  /// What else is said of the video that ends next, and its files.
+  Map<String, Object?> ends = const {};
   List<String> videoIds = const ['v1'];
   String? earlyOff;
   var picture = true;
@@ -183,6 +184,7 @@ void main() {
     early = false;
     status = const {};
     videoIds = const ['v1'];
+    ends = const {};
     earlyOff = null;
     picture = true;
     missing = {};
@@ -242,7 +244,7 @@ void main() {
           return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1, ...status};
         case 'stopVideo':
           await stopping?.future;
-          return {'id': videoIds.first, 'ids': videoIds, 'durationMs': 5000};
+          return {'id': videoIds.first, 'ids': videoIds, 'durationMs': 5000, ...ends};
         case 'flash':
           return (call.arguments as Map)['mode'];
         case 'brightness':
@@ -611,6 +613,23 @@ void main() {
       await until(t, () => find.text(said).evaluate().isNotEmpty);
       expect(find.textContaining('ENOSPC'), findsNothing);
       expect(find.textContaining('something else'), findsNothing);
+    }
+    await done(t);
+  });
+
+  testWidgets('sound that is missing from a video is said at its end, whatever became of it', (t) async {
+    await show(t);
+    for (final (ms, says, waits) in [(3240, true, false), (3240, true, true), (99, false, false), (0, false, true)]) {
+      ends = {'soundMissingMs': ms};
+      vault.waits = waits ? {'v1'} : null;
+      await t.tap(key('camera-video'));
+      await until(t, () => there('camera-timer'));
+      await stop(t);
+      await until(t, () => find.textContaining(waits ? Tx.noRoomItWaits : Tx.videoSavedToTheVault).evaluate().isNotEmpty, 'it says what became of it');
+      expect(find.textContaining(Tx.soundMissingX('3.2')), says ? findsOneWidget : findsNothing, reason: '$ms ms');
+      expect(find.textContaining('sound are missing'), says ? findsOneWidget : findsNothing, reason: '$ms ms');
+      await t.pump(const Duration(seconds: 10));
+      await settle(t);
     }
     await done(t);
   });

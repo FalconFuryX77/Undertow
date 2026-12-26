@@ -22,6 +22,7 @@ import 'package:gesture_unlock/screens/recorder_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
@@ -42,9 +43,17 @@ class Recorder extends FakeRecorder {
   String? recordingKey;
   final List<String> asked = [];
 
+  /// What it has recorded once it is told to stop.
+  Staged? recorded;
+
   @override
   Future<Object?> handle(MethodCall call) async {
     asked.add(call.method);
+    if (call.method == 'stop' && recorded != null) {
+      staged['s'] = recorded!;
+      sounds.add('s');
+      recordingKey = null;
+    }
     if (call.method != 'status' || recordingKey == null) return super.handle(call);
     return {'armed': false, 'recording': true, 'startedAt': 0, 'triggers': 0, 'recordingKey': recordingKey};
   }
@@ -252,6 +261,19 @@ void main() {
     await until(t, () => find.text('REC').evaluate().isNotEmpty, 'it records');
     await onlyInFront(t);
     expect(rec.asked, isNot(contains('stop')));
+    await end(t);
+  });
+
+  testWidgets('and at its end it is said how much of it is missing', (t) async {
+    await show(t, const RecorderScreen());
+    rec.recordingKey = await by(t, () => RecordingKeys.id(service.session!), 'the key is known');
+    rec.recorded = Staged(await by(t, () => RecordingKeys.publicKey(service.session!), 'the key'), noise(5000, 1), {'soundMissingMs': 7450});
+    await until(t, () => find.text('REC').evaluate().isNotEmpty, 'it records');
+    await t.tap(find.byKey(const Key('rec-button')));
+    await until(t, () => find.textContaining(Tx.savedToTheVault).evaluate().isNotEmpty, 'it is in the vault');
+    expect(find.text('${Tx.savedToTheVault} ${Tx.soundMissingX('7.5')}'), findsOneWidget);
+    unlock.lockVault();
+    await until(t, () => !service.isUnlocked, 'the vault locked');
     await end(t);
   });
 

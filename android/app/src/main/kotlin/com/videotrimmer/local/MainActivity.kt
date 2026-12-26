@@ -789,6 +789,7 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to rec.startedAtMs,
                                 "durationMs" to rec.durationMs,
                                 "complete" to rec.complete,
+                                "soundMissingMs" to rec.missingUs / 1000,
                             )
                         }
                     } finally {
@@ -861,6 +862,7 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to ex.scan.startedAtMs,
                                 "durationMs" to ex.scan.durationMs,
                                 "complete" to ex.scan.complete,
+                                "soundMissingMs" to ex.scan.missingUs / 1000,
                                 "part" to ex.scan.part,
                                 "width" to (v?.a ?: 0),
                                 "height" to (v?.b ?: 0),

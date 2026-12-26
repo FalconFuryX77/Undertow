@@ -126,6 +126,8 @@ movingTheVideoIntoTheVault: Moving the video into the vault…
 phoneIsHotX: The phone is getting hot. "{0}" would keep it cooler.
 phoneIsHot: The phone is getting hot.
 storageTooSlowX: The phone's storage was too slow: about {0} s of picture are missing.
+soundMissingX: About {0} s of the sound are missing.
+xOfSoundMissing: {0} s of sound missing
 photoSavedVideoGoesOn: Photo saved to the vault. The video goes on.
 photoNotTakenVideoGoesOn: The photo wasn't taken: {0}. The video goes on.
 rawPhotoMissing: The raw photo is missing: {0}

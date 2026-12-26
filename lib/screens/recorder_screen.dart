@@ -109,7 +109,9 @@ class _RecorderScreenState extends State<RecorderScreen> {
       if (!mounted) return;
       final vault = context.read<VaultProvider>();
       final moved = await vault.importRecordings(startedHere: true);
-      _say(moved > 0 ? Tx.savedToTheVault : Tx.stoppedTheRecordingWillAppearIn);
+      final text = moved > 0 ? Tx.savedToTheVault : Tx.stoppedTheRecordingWillAppearIn;
+      final silent = secondsMissing(vault.soundMissing);
+      _say(silent == null ? text : '$text ${Tx.soundMissingX(silent)}', error: silent != null);
     } catch (e) {
       _say('Could not save the recording: $e', error: true);
     } finally {
