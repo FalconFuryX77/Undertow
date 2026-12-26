@@ -273,6 +273,22 @@ class VaultProvider extends ChangeNotifier {
   /// The phone's free storage, in bytes (null: not known).
   Future<int?> phoneFree() async => _vault.crypto.phoneFree?.call();
 
+  /// Whether a photo of up to [bytes] can be kept, looked at before it is
+  /// taken: by the phone, where it can wait in any case, or else by the
+  /// vault, in the room it has. The phone is asked first, as that takes no
+  /// time. If it can't be told, the photo is taken.
+  Future<bool> hasRoomForPhoto(int bytes) async {
+    try {
+      final free = await phoneFree();
+      if (free == null || free >= bytes) return true;
+      final now = await roomNow();
+      return now == null || now.room.fits(bytes, now.phoneFree);
+    } catch (e) {
+      debugPrint('room for a photo not known: $e');
+      return true;
+    }
+  }
+
   /// The vault may have more room now: what waits for it tries again. By
   /// itself after every change in the vault (something was deleted, or is
   /// now only in the backup); called when storage was added.
@@ -552,9 +568,14 @@ class VaultProvider extends ChangeNotifier {
 
   /// Stores a photo from the in-vault camera, metadata and all. Null: the
   /// vault has no room for it, and it waits like a recording
-  /// ([waitingForRoom]) rather than be lost.
-  Future<VaultItem?> importPhoto(Uint8List jpeg) async {
-    final session = _vault.session;
+  /// ([waitingForRoom]) rather than be lost. Throws if that isn't possible
+  /// either: then it is lost ([hasRoomForPhoto] is asked before).
+  ///
+  /// [takenIn] and [key]: the vault that was open when it was taken, and its
+  /// public recording key. If that one has locked since, the photo is kept
+  /// encrypted to it, and moves in at its next unlock.
+  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key}) async {
+    final session = takenIn ?? _vault.session;
     if (session == null) return null;
     final now = DateTime.now();
     final item = VaultItem(
@@ -568,8 +589,14 @@ class VaultProvider extends ChangeNotifier {
       tags: const ['camera'],
     );
     try {
+      if (!session.isOpen) throw StateError('locked');
       await _vault.whileBusy(() => session.importBytes(jpeg, item));
     } catch (e) {
+      if (!session.isOpen) {
+        if (key == null) rethrow;
+        await VaultRecorder.keepPhoto(key, jpeg, now);
+        return null;
+      }
       // The vault is full, or the phone has too little storage for the vault
       // to grow by a step. The photo alone may still fit there.
       if (e is! NeedsMoreShellsException && !phoneIsFull(e)) rethrow;

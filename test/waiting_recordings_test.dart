@@ -67,6 +67,9 @@ class FakeRecorder {
   /// The storage can't be read just now.
   bool failOpen = false;
 
+  /// The phone has no room for another file.
+  bool full = false;
+
   /// Files whose owner can't be told from outside: of version 2.1.0...
   final Set<String> old = {};
 
@@ -117,6 +120,7 @@ class FakeRecorder {
         _open[h] = (s, given + n);
         return Uint8List.sublistView(s.data, given, given + n);
       case 'keepPhoto':
+        if (full) throw PlatformException(code: 'bulk', message: 'write failed: ENOSPC (No space left on device)');
         final id = 'photo${staged.length}';
         staged[id] = Staged(Uint8List.fromList(a['key'] as Uint8List), Uint8List.fromList(a['jpeg'] as Uint8List), const {}, photo: true);
         return id;
@@ -138,6 +142,10 @@ void main() {
   late VaultProvider provider;
   late FakeRecorder rec;
   int? phoneFree;
+
+  /// Instead, a phone with so much free, less with all the vault takes.
+  int? phoneSize;
+  int used() => tmp.listSync(recursive: true).whereType<File>().fold(0, (n, f) => n + f.lengthSync());
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   /// The app starts: nothing but what is on the storage is left of before.
@@ -145,7 +153,7 @@ void main() {
     vault = VaultService(
       crypto: VaultCrypto(
         bulk: bulk,
-        phoneFree: () async => phoneFree,
+        phoneFree: () async => phoneSize == null ? phoneFree : phoneSize! - used(),
         binding: FixedDeviceBinding(),
         pinParams: KdfParams.testing,
         growChunks: 4,
@@ -162,7 +170,7 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('waiting_recordings');
     host = FolderShellHost(Directory('${tmp.path}/shells'));
     rec = FakeRecorder();
-    phoneFree = null;
+    phoneFree = phoneSize = null;
     VaultRecorder.debugAvailable = true;
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     start();
@@ -492,6 +500,30 @@ void main() {
     expect(await provider.importPhoto(jpeg), isNotNull, reason: 'with room it goes straight in');
   });
 
+  for (final when in ['before it is stored', 'while it is stored']) {
+    test('a photo is not lost when the vault locks $when: it waits, sealed to the vault it was taken in', () async {
+      final takenIn = session(), pub = await key();
+      final jpeg = noise(700000, 24);
+      Future<Object?>? storing;
+      if (when == 'while it is stored') {
+        storing = provider.importPhoto(jpeg, takenIn: takenIn, key: pub);
+        await Future<void>.delayed(Duration.zero);
+      }
+      await vault.lock();
+      storing ??= provider.importPhoto(jpeg, takenIn: takenIn, key: pub);
+      final stored = await storing;
+      await vault.unlockWithPin(pb(pin));
+      if (stored == null) {
+        expect(rec.staged.values.single.data, jpeg);
+        expect(listEquals(rec.staged.values.single.pub, pub), isTrue);
+        expect(await provider.importRecordings(), 1);
+      }
+      final e = session().entries.single;
+      expect(await session().readAll(e), jpeg);
+      expect(rec.staged, isEmpty);
+    });
+  }
+
   for (final foundOut in ['beforehand', 'while it grows']) {
     test('a photo is not lost either when the phone is too full for the vault to grow, found out $foundOut', () async {
       await restart(bulk: foundOut == 'beforehand' ? null : const FullDisk());
@@ -513,30 +545,89 @@ void main() {
     });
   }
 
+  group('a photo is only taken if something can hold it:', () {
+    const most = 700000;
+    setUp(() async {
+      // Two of its blocks stay free: enough for the small photo only.
+      final free = (await session().room()).free;
+      await put('fill', free - 2 * ContainerLayout.chunkPayload - 100);
+    });
+
+    test('the phone, where it can wait', () async {
+      phoneFree = most;
+      expect(await provider.hasRoomForPhoto(most), isTrue);
+      expect(await provider.importPhoto(noise(most, 30)), isNull);
+      expect(rec.staged, hasLength(1));
+    });
+
+    test('or the vault, though the phone has nothing left', () async {
+      phoneFree = 0;
+      expect(await provider.hasRoomForPhoto(100000), isTrue);
+      rec.full = true;
+      expect(await provider.importPhoto(noise(100000, 31)), isNotNull);
+    });
+
+    test('with neither, none', () async {
+      phoneFree = 0;
+      expect(await provider.hasRoomForPhoto(most), isFalse);
+      phoneFree = most - 1;
+      expect(await provider.hasRoomForPhoto(most), isFalse, reason: 'a part of it is of no use');
+    });
+
+    test('where it is not known, it is taken', () async {
+      phoneFree = null;
+      expect(await provider.hasRoomForPhoto(most), isTrue);
+    });
+
+    test('and if the phone fills up between the two, that is said, and nothing is left half done', () async {
+      phoneFree = most;
+      expect(await provider.hasRoomForPhoto(most), isTrue);
+      phoneFree = 0;
+      rec.full = true;
+      await expectLater(provider.importPhoto(noise(most, 32)), throwsA(predicate(phoneIsFull)));
+      expect(waits(), (0, 0), reason: 'nothing is said to wait that is not there');
+      expect(titles(), ['fill']);
+      rec.full = false;
+      phoneFree = most;
+      expect(await provider.importPhoto(noise(most, 33)), isNull);
+      expect(waits(), (1, most), reason: 'the next one is kept');
+    });
+  });
+
   test('where the phone is too full for a whole step, the vault grows by the largest part of one that fits', () async {
     // Whole steps are four chunks here, the smallest one.
     const chunk = 64 * 1024;
-    for (final has in [3, 1, 0, 200]) {
+    /// Fills the vault, then a photo with so many chunks free on the phone:
+    /// by how many the vault grew for it, or null: it waits.
+    Future<int?> grownWith(int has, int seed) async {
+      phoneSize = null;
       phoneFree = 200 * mb;
       final free = (await session().room()).free;
-      if (free > 0) await put('fill$has', free);
-      phoneFree = VaultRoom.spareBytes + has * chunk;
+      if (free > 0) await put('fill$seed', free);
+      phoneSize = used() + VaultRoom.spareBytes + has * chunk;
       final before = await session().capacityBytes;
-      // One chunk more than is there with what is kept for the index.
-      final photo = noise((3 + 1) * chunk - 5000, has);
+      final photo = noise(4 * chunk - 5000, seed);
       final item = await provider.importPhoto(photo);
       final grown = (await session().capacityBytes - before) ~/ chunk;
-      if (has == 0) {
-        expect((item, grown), (null, 0));
+      if (item == null) {
+        expect(grown, lessThanOrEqualTo(has));
         expect(rec.staged.values.single.data, photo, reason: 'kept');
         rec.staged.clear();
-        continue;
+        return null;
       }
-      expect(item, isNotNull, reason: 'with $has free');
-      expect(await session().readAll(session().entryById(item!.id)!), photo);
-      expect(grown, greaterThan(0));
-      if (has == 200) expect(grown % 4, 0, reason: 'whole steps where there is room for them');
+      expect(await session().readAll(session().entryById(item.id)!), photo);
+      return grown;
     }
+
+    var has = 0;
+    int? grown;
+    while ((grown = await grownWith(has, has)) == null) {
+      has++;
+      expect(has, lessThan(4), reason: 'less than a whole step was enough');
+    }
+    expect(has, greaterThan(0));
+    expect(grown, has, reason: 'by what there was, no more');
+    expect((await grownWith(200, 200))! % 4, 0, reason: 'whole steps where there is room for them');
   });
 
   test('nor is a video opened for nothing while the phone is too full; it waits', () async {

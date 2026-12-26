@@ -237,6 +237,14 @@ void main() {
     expect(asked.last, containsPair('raw', false));
   });
 
+  test('what a photo can take at most, before it is taken', () {
+    const little = 1024 * 1024;
+    // The same numbers as in CameraPlanTest.kt: both sides count alike.
+    expect(photoBytes((width: 1280, height: 720)), 1382400 + little);
+    expect(photoBytes((width: 4080, height: 3060)), 18727200 + little);
+    expect(photoBytes((width: 16320, height: 12240)), 64 * 1024 * 1024 + little);
+  });
+
   test('a camera that says nothing of what it offers offers nothing', () async {
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'),
         (call) async => {'textureId': 1, 'width': 640, 'height': 480, 'front': false, 'video': true});

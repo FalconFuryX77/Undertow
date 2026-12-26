@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../vault/vault_container.dart';
 
 /// What the vault's owner chose for the vault's camera and the capture
@@ -83,3 +85,8 @@ class CameraQuality {
   @override
   int get hashCode => Object.hash(video, photo, raw, tenBit, lessProcessed);
 }
+
+/// The most a photo of this [size] can take, kept outside the vault: a JPEG
+/// is never larger than the same picture not packed at all, nor than the
+/// largest that is kept there. (RecordingRoom in CameraPlan.kt has the same.)
+int photoBytes(({int width, int height}) size) => min(size.width * size.height * 3 ~/ 2, 64 * 1024 * 1024) + 1024 * 1024;
