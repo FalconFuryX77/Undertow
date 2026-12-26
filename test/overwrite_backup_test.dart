@@ -16,6 +16,7 @@ import 'package:gesture_unlock/sync/vault_sync.dart';
 import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
+import 'package:gesture_unlock/vault/shells/piece_sizes.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:sync_core/sync_core.dart';
@@ -32,13 +33,16 @@ final DateTime opened = DateTime(2026, 12, 26, 12);
 
 class _Previews implements PreviewMaker {
   bool wifi = true;
+
+  /// Of its small copies; null: a few bytes.
+  int? bytes;
   @override
   bool wants(IndexEntry e) => e.fileKey != null;
   @override
   Future<bool> unmetered() async => wifi;
   @override
   Future<Preview?> make(VaultSession session, IndexEntry e) async {
-    final small = Uint8List.fromList(utf8.encode('small copy of ${e.item.id}'));
+    final small = bytes == null ? Uint8List.fromList(utf8.encode('small copy of ${e.item.id}')) : noise(bytes!, 9);
     return Preview(MemorySyncSource(small), small.length, e.item.mimeType, () async {});
   }
 }
@@ -148,6 +152,11 @@ void main() {
     );
     return data;
   }
+
+  VaultItem note(String id, int bytes) => VaultItem(
+        id: id, title: id, category: ItemKind.document, mimeType: 'application/octet-stream', fileSizeBytes: bytes, //
+        createdAt: opened, updatedAt: opened,
+      );
 
   /// What the server stored, as files.
   Iterable<File> blobs() => Directory('${serverData.path}/blobs').listSync(recursive: true).whereType<File>();
@@ -264,6 +273,35 @@ void main() {
     await sync.leaveThere(s, s.entryById('v')!, (title) => {'k': title});
     expect(s.entryById('v')!.isReleased, isTrue);
     expect(s.extras['k'], 'v.x');
+    await s.close();
+  });
+
+  test('with no room left even for its small copy, a photo leaves without one', () async {
+    crypto = VaultCrypto(
+      minPinLength: 1,
+      binding: FixedDeviceBinding(),
+      pinParams: KdfParams.testing,
+      growChunks: 4,
+      pieceSizes: PieceSizes(capBytes: 6 * mb),
+    );
+    final (sync, s, _) = await connected();
+    await put(s, 'photo', daysOld: 9, mime: 'image/jpeg');
+    await put(s, 'only here', daysOld: 5, seed: 2);
+    await sync.backupAll(s);
+    // (What is backed up by hand from here on: the third isn't.)
+    await s.putExtra('sync.auto', false);
+    await put(s, 'never sent', daysOld: 10, seed: 3);
+    final left = await s.roomLeft();
+    await s.importBytes(noise(left, 4), note('fills it', left));
+    expect(await s.roomLeft(), 0);
+    // (Larger than what the vault keeps free for its index.)
+    previews.bytes = 500000;
+
+    expect(await replace(sync, s), isTrue);
+    expect(s.entryById('photo')!.isReleased, isTrue, reason: 'what the backup has goes first');
+    expect(s.entryById('photo')!.released!.previewKey, isNull);
+    expect(s.entryById('never sent'), isNotNull);
+    expect(Overwrite.log(s).map((r) => r.kept), [Kept.inBackupUnchecked]);
     await s.close();
   });
 

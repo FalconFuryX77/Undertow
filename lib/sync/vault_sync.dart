@@ -1027,13 +1027,21 @@ class VaultSync implements BackupOfItems {
           return b;
         });
       }
-      await s.release(
-        id,
-        ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
-        macKey: keys.id,
-        preview: kept,
-        extras: () => note(e.item.title),
-      );
+      Future<void> leave(KeptCopy? copy) => s.release(
+            id,
+            ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
+            macKey: keys.id,
+            preview: copy,
+            extras: () => note(e.item.title),
+          );
+      try {
+        await leave(kept);
+      } catch (e) {
+        if (kept == null || !s.isOpen || (e is! NeedsMoreShellsException && !phoneIsFull(e))) rethrow;
+        // Not even the small copy fits. Without one, rather than that
+        // something the backup hasn't got is lost in its stead.
+        await leave(null);
+      }
     } finally {
       await p?.close();
     }
