@@ -226,9 +226,21 @@ after forcing an unlock of the phone itself, with time and tools.
   before anything of it is drawn: Android says how long the app was away
   before the app may draw. Until then the keys stay in the memory of the
   sleeping phone, for hours if need be, and an attacker who can read that
-  memory gets them. One gap is still there, by the code: if the phone falls
-  asleep in the moment a PIN is being checked, and the app is back on screen
-  before that check has ended, the vault opens, however long that was.
+  memory gets them.
+  A PIN that is being checked meanwhile, which takes about a second, opens
+  nothing if the app was left at all (switch on), or was away for its time
+  (switch off), also if it is back on screen before the check has ended. It
+  has to be typed again and does not count as wrong. What a PIN does besides
+  opening it still does: the duress PIN erases, the stop code stops the
+  upload, a wrong one is counted. Whichever it was, the same is seen and
+  felt: the cover, no vibration, and the app starts again. (A right one may
+  take a moment longer. During a restore the app does not start again, except
+  after the duress PIN.) One gap is left, by the code: if in that second,
+  with the cover over a restore, the vault locks for another reason (a hard
+  shake; or, with the app away, the restore ending or Android no longer
+  keeping the app running), the process ends without waiting for the check.
+  A duress PIN or stop code just typed may then do nothing, and a wrong PIN
+  is not counted.
   Tested on a computer, where the test plays Android's part, and on an
   emulator (Android 16), also with the app frozen by Android. Not tried: a
   phone that has really slept, which an emulator doesn't do.

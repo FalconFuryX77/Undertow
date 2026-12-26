@@ -32,6 +32,9 @@ class UnlockProvider extends ChangeNotifier {
   /// Replaced in tests.
   final Future<void> Function() _afterLock;
 
+  /// The phone vibrates. Replaced in tests.
+  final void Function(List<int> pattern) _vibrate;
+
   AccessState state = AccessState.locked;
 
   InstallState _vaultState = InstallState.none;
@@ -78,9 +81,11 @@ class UnlockProvider extends ChangeNotifier {
     AuthService? authService,
     Future<void> Function()? afterLock,
     KeepRunning? keepRunning,
+    void Function(List<int> pattern)? vibrate,
   }) : _vault = vaultService,
        _keep = keepRunning ?? KeepRunning(),
        _afterLock = afterLock ?? SecurityChannelService.endProcessAfterLock,
+       _vibrate = vibrate ?? _vibratePhone,
        _shake = shakeDetector ?? ShakeDetector(),
        _authService = authService ?? AuthService() {
     _lockedSub = _vault.onLocked.listen((_) {
@@ -156,8 +161,18 @@ class UnlockProvider extends ChangeNotifier {
 
   Timer? _suppressedPauseTimer;
 
+  /// The app was left since the PIN being checked was typed, in a way that
+  /// would have locked an open vault.
+  bool _leftMeanwhile = false;
+
+  /// The check of a PIN was cut short: nothing opens, also if the app is back
+  /// by then ([_endCheck]). The second part: it was away already as the check
+  /// began, or left for a system screen that has been answered since.
+  bool get _cutShort => _leftMeanwhile || (_backgrounded && _shouldLockInBackground);
+
   void onAppPaused() {
     _backgrounded = true;
+    if (_shouldLockInBackground) _leftMeanwhile = true;
     if (_endWhenLeft) _endNowLeft();
     final limit = _awayLimit = _limitWhenLeft();
     if (_shouldLockInBackground || _covered) {
@@ -191,6 +206,8 @@ class UnlockProvider extends ChangeNotifier {
   void onAppReturning(Duration away) {
     final limit = _awayLimit;
     if (limit == null || away < limit) return;
+    // Nothing holds the limit off for a PIN still being checked.
+    _leftMeanwhile = true;
     if (state != AccessState.open || _awayLimitHeldOff) return;
     _lockOrCover();
     // At once: onLocked comes some steps later.
@@ -294,6 +311,7 @@ class UnlockProvider extends ChangeNotifier {
     if (!_covered) return;
     await SecurityChannelService.setVaultOpen(true);
     if (!_covered) return;
+    if (_cutShort) return SecurityChannelService.setVaultOpen(false); // left just now
     _covered = _coverUp = false;
     state = AccessState.open;
     _vibrateSuccess();
@@ -375,6 +393,7 @@ class UnlockProvider extends ChangeNotifier {
     // several guesses in flight at once.
     keystoreTrouble = false;
     state = AccessState.authenticating;
+    _leftMeanwhile = _ending = false;
     notifyListeners();
     // A lockout may have started since this was read last (PINs refused
     // inside the vault count too); honour it before checking anything.
@@ -398,26 +417,22 @@ class UnlockProvider extends ChangeNotifier {
         final opens = _covered || _endWhenLeft ? await _vault.whatOpens(pin) : null;
         // The restore may have ended, and its vault locked: then that
         // vault's PIN is tried as at any lock screen.
-        if (opens != null && opens != PinOpens.nothing && !(_endWhenLeft && opens == PinOpens.thisVault)) {
-          return await _openUnderCover(opens);
+        if (opens != null &&
+            opens != PinOpens.nothing &&
+            (_cutShort || !(_endWhenLeft && opens == PinOpens.thisVault))) {
+          return await _endCheck(() => _openUnderCover(opens));
         }
         session = opens == PinOpens.nothing ? null : await _vault.unlockWithPin(pin);
       } finally {
         CryptoPrimitives.wipe(pin);
       }
       if (session != null) {
-        if (_backgrounded && _shouldLockInBackground) {
-          // The app was sent to the background while the PIN was being
-          // checked. Don't leave a vault open behind the user's back.
-          await _vault.lock();
-          state = AccessState.locked;
-          notifyListeners();
-          unawaited(_endAfterLock(Future.value()));
-          return false;
-        }
-        shortPinSuggested = short;
-        await _onSuccessfulUnlock();
-        return true;
+        await _authService.recordSuccess();
+        return await _endCheck(() async {
+          shortPinSuggested = short;
+          _onSuccessfulUnlock();
+          return true;
+        });
       }
     } on PhoneErasedException {
       // The duress PIN (Stage 4d): everything was erased. No failed attempt
@@ -425,26 +440,63 @@ class UnlockProvider extends ChangeNotifier {
       // vibration: the app goes back to its cover the way it does at every
       // lock, and its process ends.
       _onErased();
-      return false;
+      return _endCheck(() async => false);
     } on KeystoreUnavailableException {
       // Not a wrong PIN: the phone's keystore failed. Counting it would let
       // a flaky keystore lock the owner out of a vault it can't even test.
       keystoreTrouble = true;
-      state = AccessState.locked;
-      notifyListeners();
-      return false;
+      return _endCheck(() async {
+        state = AccessState.locked;
+        notifyListeners();
+        return false;
+      });
     } catch (_) {
       // Anything else (a damaged or missing vault file) counts as a failed
       // attempt, as before.
     }
     try {
-      await _onFailedAttempt();
+      _failedAttempts = await _authService.recordFailure();
+    } catch (_) {
+      await _endCheck(_notOpened);
+      rethrow;
+    }
+    return _endCheck(_onFailedAttempt, wrong: true);
+  }
+
+  /// The one way out of a check, once the PIN has done what it does whether
+  /// the app was left or not: a duress PIN has erased, a [wrong] one is
+  /// counted. [show] is the rest: what is seen and felt of it. Cut short,
+  /// every PIN ends alike instead, with nothing of the kind, or whoever
+  /// looks on could tell a right one from a wrong one.
+  Future<bool> _endCheck(Future<bool> Function() show, {bool wrong = false}) async {
+    // Nothing is waited for between this and an open vault.
+    if (!_cutShort) return show();
+    int? lockout;
+    try {
+      if (wrong && _failedAttempts >= maxFailedAttempts) {
+        // Kept before the process ends, as in [registerRefusedPin].
+        lockout = await _authService.beginLockout();
+        _failedAttempts = 0;
+        await _authService.setFailedAttempts(0);
+      }
     } finally {
-      if (state == AccessState.authenticating) {
+      if (lockout != null) {
+        _startLockoutCountdown(lockout);
+      } else if (state == AccessState.authenticating) {
         state = AccessState.locked;
         notifyListeners();
       }
-      if (_endWhenLeft && _backgrounded) _endNowLeft();
+      // The cover over a restore stays, and the restore goes on. Otherwise
+      // what the PIN has opened closes, and the process ends: under the cover
+      // only once the app is left ([_endWhenLeft]).
+      if (!_covered && !_ending) {
+        final ends = _backgrounded || !_endWhenLeft;
+        if (ends) {
+          _endWhenLeft = false;
+          clearVaultFromScreen(); // as a vault that locks does
+        }
+        unawaited(_endAfterLock(_vault.lock(), endProcess: ends));
+      }
     }
     return false;
   }
@@ -462,16 +514,13 @@ class UnlockProvider extends ChangeNotifier {
         _endWhenLeft = false;
         await _endAfterLock(_vault.lock(), askPin: true);
       }
-    } else if (_covered && !(_backgrounded && _shouldLockInBackground)) {
+    } else if (_covered) {
       await _uncover();
+      if (state == AccessState.open) return true;
     }
-    // Otherwise the app was left while the PIN was checked, and the cover
-    // stays; or a panic lock came, and nothing opens.
-    if (state == AccessState.authenticating) {
-      state = AccessState.locked;
-      notifyListeners();
-    }
-    return state == AccessState.open;
+    // Otherwise a panic lock came, or the app was left just now: nothing
+    // opens.
+    return _endCheck(_notOpened);
   }
 
   // ─── Erasing (Stage 4d) ──────────────────────────────────
@@ -506,9 +555,7 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── Unlock Success / Failure ────────────────────────────
 
-  Future<void> _onSuccessfulUnlock({bool announce = true}) async {
-    await _authService.recordSuccess();
-    if (_covered) return; // left meanwhile, with a restore running into it
+  void _onSuccessfulUnlock({bool announce = true}) {
     state = AccessState.open;
     _coverUp = _endWhenLeft = false;
     _vibrateSuccess();
@@ -542,22 +589,36 @@ class UnlockProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _onFailedAttempt() async {
-    _failedAttempts = await _authService.recordFailure();
-    _vibrateError();
+  /// A wrong PIN, counted by now.
+  Future<bool> _onFailedAttempt() async {
+    try {
+      _vibrateError();
 
-    if (_failedAttempts >= maxFailedAttempts) {
-      final seconds = await _authService.beginLockout();
-      _startLockoutCountdown(seconds);
-    } else {
-      state = AccessState.failed;
-      notifyListeners();
-      await Future.delayed(const Duration(milliseconds: 2000));
-      if (state == AccessState.failed) {
-        state = AccessState.locked;
+      if (_failedAttempts >= maxFailedAttempts) {
+        final seconds = await _authService.beginLockout();
+        _startLockoutCountdown(seconds);
+      } else {
+        state = AccessState.failed;
         notifyListeners();
+        await Future.delayed(const Duration(milliseconds: 2000));
+        if (state == AccessState.failed) {
+          state = AccessState.locked;
+          notifyListeners();
+        }
       }
+    } finally {
+      await _notOpened();
     }
+    return false;
+  }
+
+  Future<bool> _notOpened() async {
+    if (state == AccessState.authenticating) {
+      state = AccessState.locked;
+      notifyListeners();
+    }
+    if (_endWhenLeft && _backgrounded) _endNowLeft();
+    return false;
   }
 
   // ─── Locking ─────────────────────────────────────────────
@@ -621,9 +682,14 @@ class UnlockProvider extends ChangeNotifier {
     if (wasOpen) return _endAfterLock(locking, endProcess: endProcess, askPin: askPin);
   }
 
+  /// The process ends, or will once the vault has closed: asked for since the
+  /// PIN being checked was typed. Not to be asked for twice.
+  bool _ending = false;
+
   /// [askPin]: the app comes back at the PIN screen, not at the cover. Said
   /// right before the end it belongs to, so that no other lock leads there.
   Future<void> _endAfterLock(Future<void> locking, {bool endProcess = true, bool askPin = false}) async {
+    if (endProcess) _ending = true;
     try {
       await locking;
     } catch (_) {}
@@ -725,8 +791,9 @@ class UnlockProvider extends ChangeNotifier {
     _vaultState = InstallState.setUp;
     _stateKnown = true;
     lockIfLeft();
+    await _authService.recordSuccess();
     if (_vault.isUnlocked && !_covered) {
-      await _onSuccessfulUnlock(announce: false);
+      _onSuccessfulUnlock(announce: false);
     } else {
       notifyListeners();
     }
@@ -734,26 +801,14 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── Haptics ─────────────────────────────────────────────
 
-  void _vibrateSuccess() async {
-    try {
-      if (await Vibration.hasVibrator()) {
-        Vibration.vibrate(pattern: [0, 60, 40, 80]);
-      }
-    } catch (_) {}
-  }
+  void _vibrateSuccess() => _vibrate(const [0, 60, 40, 80]);
+  void _vibrateError() => _vibrate(const [0, 80, 50, 80, 50, 80]);
+  void _vibratePanic() => _vibrate(const [0, 150, 80, 200]);
 
-  void _vibrateError() async {
+  static void _vibratePhone(List<int> pattern) async {
     try {
       if (await Vibration.hasVibrator()) {
-        Vibration.vibrate(pattern: [0, 80, 50, 80, 50, 80]);
-      }
-    } catch (_) {}
-  }
-
-  void _vibratePanic() async {
-    try {
-      if (await Vibration.hasVibrator()) {
-        Vibration.vibrate(pattern: [0, 150, 80, 200]);
+        Vibration.vibrate(pattern: pattern);
       }
     } catch (_) {}
   }

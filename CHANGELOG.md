@@ -24,6 +24,16 @@ Security-relevant changes are marked **security**.
   idle". With the switch off, an import, an export, a backup, or a recovery
   code being copied down (for ten minutes at most) still holds the lock off.
   A restore still gets the cover instead of a lock.
+- **security** A PIN takes about a second to check. If the app was left, or
+  the phone fell asleep, in that second, and the app was back before the
+  check had ended, the vault opened, however long that was. Now it opens
+  nothing if "Lock when I leave the app" is on, or if the app was away
+  longer than its time. The PIN has to be typed again; it does not count as
+  a wrong one. The duress PIN, the stop code and a wrong PIN do what they
+  always do, but the same is seen and felt after every PIN: no vibration, no
+  message, and the app starts again at the cover (during a restore the cover
+  just stays, except after the duress PIN). By their code, released versions
+  have the fault too: v2.0.0 to v3.2.1.
 - A message of the vault that was on screen at a lock slid out over the
   cover. It now goes at once.
 - **security** If the vault locked just after a sheet, a dialog or a screen

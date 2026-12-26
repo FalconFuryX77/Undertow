@@ -16,16 +16,19 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/cover_settings.dart';
+import 'package:gesture_unlock/cover/cover_settings_screen.dart';
 import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/main.dart' show SecretVaultApp;
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
+import 'package:gesture_unlock/screens/lock_screen.dart';
 import 'package:gesture_unlock/screens/note_editor_screen.dart';
 import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
@@ -34,13 +37,14 @@ import 'package:gesture_unlock/services/keep_running.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
+import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 
 import 'support/away.dart';
 import 'support/pins.dart';
 
-const pin = '48291357';
+const pin = '48291357', decoyPin = '11122233', duressPin = '99900011', stopCode = '55566677';
 const hour = Duration(hours: 1), threeMinutes = Duration(minutes: 3), moment = Duration(milliseconds: 1);
 
 /// Checks a PIN only once [hold] is completed.
@@ -55,6 +59,43 @@ class _HeldBinding extends FixedDeviceBinding {
       await h.future;
     }
     return super.chain(input, rounds);
+  }
+}
+
+/// Notes a PIN that opens a vault only once [hold] is completed: the last
+/// thing waited for before the vault is open. The first is whether there is a
+/// lockout, said once [first] is.
+class _HeldAuth extends AuthService {
+  Completer<void>? first, hold;
+  bool waiting = false;
+
+  /// A wrong PIN is counted, or a lockout kept, only once this is completed.
+  Completer<void>? count, lockout;
+  bool writing = false;
+  @override
+  Future<int> recordFailure() async {
+    writing = count != null;
+    await count?.future;
+    return super.recordFailure();
+  }
+
+  @override
+  Future<int> beginLockout() async {
+    writing = lockout != null;
+    await lockout?.future;
+    return super.beginLockout();
+  }
+
+  @override
+  Future<DateTime?> getLockoutEndTime() async {
+    await first?.future;
+    return super.getLockoutEndTime();
+  }
+
+  @override
+  Future<void> recordSuccess() async {
+    waiting = hold != null;
+    await hold?.future;
   }
 }
 
@@ -96,6 +137,7 @@ class _Picker extends FilePicker {
 void main() {
   late Directory tmp;
   late _HeldBinding keystore;
+  late _HeldAuth auth;
   late VaultService vault;
   late UnlockProvider unlock;
   late int processEnds;
@@ -104,7 +146,14 @@ void main() {
   /// The phone's clock, for the ten minutes a recovery code is held open.
   late DateTime clock;
 
-  setUp(() async {
+  /// Every state the lock was in.
+  final states = <AccessState>[];
+
+  /// Every vibration asked for.
+  final felt = <String>[];
+  final defaultErase = PhoneEraser.erase;
+
+  Future<void> newPhone() async {
     FlutterSecureStorage.setMockInitialValues({});
     tmp = await Directory.systemTemp.createTemp('left_and_asleep');
     vault = VaultService(
@@ -117,15 +166,22 @@ void main() {
     UnlockProvider.now = () => clock;
     unlock = UnlockProvider(
       vaultService: vault,
-      authService: AuthService(),
+      authService: auth = _HeldAuth(),
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
       afterLock: () async => processEnds++,
       keepRunning: _Keeps(() => keeps),
+      vibrate: (pattern) => felt.add('$pattern'),
     );
-  });
+    states.clear();
+    felt.clear();
+    unlock.addListener(() => states.add(unlock.state));
+  }
+
+  setUp(newPhone);
 
   tearDown(() async {
     UnlockProvider.now = DateTime.now;
+    PhoneEraser.erase = defaultErase;
     try {
       await tmp.delete(recursive: true);
     } catch (_) {} // Windows may still hold the vault file for a moment
@@ -167,7 +223,7 @@ void main() {
   /// What of the vault is there: its screens, and any dialog or message.
   /// [drawn]: only what is not under the cover.
   Set<Type> ofTheVault({bool drawn = false}) => {
-        for (final type in [VaultHomeScreen, SettingsScreen, NoteEditorScreen, AlertDialog, SnackBar])
+        for (final type in [VaultHomeScreen, SettingsScreen, NoteEditorScreen, LockScreen, AlertDialog, SnackBar])
           if (find.byType(type, skipOffstage: drawn).evaluate().isNotEmpty) type,
       };
 
@@ -598,6 +654,331 @@ void main() {
     await until(t, () => unlock.state == AccessState.open, 'the vault opens with the app away');
     expectOpen();
     await expectBackAtTheCover(t, await comeBack(t, hour));
+    await over(t);
+  });
+
+  // ─── Left while a PIN is checked, and back before the end ──
+  //
+  // On the lock screen itself. Nothing opens, and the PIN has to be typed
+  // again. What it does besides opening it does; but whatever PIN it was,
+  // nobody who looks on can tell it from another.
+
+  const wrongPin = '00000000';
+  late Uint8List stopTag;
+  late int realRecord;
+
+  /// [start], with a decoy, a duress PIN and a stop code, and [failed] wrong
+  /// PINs so far.
+  Future<void> startWithAll(WidgetTester t, {required bool lockWhenLeft, int failed = 0}) async {
+    // The lock screen's own tick at a wrong PIN.
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
+      if (c.method == 'HapticFeedback.vibrate') felt.add('${c.arguments}');
+      return null;
+    });
+    addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await start(t, lockWhenLeft: lockWhenLeft);
+    await t.runAsync(() async {
+      final s = (await vault.unlockWithPin(pb(pin)))!;
+      realRecord = s.recordIndex;
+      await s.createDecoy(pin: pb(decoyPin));
+      await s.setDuressPin(pb(duressPin));
+      stopTag = await s.stopTag(pb(stopCode));
+      await vault.lock();
+      await AuthService().setFailedAttempts(failed);
+    });
+    await settle(t, 5);
+  }
+
+  /// In by the cover's own way, and [typed].
+  Future<void> enter(WidgetTester t, String typed) async {
+    for (var i = 0; i < 3; i++) {
+      await t.tap(find.byKey(const Key('cover-title')).hitTestable());
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await settle(t, 20);
+    await typePin(t, typed);
+    await t.tap(find.text('Unlock').hitTestable().last);
+  }
+
+  /// [typed] at the lock screen; while it is checked ([atOnce]: before the
+  /// vault has been tried with it) the app is left, and is back, [away] after
+  /// that, before it has been checked. Then [meanwhile]. Returns what of the
+  /// vault was in each frame from the way back on.
+  Future<List<Set<Type>>> leftWhileChecked(WidgetTester t, String typed,
+      {required Duration away, bool atOnce = false, void Function()? answers, Future<void> Function()? meanwhile}) async {
+    final held = Completer<void>();
+    atOnce ? auth.first = held : keystore.hold = held;
+    await enter(t, typed);
+    if (!atOnce) await until(t, () => keystore.waiting > 0, 'the PIN is being checked');
+    states.clear();
+    felt.clear();
+    leaveApp(t);
+    final frames = await comeBack(t, away, answers: answers);
+    await meanwhile?.call();
+    expect(unlock.state, AccessState.authenticating);
+    held.complete();
+    // Until it is checked, and four seconds more: a refusal shows for two.
+    for (var i = 0, after = 0; i < 700 && after < 20; i++) {
+      if (unlock.state != AccessState.authenticating || auth.writing) after++;
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump(Duration(milliseconds: after > 0 ? 200 : 20));
+      frames.add(ofTheVault());
+    }
+    return frames;
+  }
+
+  /// Nothing opens, nothing is seen or felt, and the process ends.
+  Future<void> expectCutShort(WidgetTester t, List<Set<Type>> frames, {int counted = 0}) async {
+    await expectBackAtTheCover(t, frames);
+    expect(states.toSet().difference({AccessState.authenticating, AccessState.locked}), isEmpty);
+    expect(felt, isEmpty);
+    expect(unlock.failedAttempts, counted);
+    expect(unlock.keystoreTrouble, isFalse);
+  }
+
+  /// And the PIN, typed again, opens its vault.
+  Future<void> expectDropped(WidgetTester t, List<Set<Type>> frames, String typed) async {
+    await expectCutShort(t, frames);
+    processEnds = 0;
+    await enter(t, typed);
+    await until(t, () => find.byType(VaultHomeScreen).hitTestable().evaluate().isNotEmpty, 'typed again, it opens');
+    expectOpen();
+    expect(vault.session!.recordIndex == realRecord, typed == pin);
+  }
+
+  const idle = Duration(seconds: 30);
+  const ways = [('$on, left and back', true, moment), ('$off, back after the idle time', false, idle)];
+
+  for (final (how, lockWhenLeft, away) in ways) {
+    testWidgets('$how during the check: whatever the PIN is, the same is seen and felt', (t) async {
+      final all = <String, Object>{};
+      for (final typed in [pin, decoyPin, wrongPin, stopCode, duressPin]) {
+        if (all.isNotEmpty) {
+          await t.runAsync(() async {
+            await tmp.delete(recursive: true);
+            await newPhone();
+          });
+        }
+        var erased = 0;
+        PhoneEraser.erase = () async => erased++;
+        await startWithAll(t, lockWhenLeft: lockWhenLeft);
+        // Whoever has the phone is in the cover's settings as the check ends.
+        final seen = <Set<Type>>[];
+        var watching = true;
+        void look(Duration _) {
+          if (!watching) return;
+          final now = {
+            ...ofTheVault(drawn: true),
+            for (final type in [GalleryHomeScreen, CoverSettingsScreen])
+              if (find.byType(type).evaluate().isNotEmpty) type,
+          };
+          if (seen.isEmpty || !setEquals(seen.last, now)) seen.add(now);
+          t.binding.addPostFrameCallback(look);
+        }
+
+        await leftWhileChecked(t, typed, away: away, meanwhile: () async {
+          t.binding.addPostFrameCallback(look);
+          await t.tap(find.byKey(const Key('cover-menu')).hitTestable());
+          await settle(t, 20);
+          await t.tap(find.byKey(const Key('cover-settings')));
+          await settle(t, 5);
+          await t.pump(const Duration(seconds: 1)); // the screen's transition ends
+          await t.pump();
+          expect(seen.last, {CoverSettingsScreen});
+        });
+        await until(t, () => processEnds > 0, 'the process ends: $typed');
+        await settle(t);
+        watching = false;
+        all[typed] = [
+          seen,
+          [...felt],
+          [...states],
+          processEnds,
+          vault.isUnlocked,
+          unlock.state,
+        ];
+        expect(erased, typed == duressPin ? 1 : 0);
+        expect(unlock.failedAttempts, typed == wrongPin || typed == stopCode ? 1 : 0);
+        await over(t);
+      }
+      expect(all, {for (final typed in all.keys) typed: all[pin]});
+      final [seen as List<Set<Type>>, felt_, states_ as List<AccessState>, ends, ...] = all[pin]! as List<Object>;
+      expect(seen.last, {GalleryHomeScreen});
+      expect(felt_, isEmpty);
+      expect(states_.toSet().difference({AccessState.authenticating, AccessState.locked}), isEmpty);
+      expect(ends, 1);
+    });
+  }
+
+  for (final (whose, typed) in [('the real PIN', pin), ("a decoy's PIN", decoyPin)]) {
+    for (final (how, lockWhenLeft, away) in ways) {
+      testWidgets('$how while $whose is checked: nothing opens, and it has to be typed again', (t) async {
+        await startWithAll(t, lockWhenLeft: lockWhenLeft);
+        await expectDropped(t, await leftWhileChecked(t, typed, away: away), typed);
+        await over(t);
+      });
+    }
+
+    testWidgets('$off, back just before the idle time while $whose is checked: it opens', (t) async {
+      await startWithAll(t, lockWhenLeft: false);
+      final frames = await leftWhileChecked(t, typed, away: idle - moment);
+      expect(frames.first, isEmpty);
+      expectOpen();
+      expect(find.byType(VaultHomeScreen).hitTestable(), findsOneWidget);
+      expect(vault.session!.recordIndex == realRecord, typed == pin);
+      await over(t);
+    });
+  }
+
+  testWidgets('$off, back just before the idle time while a wrong PIN is checked: refused as ever', (t) async {
+    await startWithAll(t, lockWhenLeft: false);
+    await leftWhileChecked(t, wrongPin, away: idle - moment);
+    expect(felt, ['[0, 80, 50, 80, 50, 80]'], reason: 'the lock screen went as the app was left, and its tick with it');
+    expect(states, containsAllInOrder([AccessState.failed, AccessState.locked]));
+    expect(unlock.failedAttempts, 1);
+    expect(processEnds, 0);
+    await over(t);
+  });
+
+  testWidgets('$off, back after the idle time while a PIN is checked: also with work of the last vault not ended yet', (t) async {
+    await startWithAll(t, lockWhenLeft: false);
+    final work = Completer<void>();
+    unawaited(vault.whileBusy(() => work.future));
+    await expectDropped(t, await leftWhileChecked(t, pin, away: hour), pin);
+    work.complete();
+    await over(t);
+  });
+
+  for (final (how, lockWhenLeft, away) in [('$on, left and back', true, moment), ('$off, away for an hour', false, hour)]) {
+    for (final atOnce in [true, false]) {
+      final when = atOnce ? 'as the check begins' : 'during the check';
+
+      testWidgets('$how $when: the duress PIN erases everything', (t) async {
+        var erased = 0;
+        PhoneEraser.erase = () async => erased++;
+        await startWithAll(t, lockWhenLeft: lockWhenLeft);
+        await expectCutShort(t, await leftWhileChecked(t, duressPin, away: away, atOnce: atOnce));
+        expect(erased, 1);
+        expect(unlock.isErased, isTrue);
+        await over(t);
+      });
+
+      testWidgets('$how $when: the stop code stops the upload, and counts as the wrong PIN it looks like', (t) async {
+        final tags = <Uint8List>[];
+        vault.onWrongPin = (tag) async => tags.add(Uint8List.fromList(tag));
+        await startWithAll(t, lockWhenLeft: lockWhenLeft);
+        await expectCutShort(t, await leftWhileChecked(t, stopCode, away: away, atOnce: atOnce), counted: 1);
+        expect(tags.where((tag) => listEquals(tag, stopTag)), hasLength(1));
+        await over(t);
+      });
+
+      testWidgets('$how $when: a wrong PIN counts', (t) async {
+        await startWithAll(t, lockWhenLeft: lockWhenLeft);
+        await expectCutShort(t, await leftWhileChecked(t, wrongPin, away: away, atOnce: atOnce), counted: 1);
+        await over(t);
+      });
+    }
+  }
+
+  for (final fifth in [false, true]) {
+    testWidgets('$on, left and back while a wrong PIN is checked${fifth ? ', the fifth: the lockout is kept' : ': it is counted'} '
+        'before the process ends', (t) async {
+      await startWithAll(t, lockWhenLeft: true, failed: fifth ? 4 : 0);
+      final written = Completer<void>();
+      fifth ? auth.lockout = written : auth.count = written;
+      final frames = await leftWhileChecked(t, wrongPin, away: moment);
+      expect(auth.writing, isTrue);
+      expect(processEnds, 0);
+      written.complete();
+      await until(t, () => processEnds > 0, 'the process ends');
+      int? kept;
+      DateTime? lockout;
+      unawaited(() async {
+        lockout = await AuthService().getLockoutEndTime();
+        kept = await AuthService().getFailedAttempts();
+      }());
+      await until(t, () => kept != null, 'read again');
+      await t.pump(const Duration(seconds: 4));
+      expect(kept, fifth ? 0 : 1, reason: fifth ? 'from the start again after the lockout' : null);
+      expect(lockout, fifth ? isNotNull : isNull);
+      expect(unlock.state, fifth ? AccessState.lockout : AccessState.locked);
+      expect(states, isNot(contains(AccessState.failed)));
+      expect(states.where((s) => s == AccessState.lockout), fifth ? isNotEmpty : isEmpty);
+      expect(felt, isEmpty);
+      expect(processEnds, 1);
+      expect(frames, everyElement(isEmpty));
+      await over(t);
+    });
+  }
+
+  // The app opens none of these from its lock screen. The rule all the same.
+  for (final late in [false, true]) {
+    testWidgets('$on, left from a system screen while the PIN is checked, back ${late ? 'after' : 'just before'} three minutes: '
+        '${late ? 'nothing opens' : 'it opens'}', (t) async {
+      await startWithAll(t, lockWhenLeft: true);
+      final answer = systemScreen();
+      final frames = await leftWhileChecked(t, pin, away: late ? threeMinutes : threeMinutes - moment, answers: answer.complete);
+      if (late) {
+        await expectDropped(t, frames, pin);
+      } else {
+        expectOpen();
+        expect(find.byType(VaultHomeScreen).hitTestable(), findsOneWidget);
+      }
+      await over(t);
+    });
+  }
+
+  testWidgets('$on, a system screen answered, and the PIN checked, with the app still away: nothing opens', (t) async {
+    await startWithAll(t, lockWhenLeft: true);
+    final answer = systemScreen();
+    keystore.hold = Completer<void>();
+    await enter(t, pin);
+    await until(t, () => keystore.waiting > 0, 'the PIN is being checked');
+    states.clear();
+    leaveApp(t);
+    answer.complete();
+    keystore.hold!.complete();
+    await until(t, () => unlock.state != AccessState.authenticating, 'it is checked');
+    expect(states, isNot(contains(AccessState.open)));
+    await expectDropped(t, await comeBack(t, moment), pin);
+    await over(t);
+  });
+
+  for (final (how, lockWhenLeft, away) in [('$on, left', true, moment), ('$off, away for an hour', false, hour)]) {
+    testWidgets('$how in the last moment before the vault is open: it does not open', (t) async {
+      await startWithAll(t, lockWhenLeft: lockWhenLeft);
+      auth.hold = Completer<void>();
+      await enter(t, pin);
+      await until(t, () => auth.waiting, 'the PIN has been found right');
+      expect(vault.isUnlocked, isTrue);
+      states.clear();
+      felt.clear();
+      leaveApp(t);
+      final frames = await comeBack(t, away);
+      auth.hold!.complete();
+      auth.hold = null;
+      await settle(t, 20);
+      frames.add(ofTheVault());
+      await expectDropped(t, frames, pin);
+      await over(t);
+    });
+  }
+
+  testWidgets('$on, left in the last moment before a vault just set up is open: locked, and not shown as open', (t) async {
+    await startWithAll(t, lockWhenLeft: true);
+    var ready = false;
+    unawaited(vault.unlockWithPin(pb(pin)).then((_) {
+      auth.hold = Completer<void>();
+      unawaited(unlock.onSetupComplete());
+      ready = true;
+    }));
+    await until(t, () => ready, 'it is set up');
+    states.clear();
+    leaveApp(t);
+    auth.hold!.complete();
+    await settle(t);
+    expect(states, everyElement(AccessState.locked));
+    await expectLocked(t);
     await over(t);
   });
 

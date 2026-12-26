@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -45,7 +46,7 @@ import 'support/away.dart';
 import 'support/pins.dart';
 import 'support/real_server.dart';
 
-const realPin = '48291357', decoyPin = '11122233', duressPin = '99900011';
+const realPin = '48291357', decoyPin = '11122233', duressPin = '99900011', wrongPin = '00000000', stopCode = '55566677';
 
 /// Checks a PIN only once [hold] is completed.
 class _HeldBinding extends FixedDeviceBinding {
@@ -59,6 +60,17 @@ class _HeldBinding extends FixedDeviceBinding {
       await h.future;
     }
     return super.chain(input, rounds);
+  }
+}
+
+/// Notes a PIN that opens a vault only once [hold] is completed.
+class _HeldAuth extends AuthService {
+  Completer<void>? hold;
+  bool waiting = false;
+  @override
+  Future<void> recordSuccess() async {
+    waiting = hold != null;
+    await hold?.future;
   }
 }
 
@@ -89,11 +101,15 @@ class _Android extends KeepRunning {
 void main() {
   late Directory tmp;
   late _HeldBinding keystore;
+  late _HeldAuth auth;
   late VaultService vault;
   late UnlockProvider unlock;
   late StreamController<AccelerometerEvent> motion;
   late int processEnds;
   late _Android android;
+
+  /// Every vibration asked for.
+  final felt = <List<int>>[];
 
   /// Wrong PINs counted by the time the process ended.
   int? countedAtEnd;
@@ -119,9 +135,10 @@ void main() {
     processEnds = SecurityChannelService.pinsAsked = 0;
     unlock = UnlockProvider(
       vaultService: vault,
-      authService: AuthService(),
+      authService: auth = _HeldAuth(),
       shakeDetector: ShakeDetector(accelStream: motion.stream),
       keepRunning: android = _Android(),
+      vibrate: felt.add,
       afterLock: () async {
         processEnds++;
         countedAtEnd = unlock.failedAttempts;
@@ -153,12 +170,17 @@ void main() {
     TestWidgetsFlutterBinding.ensureInitialized();
     late Completer<void> hold;
     late Future<void> restore;
+    late Uint8List stopTag;
+    final tags = <Uint8List>[];
 
     /// An open vault with a decoy and a duress PIN, and a restore into it.
     setUp(() async {
       final s = await vault.create(pin: pb(realPin), initialChunks: 48);
       await s.createDecoy(pin: pb(decoyPin));
       await s.setDuressPin(pb(duressPin));
+      stopTag = await s.stopTag(pb(stopCode));
+      tags.clear();
+      vault.onWrongPin = (tag) async => tags.add(Uint8List.fromList(tag));
       await unlock.onSetupComplete();
       hold = Completer<void>();
       restore = unlock.whileRestoring(() => hold.future);
@@ -260,14 +282,21 @@ void main() {
       expect(unlock.state, AccessState.open);
     });
 
-    /// The app is left while [pin] is being checked.
-    Future<bool> leftWhileChecked(String pin) async {
-      keystore.hold = Completer<void>();
+    /// The app is left while [pin] is being checked, and is back, [away]
+    /// after that, before it has been checked (null: only then).
+    Future<bool> leftWhileChecked(String pin, {Duration? away}) async {
+      keystore
+        ..hold = Completer<void>()
+        ..waiting = 0;
       final checked = unlock.verifyPin(pb(pin));
       while (keystore.waiting == 0) {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       unlock.onAppPaused();
+      if (away != null) {
+        unlock.onAppReturning(away);
+        unlock.onAppResumed();
+      }
       keystore.hold!.complete();
       return checked;
     }
@@ -289,6 +318,234 @@ void main() {
       expect(await leftWhileChecked('00000000'), isFalse);
       await processHasEnded(1);
       expect(countedAtEnd, 1);
+    });
+
+    // ─── Left while a PIN is checked, and back before the end ──
+
+    const moment = Duration(milliseconds: 1), idle = Duration(seconds: 1);
+
+    /// The cover, with "Lock when I leave the app" on or off.
+    Future<void> covered({required bool lockWhenLeft}) async {
+      if (lockWhenLeft) {
+        unlock.onAppPaused();
+        unlock.onAppResumed();
+      } else {
+        await AuthService().setAutoLockOnSwitch(false);
+        await AuthService().setInactivityTimeout(idle.inSeconds);
+        await unlock.reloadSettings();
+        unlock.onUserActivity();
+        await Future<void>.delayed(idle + const Duration(milliseconds: 300));
+      }
+      expectCovered();
+    }
+
+    /// What there is to see and feel from now on: the states told, and the
+    /// vibrations.
+    List<Object> watch() {
+      final noticed = <Object>[];
+      felt.clear();
+      unlock.addListener(() => noticed.add((unlock.state, unlock.coverUp)));
+      return noticed;
+    }
+
+    /// A check cut short: the cover, locked, and nothing else told or felt.
+    /// Only a wrong PIN and the stop code are counted, and the stop code
+    /// gets to the upload queue.
+    void expectNothingNoticed(List<Object> noticed, String typed) {
+      expect(noticed.toSet(), {(AccessState.authenticating, true), (AccessState.locked, true)});
+      expect(noticed.last, (AccessState.locked, true));
+      expect(felt, isEmpty);
+      expect(unlock.state, AccessState.locked);
+      expect(unlock.coverUp, isTrue);
+      expect(unlock.failedAttempts, typed == wrongPin || typed == stopCode ? 1 : 0);
+      expect(tags.where((tag) => listEquals(tag, stopTag)), hasLength(typed == stopCode ? 1 : 0));
+      expect(SecurityChannelService.pinsAsked, 0);
+    }
+
+    for (final (whose, typed) in [
+      ('the real PIN', realPin),
+      ("a decoy's PIN", decoyPin),
+      ('a wrong PIN', wrongPin),
+      ('the stop code', stopCode),
+    ]) {
+      for (final (how, lockWhenLeft, away) in <(String, bool, Duration?)>[
+        ('left', true, null),
+        ('left and back', true, moment),
+        ('away for the idle time, where leaving does not lock,', false, idle),
+      ]) {
+        test('$how while $whose is checked: the cover stays, the restore goes on, and nobody is asked again', () async {
+          await covered(lockWhenLeft: lockWhenLeft);
+          final into = vault.session;
+          final noticed = watch();
+          expect(await leftWhileChecked(typed, away: away), isFalse);
+          await processHasEnded(0);
+          expectCovered();
+          expect(vault.isStillOpen(into), isTrue);
+          expectNothingNoticed(noticed, typed);
+          if (away == null) unlock.onAppResumed();
+          expect(await unlock.verifyPin(pb(realPin)), isTrue);
+          expect(unlock.state, AccessState.open);
+          expect(unlock.coverUp, isFalse);
+          expect(vault.isStillOpen(into), isTrue);
+          expect(processEnds, 0);
+        });
+      }
+
+      for (final (how, away) in <(String, Duration?)>[('left', null), ('left and back', moment)]) {
+        test('$how while $whose is checked, the restore over: nothing opens, and the process ends once the app is away', () async {
+          await covered(lockWhenLeft: true);
+          hold.complete();
+          await restore;
+          final noticed = watch();
+          expect(await leftWhileChecked(typed, away: away), isFalse);
+          expect(keystore.waiting, 2, reason: 'one check (it asks the keystore twice): none takes longer than another');
+          expect(vault.isUnlocked, isFalse);
+          expectNothingNoticed(noticed, typed);
+          if (away != null) {
+            await processHasEnded(0);
+            unlock.onAppPaused();
+          }
+          await processHasEnded(1);
+        });
+      }
+
+      test('left and back while $whose is checked, then the restore ends: nothing opens until it is typed again', () async {
+        await covered(lockWhenLeft: true);
+        final noticed = watch();
+        keystore.hold = Completer<void>();
+        final checked = unlock.verifyPin(pb(typed));
+        while (keystore.waiting == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        unlock.onAppPaused();
+        unlock.onAppResumed();
+        hold.complete();
+        await restore;
+        keystore.hold!.complete();
+        expect(await checked, isFalse);
+        await processHasEnded(0);
+        expect(vault.isUnlocked, isFalse);
+        expectNothingNoticed(noticed, typed);
+        expect(await unlock.verifyPin(pb(realPin)), isTrue);
+        expect(unlock.coverUp, isFalse);
+      });
+
+      test('left while $whose is checked, and the restore ends with the app away: the process ends once', () async {
+        await covered(lockWhenLeft: true);
+        keystore.hold = Completer<void>();
+        final checked = unlock.verifyPin(pb(typed));
+        while (keystore.waiting == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        unlock.onAppPaused();
+        hold.complete();
+        await restore;
+        keystore.hold!.complete();
+        expect(await checked, isFalse);
+        await processHasEnded(1);
+        expect(vault.isUnlocked, isFalse);
+        expect(unlock.state, AccessState.locked);
+      });
+    }
+
+    for (final (whose, typed) in [('the real PIN', realPin), ("a decoy's PIN", decoyPin)]) {
+      test('back just before the idle time while $whose is checked: as if it had not been left', () async {
+        await covered(lockWhenLeft: false);
+        final real = typed == realPin;
+        expect(await leftWhileChecked(typed, away: idle - moment), real);
+        expect(vault.isUnlocked, real);
+        await processHasEnded(real ? 0 : 1);
+        expect(SecurityChannelService.pinsAsked, real ? 0 : 1);
+      });
+    }
+
+    test('the keystore fails while the PIN is checked and the app left, the restore over: the process ends', () async {
+      await covered(lockWhenLeft: true);
+      hold.complete();
+      await restore;
+      keystore.hold = Completer<void>();
+      final checked = unlock.verifyPin(pb(realPin));
+      while (keystore.waiting == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      unlock.onAppPaused();
+      keystore.hold!.completeError(KeystoreUnavailableException('test'));
+      expect(await checked, isFalse);
+      expect(unlock.state, AccessState.locked);
+      expect(unlock.failedAttempts, 0);
+      await processHasEnded(1);
+    });
+
+    test('left and back while the PIN, found right, opens the vault whose restore is over: it closes again', () async {
+      await covered(lockWhenLeft: true);
+      hold.complete();
+      await restore;
+      keystore.hold = Completer<void>();
+      final checked = unlock.verifyPin(pb(realPin));
+      // A check asks the keystore twice. The first finds whose PIN it is; the
+      // second, which opens the vault, is waited for here.
+      for (var n = 1; n <= 3; n++) {
+        while (keystore.waiting < n) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        if (n == 3) break;
+        final held = keystore.hold!;
+        keystore.hold = Completer<void>();
+        held.complete();
+      }
+      unlock.onAppPaused();
+      unlock.onAppResumed();
+      keystore.hold!.complete();
+      expect(await checked, isFalse);
+      expect(vault.isUnlocked, isFalse);
+      expect(unlock.state, AccessState.locked);
+      expect(unlock.coverUp, isTrue);
+      await processHasEnded(0);
+      unlock.onAppPaused();
+      await processHasEnded(1);
+    });
+
+    test('left in the last moment before the cover goes: it stays', () async {
+      await covered(lockWhenLeft: true);
+      auth.hold = Completer<void>();
+      final checked = unlock.verifyPin(pb(realPin));
+      while (!auth.waiting) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      unlock.onAppPaused();
+      unlock.onAppResumed();
+      auth.hold!.complete();
+      expect(await checked, isFalse);
+      expectCovered();
+      expect(unlock.state, AccessState.locked);
+      expect(SecurityChannelService.isSecure, isFalse, reason: 'as under any cover');
+    });
+
+    test('left and back while the fifth wrong PIN is checked: the lockout, under the cover', () async {
+      await covered(lockWhenLeft: true);
+      await AuthService().setFailedAttempts(UnlockProvider.maxFailedAttempts - 1);
+      final noticed = watch();
+      expect(await leftWhileChecked(wrongPin, away: moment), isFalse);
+      await processHasEnded(0);
+      expectCovered();
+      expect(unlock.state, AccessState.lockout);
+      expect(await AuthService().getLockoutEndTime(), isNotNull);
+      expect(noticed, isNot(contains((AccessState.failed, true))));
+      expect(felt, isEmpty);
+      expect(await unlock.verifyPin(pb(realPin)), isFalse);
+      expectCovered();
+    });
+
+    test('left and back while it is checked: the duress PIN erases everything', () async {
+      var erased = 0;
+      PhoneEraser.erase = () async => erased++;
+      await covered(lockWhenLeft: true);
+      expect(await leftWhileChecked(duressPin, away: moment), isFalse);
+      expect(erased, 1);
+      expect(unlock.isErased, isTrue);
+      expect(vault.isUnlocked, isFalse);
+      expect(unlock.failedAttempts, 0);
+      await processHasEnded(1);
     });
 
     test('nobody touches it: the cover, and the restore goes on', () async {
