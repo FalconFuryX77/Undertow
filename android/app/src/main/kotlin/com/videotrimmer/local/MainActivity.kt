@@ -133,6 +133,17 @@ class MainActivity : FlutterActivity() {
     // in a process of its own, and the queue's worker starts a fresh, empty
     // one when it runs.
 
+    /** To Dart, for what [onStart] has to say. */
+    private var security: MethodChannel? = null
+
+    /**
+     * When the app was left, by a clock that counts sleep and can't be set.
+     * Null once it is in front again. Not already in onStart: under the
+     * phone's lock screen, say, Android can start and stop the activity
+     * without ever resuming it, and the time goes on from the first stop.
+     */
+    private var leftAt: Long? = null
+
     /** Between onStart and onStop: the app is on screen. */
     private var visible = false
 
@@ -140,11 +151,22 @@ class MainActivity : FlutterActivity() {
     private var ending = false
 
     override fun onStart() {
+        // How long the app was away: Dart's timers stood still if the phone
+        // slept, and the vault may have to lock (UnlockProvider). Before
+        // super.onStart(), and so before Flutter tells Dart that the app is
+        // coming back (onResume) and draws anything.
+        leftAt?.let { security?.invokeMethod("away", android.os.SystemClock.elapsedRealtime() - it) }
         super.onStart()
         visible = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        leftAt = null
+    }
+
     override fun onStop() {
+        if (leftAt == null) leftAt = android.os.SystemClock.elapsedRealtime()
         super.onStop()
         visible = false
         // A skin chosen in the vault shows once the app is left locked (Skins).
@@ -345,7 +367,8 @@ class MainActivity : FlutterActivity() {
 
         // FLAG_SECURE is applied only inside the vault; the cover app
         // must behave normally (screenshots allowed).
-        MethodChannel(messenger, SECURITY_CHANNEL).setMethodCallHandler { call, result ->
+        security = MethodChannel(messenger, SECURITY_CHANNEL)
+        security?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "setSecureFlag" -> {
                     val enable = call.argument<Boolean>("enable") ?: true

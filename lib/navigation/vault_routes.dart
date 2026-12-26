@@ -150,5 +150,7 @@ void Function(SnackBar message) sayWhileOpen(BuildContext context, bool Function
 /// cover app for seconds after the vault is gone.
 void clearVaultFromScreen() {
   vaultRoutes.removeAllAboveFirst();
-  rootMessengerKey.currentState?.clearSnackBars();
+  rootMessengerKey.currentState
+    ?..clearSnackBars()
+    ..removeCurrentSnackBar(); // or the last one slides out over the cover
 }

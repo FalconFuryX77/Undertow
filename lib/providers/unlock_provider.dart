@@ -128,26 +128,78 @@ class UnlockProvider extends ChangeNotifier {
 
   bool get _shouldLockInBackground => _autoLockOnSwitch && _suppressAutoLock == 0;
 
+  // ─── Left open ───────────────────────────────────────────
+  //
+  // A vault that stays open when the app is left has a limit all the same
+  // (unless the user turned both locks off). While the phone is awake a
+  // timer keeps it. But Dart's timers stand still while the phone sleeps or
+  // Android has frozen the app, so on the way back Android says how long the
+  // app was away, before anything is drawn (MainActivity.onStart).
+
+  /// For a system screen the app opened itself (file picker, permission
+  /// prompt), which the user may leave with Home instead of coming back.
+  static const Duration _systemScreenLimit = Duration(minutes: 3);
+
+  /// How long an open vault may stay open with the app away; null: no limit,
+  /// or it locks as the app is left. Noted then: a picker's answer comes
+  /// before the app is back. Noted also with no vault open: a PIN still
+  /// being checked can open one.
+  Duration? _awayLimit;
+
+  Duration? _limitWhenLeft() {
+    if (_shouldLockInBackground) return null;
+    if (_autoLockOnSwitch) return _systemScreenLimit;
+    if (_inactivityTimeoutSeconds <= 0) return null;
+    final idle = Duration(seconds: _inactivityTimeoutSeconds);
+    return _suppressAutoLock > 0 && idle < _systemScreenLimit ? _systemScreenLimit : idle;
+  }
+
   Timer? _suppressedPauseTimer;
 
   void onAppPaused() {
     _backgrounded = true;
     if (_endWhenLeft) _endNowLeft();
+    final limit = _awayLimit = _limitWhenLeft();
     if (_shouldLockInBackground || _covered) {
       _lockOrCover();
-    } else if (_autoLockOnSwitch && _suppressAutoLock > 0 && state == AccessState.open) {
-      // A system screen (file picker, permission prompt) is up. If the user
-      // leaves it with Home instead of coming back, the vault must not stay
-      // open in the background indefinitely.
-      _suppressedPauseTimer?.cancel();
-      _suppressedPauseTimer = Timer(const Duration(minutes: 3), () {
-        if (_backgrounded && state == AccessState.open) _lockOrCover();
-      });
+    } else if (limit != null && _suppressAutoLock > 0 && state == AccessState.open) {
+      // Without a system screen the inactivity timer runs on.
+      _lockIfStillAwayAfter(limit);
     }
   }
 
+  void _lockIfStillAwayAfter(Duration time) {
+    _suppressedPauseTimer?.cancel();
+    _suppressedPauseTimer = Timer(time, () {
+      if (!_backgrounded || state != AccessState.open) return;
+      if (_awayLimitHeldOff) {
+        _lockIfStillAwayAfter(Duration(seconds: _inactivityTimeoutSeconds));
+      } else {
+        _lockOrCover();
+      }
+    });
+  }
+
+  /// With "Lock when I leave the app" off the limit is the inactivity lock's,
+  /// and waits for what that waits for.
+  bool get _awayLimitHeldOff => !_autoLockOnSwitch && _inactivityHeldOff;
+
+  /// The app comes back to the screen [away] after it was left, by a clock
+  /// that runs on while the phone sleeps. Nothing has been drawn yet, and
+  /// [onAppResumed] may never follow: under the phone's lock screen, say,
+  /// Android can stop the app again, and the time goes on counting.
+  void onAppReturning(Duration away) {
+    final limit = _awayLimit;
+    if (limit == null || away < limit) return;
+    if (state != AccessState.open || _awayLimitHeldOff) return;
+    _lockOrCover();
+    // At once: onLocked comes some steps later.
+    if (!_covered) clearVaultFromScreen();
+  }
+
   /// Runs [op] (e.g. the system file picker, which backgrounds the app)
-  /// without the vault auto-locking because of it.
+  /// without the vault auto-locking because of it, unless the user stays
+  /// away longer than [_systemScreenLimit].
   Future<T> withoutAutoLock<T>(Future<T> Function() op) async {
     _suppressAutoLock++;
     try {
@@ -273,6 +325,7 @@ class UnlockProvider extends ChangeNotifier {
     // The app never prompts on resume: an unprompted dialog would give away
     // that this is not a regular app.
     _backgrounded = false;
+    _awayLimit = null;
     _suppressedPauseTimer?.cancel();
     if (state == AccessState.open) _resetInactivityTimer();
   }
@@ -607,13 +660,17 @@ class UnlockProvider extends ChangeNotifier {
 
   // ─── Inactivity Auto-Lock ────────────────────────────────
 
+  /// Replaced in tests.
+  @visibleForTesting
+  static DateTime Function() now = DateTime.now;
+
   DateTime? _inactivityHold;
 
   /// Holds off the inactivity lock (not the app-switch lock) while [op]
   /// runs, for at most 10 minutes: for screens the user reads or copies
   /// from without touching it, like the recovery code.
   Future<T> holdingInactivityLock<T>(Future<T> Function() op) async {
-    _inactivityHold = DateTime.now();
+    _inactivityHold = now();
     try {
       return await op();
     } finally {
@@ -628,18 +685,21 @@ class UnlockProvider extends ChangeNotifier {
     }
   }
 
+  /// Don't cut off an import, an export, or the user copying a recovery code
+  /// onto paper. A restore goes on under the cover.
+  bool get _inactivityHeldOff {
+    final hold = _inactivityHold;
+    return (_vault.isBusy && !_restoring) || (hold != null && now().difference(hold) < const Duration(minutes: 10));
+  }
+
   void _resetInactivityTimer() {
     _inactivityTimer?.cancel();
     if (_inactivityTimeoutSeconds <= 0) return;
 
     _inactivityTimer = Timer(Duration(seconds: _inactivityTimeoutSeconds), () {
       if (state != AccessState.open) return;
-      final held = _inactivityHold != null &&
-          DateTime.now().difference(_inactivityHold!) < const Duration(minutes: 10);
-      if ((_vault.isBusy && !_restoring) || _suppressAutoLock > 0 || held) {
-        // Don't cut off an import, an export, the user picking files, or
-        // the user copying a recovery code onto paper. A restore goes on
-        // under the cover.
+      if (_inactivityHeldOff || _suppressAutoLock > 0) {
+        // Nor the user picking files; left there, [_awayLimit] applies.
         _resetInactivityTimer();
       } else {
         _lockOrCover();
@@ -712,6 +772,7 @@ class UnlockProvider extends ChangeNotifier {
     _shake.dispose();
     _lockoutTimer?.cancel();
     _inactivityTimer?.cancel();
+    _suppressedPauseTimer?.cancel();
     _unlockEventController.close();
     super.dispose();
   }

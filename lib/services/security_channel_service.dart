@@ -130,6 +130,18 @@ class SecurityChannelService {
     }
   }
 
+  /// [returning]: Android brings the app back to the screen, this long after
+  /// it was left, by a clock that runs on while the phone sleeps (Dart's
+  /// timers don't). Said before the app hears that it is coming back, and so
+  /// before a frame. Null: nobody listens any more.
+  static void listenForReturn(void Function(Duration away)? returning) {
+    _channel.setMethodCallHandler(returning == null
+        ? null
+        : (call) async {
+            if (call.method == 'away') returning(Duration(milliseconds: call.arguments as int));
+          });
+  }
+
   /// Ends the app's main process, once a vault has been locked.
   ///
   /// Locking wipes the keys Dart holds as bytes, but not every copy can be

@@ -143,6 +143,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
       unawaited(VaultClipboard.clear());
     });
     _unlock.addListener(_onUnlock);
+    SecurityChannelService.listenForReturn(_unlock.onAppReturning);
   }
 
   /// The cover came over a restore: what was copied in the vault goes, as at
@@ -154,6 +155,7 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
 
   @override
   void dispose() {
+    SecurityChannelService.listenForReturn(null);
     _unlock.removeListener(_onUnlock);
     _lockSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -164,7 +166,8 @@ class _AppLifecycleScopeState extends State<AppLifecycleScope>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final unlock = _unlock;
     // `hidden` also comes on the way back from `paused`. That is not leaving:
-    // a vault still open then (a system picker, a restore) stays open.
+    // a vault still open then (a system picker, a restore) stays open. One
+    // left too long has locked by now (UnlockProvider.onAppReturning).
     final comingBack = state == AppLifecycleState.hidden && _last == AppLifecycleState.paused;
     _last = state;
     if (comingBack) return;

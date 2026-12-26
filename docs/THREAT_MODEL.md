@@ -50,7 +50,7 @@ possibly for a few minutes. No tools, no prior knowledge of this app.
 | Someone who takes the phone with the vault open can look at its settings, but not change those about getting in, locking, or what happens to the data: each needs the PIN of the vault that is open, whether it makes things stricter or looser. That is: both lock settings; the way in from the cover; connecting, disconnecting, starting over, how and when the backup runs, what is kept, the stop code, sealed mode, remote erase, revoking a phone; adding or sizing storage pieces; and putting away a backup alarm, or the warning that an older copy of the vault was put back (anyone may read them). It is asked once for each visit to Settings (for that warning, which comes at the unlock, each time), and again after the vault locks, the app is left or the phone's screen goes off, or two minutes pass without a touch. Changing the PIN, the decoy, the duress PIN, erasing and moving out ask every time. A wrong PIN changes nothing and counts (next row). The same in every vault | Built (unreleased). A test reads the code for a setting that doesn't ask, and for one nobody has decided about |
 | PINs can't be guessed at inside an open vault: one that is refused there (not this vault's, or a new one that is taken) counts together with the wrong ones at the lock screen. The fifth locks the vault, as any lock does, and starts the lockout | Built (unreleased). In v2.1.0 to v3.2.1 the fifth started the lockout but left the vault open, where guessing could go on |
 | Vault screens set `FLAG_SECURE` (no screenshots, blank in the recents list) | Built |
-| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. **A restore from the backup is the exception:** leaving the app and inactivity then only put the cover over the vault, which needs the PIN as ever, and it locks when the restore ends, or when Android no longer lets the app run on. Until then its keys stay in memory (§3, A3). A hard shake still locks |
+| Vault locks when the app is backgrounded, on inactivity, and on a hard shake | Built. **A restore from the backup is the exception:** leaving the app and inactivity then only put the cover over the vault, which needs the PIN as ever, and it locks when the restore ends, or when Android no longer lets the app run on. Until then its keys stay in memory (§3, A3). A hard shake still locks. **Nor is it locked at once** if "Lock when I leave the app" is turned off, or if one of Android's own screens that the app opened (a file picker, a permission question) is up as the app is left: then it locks after 15 seconds to 3 minutes, and later if the phone sleeps, but before it could be seen again (§3, A3) |
 
 **Residual risk:** someone who watches you open the vault, or who knows this
 app, isn't fooled by the cover. That's what the decoy (A2) is for.
@@ -211,6 +211,27 @@ after forcing an unlock of the phone itself, with time and tools.
   phone's own storage: a save, overwriting the place of a deleted file
   (longer the larger the file), rebuilding a storage shell, setting up a
   decoy. Until that ends, the keys stay in memory.
+- **A vault can be left open, for a limited time.** With "Lock when I leave
+  the app" on (as it is at first), leaving the app locks at once, except
+  from one of Android's own screens that the app opened, a file picker or a
+  permission question: then after 3 minutes. With it off, the vault locks
+  after the time set under "Lock when idle" (15 seconds to 2 minutes; the
+  app offers no "never"), or after 3 minutes if it was left from such a
+  screen. With the switch off, an import, an export, a backup, or a recovery
+  code being copied down (for ten minutes at most) holds the lock off
+  meanwhile.
+  The time counts the phone's sleep, but **nothing can lock the vault while
+  the phone sleeps** or Android has frozen the app: no timer runs then. It
+  locks when the app next runs, at the latest on the way back to the screen,
+  before anything of it is drawn: Android says how long the app was away
+  before the app may draw. Until then the keys stay in the memory of the
+  sleeping phone, for hours if need be, and an attacker who can read that
+  memory gets them. One gap is still there, by the code: if the phone falls
+  asleep in the moment a PIN is being checked, and the app is back on screen
+  before that check has ended, the vault opens, however long that was.
+  Tested on a computer, where the test plays Android's part, and on an
+  emulator (Android 16), also with the app frozen by Android. Not tried: a
+  phone that has really slept, which an emulator doesn't do.
 - **During a restore from the backup, leaving the app is not a lock.** A
   lock would cut the restore off, so the cover comes over the open vault
   instead. The person holding the phone sees a locked vault, but its keys

@@ -262,8 +262,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
     // The picker left a readable copy in the app's cache. If this screen is
     // gone (the vault locked while the picker was open), nothing below runs,
-    // so remove the copy here.
-    if (!mounted) {
+    // so remove the copy here. Locked on the way back from the picker, it is
+    // still mounted: that ends with the next frame.
+    if (!mounted || !context.read<VaultService>().isUnlocked) {
       await dropPickedCopy(pickedFile);
       return;
     }

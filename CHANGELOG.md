@@ -3,6 +3,34 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## A vault left open locks in time (unreleased)
+
+- **security** A vault left open could still be open hours later. Its time
+  was kept by timers alone, and those stand still while the phone sleeps or
+  Android has frozen the app; coming back into the app then started the time
+  from zero. So it was with "Lock when I leave the app" turned off, and also
+  with it on, if the app was left while Android's file picker or a
+  permission question was open. Now Android tells the app how long it was
+  away, sleep included, before anything is drawn, and a vault whose time is
+  up locks at that moment: what comes on screen is the cover. **By their
+  code, released versions have this too: v2.1.0 to v3.2.1.**
+- **security** With "Lock when I leave the app" off, a vault left while a
+  file picker or a permission question was open did not lock at all, even
+  with the phone awake. It now locks after three minutes. (By their code,
+  released versions have this too: v2.1.0 to v3.2.1.)
+- The times themselves are the ones there were: with the switch on, the
+  vault locks as the app is left, or after three minutes if such a screen of
+  Android's was open; with it off, after the time set under "Lock when
+  idle". With the switch off, an import, an export, a backup, or a recovery
+  code being copied down (for ten minutes at most) still holds the lock off.
+  A restore still gets the cover instead of a lock.
+- A message of the vault that was on screen at a lock slid out over the
+  cover. It now goes at once.
+- Tried on an emulator (Android 16): coming back after Home, after the
+  screen was off, from the file picker and from a permission question, and
+  after Android had frozen the app. An emulator doesn't really sleep; a
+  phone that has is not tried yet.
+
 ## Settings ask for the PIN (unreleased)
 
 - **security** Changing a setting about getting into the vault, locking it,
