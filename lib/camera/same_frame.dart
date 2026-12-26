@@ -2,9 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-/// Hiding the phone's bars gives the app more room, and [child] would move
-/// for it. It stays as large, with the same edges kept free, for as long as
-/// they are [hidden], and until they have had time to come back.
+/// Hiding the phone's status bar frees the edge it was on, and [child] would
+/// move up for it. The same edges are kept free for as long as it is
+/// [hidden], and until it has had time to come back.
 class SameFrame extends StatefulWidget {
   final bool hidden;
   final Widget child;
@@ -17,8 +17,8 @@ class SameFrame extends StatefulWidget {
 class _SameFrameState extends State<SameFrame> {
   static const Duration _back = Duration(seconds: 1);
 
-  /// With the bars there.
-  ({Size size, EdgeInsets free})? _seen;
+  /// With the bar there.
+  EdgeInsets? _seen;
   bool _keep = false;
   Timer? _release;
 
@@ -44,14 +44,8 @@ class _SameFrameState extends State<SameFrame> {
   @override
   Widget build(BuildContext context) {
     final now = MediaQuery.of(context);
-    if (!_keep) _seen = (size: now.size, free: now.padding);
-    final (:size, :free) = _seen ?? (size: now.size, free: now.padding);
-    return Align(
-      alignment: Alignment.topLeft,
-      child: SizedBox.fromSize(
-        size: size,
-        child: MediaQuery(data: now.copyWith(size: size, padding: free, viewPadding: free), child: widget.child),
-      ),
-    );
+    if (!_keep) _seen = now.padding;
+    final free = _seen ?? now.padding;
+    return MediaQuery(data: now.copyWith(padding: free, viewPadding: free), child: widget.child);
   }
 }

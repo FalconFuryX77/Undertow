@@ -154,14 +154,20 @@ One screen for photos and videos, without modes.
   beside the zoom, not over it. The Zoom button keeps its place when there is
   no lens to go to. On a phone with one lens there is no such button.
 - **Dark:** all black, and the recording goes on. A tap anywhere only brings
-  the picture back. The phone's status bar and navigation bar are hidden
-  meanwhile. They come back with the picture, when the camera is left, and at
-  a lock. What stays lit is Android's own green dot for a camera or microphone
-  in use (Android 12 and later), in the upper right corner: no app can hide it,
-  and the text in the dark says so for its first three seconds. Android also
-  lays its own bright panel ("Viewing full screen") over the top third, each
-  time the navigation bar is hidden, until "Got it" was pressed on it once on
-  this phone, in whatever app.
+  the picture back. The phone's status bar is hidden meanwhile, and what is in
+  the navigation bar is asked for in dark on black (Android 8 and later). Both
+  are as before with the picture, when the camera is left, and at a lock.
+  The navigation bar is not hidden, because Android then lays its own bright
+  panel ("Viewing full screen") over the top third, each time until "Got it"
+  was pressed on it once on this phone, in whatever app.
+  What stays visible: Android's own green dot for a camera or microphone in use
+  (Android 12 and later), in the upper right corner, which no app can hide; and
+  the thin line at the bottom that gestures have instead of buttons. Android
+  gives it its colour itself, light by its source code, and it stayed light on
+  the emulator (Android 16). Three buttons were dark grey on black there. The
+  green dot is in none of the pictures taken there; that says nothing about a
+  real phone. The text in the dark names the dot and the line for its first
+  three seconds.
 - **Record as soon as the camera opens** (off at first): once there is a
   picture. It asks nothing by itself: without the microphone's permission it
   doesn't begin, and says so. Only at the first opening, not when the camera
@@ -328,7 +334,9 @@ record no place.
   for room (over a restart, after room was made, weeks later); the export's
   rules, each with a lock, a cancel and a copy that doesn't match.
 - **On the emulator:** export through Android's real folder picker; recording
-  at the levels it has; parts, with a small limit; DNG if its camera makes one.
+  at the levels it has; parts, with a small limit; DNG if its camera makes one;
+  pictures of the screen, also of Dark, and of the phone's bars after a tap,
+  after Home and after a lock.
 - **Only on a real phone:** 4K, 60 frames, hardware H.265, 10 bit, several
   lenses, a real flash, heat, write speed, unprocessed sound. Untested until
   someone tries them.

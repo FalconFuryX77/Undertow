@@ -110,7 +110,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   bool _dark = false;
   bool _darkHint = false;
   Timer? _darkHintFor;
-  bool _barsHidden = false;
+  bool _barsDark = false;
   StreamSubscription<void>? _lockSub;
   bool _blink = false;
 
@@ -156,7 +156,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     WidgetsBinding.instance.addObserver(this);
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     // Not only when this screen goes: the cover is drawn before that.
-    _lockSub = context.read<VaultService>().onLocked.listen((_) => _hideBars(false));
+    _lockSub = context.read<VaultService>().onLocked.listen((_) => _darkBars(false));
     WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
@@ -175,7 +175,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       t?.cancel();
     }
     _lockSub?.cancel();
-    _hideBars(false);
+    _darkBars(false);
     final wasRecording = _recording || _starting;
     // Stops a video in progress (it's kept, encrypted) and frees the camera.
     VaultCamera.close().then((_) {
@@ -714,14 +714,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       });
     }
     setState(() => _dark = _darkHint = on);
-    _hideBars(on);
+    _darkBars(on);
   }
 
   /// The phone's own bars would stay lit in the dark.
-  void _hideBars(bool hide) {
-    if (hide == _barsHidden) return;
-    _barsHidden = hide;
-    unawaited(hide ? PhoneBars.hide() : PhoneBars.asAtStart());
+  void _darkBars(bool on) {
+    if (on == _barsDark) return;
+    _barsDark = on;
+    unawaited(on ? PhoneBars.dark() : PhoneBars.asAtStart());
   }
 
   // ─── Settings ────────────────────────────────────────────────────

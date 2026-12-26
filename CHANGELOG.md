@@ -85,8 +85,9 @@ The new screen:
   or a button that goes from lens to lens. Hold on the picture to focus there
   and keep it.
 - Dark: the picture goes black and the recording goes on. The phone's status
-  bar and navigation bar are hidden with it; Android's own green dot for a
-  camera in use can't be.
+  bar is hidden with it, and dark navigation buttons are asked for. Android's
+  own green dot for a camera in use, and the thin line that gestures have
+  instead of buttons, stay visible.
 - Can be switched on: recording as soon as the camera opens.
 - Can be switched on: a video begins five seconds before it was started (two
   at the best level). **security** The camera and the microphone then run from

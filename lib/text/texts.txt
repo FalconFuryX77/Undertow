@@ -164,8 +164,8 @@ buzzesOfTheKeysWithSound: A tick for a photo, a short rattle if it failed, one b
 buzzesOfTheKeys: A tick for a photo, a short rattle if it failed, one buzz when a video starts, two when it stops.
 buzzAtStartAndStop: Buzz when a video starts and stops
 dark: Dark
-darkRecording: Recording goes on. A tap brings the picture back. Android's green camera dot may stay lit.
-darkIdle: A tap brings the picture back. Android's green camera dot may stay lit.
+darkRecording: Recording goes on. A tap brings the picture back. Android's green camera dot and the line at the bottom may stay visible.
+darkIdle: A tap brings the picture back. Android's green camera dot and the line at the bottom may stay visible.
 focusHeld: Focus held · let go
 xAMinute: {0} a minute
 photosDuringItX: photos during it {0}

@@ -119,8 +119,9 @@ void main() {
   late List<int> asked;
   late List<List<int>> buzzes;
 
-  /// What was asked of the phone's own bars.
-  late List<MethodCall> bars;
+  /// What was asked of the phone's own bars: which are there, and how the
+  /// navigation bar looks.
+  late List<MethodCall> bars, looks;
   const microphone = 7, place = 5;
 
   int count(String method) => calls.where((c) => c.method == method).length;
@@ -153,8 +154,10 @@ void main() {
     asked = [];
     buzzes = [];
     bars = [];
+    looks = [];
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method.startsWith('SystemChrome.setEnabledSystemUI')) bars.add(call);
+      if (call.method == 'SystemChrome.setSystemUIOverlayStyle') looks.add(call);
       return null;
     });
     Map<String, Object?> level(int w, int h, int fps, int rate) =>
@@ -299,6 +302,7 @@ void main() {
     await unlocked(t);
     if (choices != null) await t.runAsync(() => choices.save(service.session!));
     await app(t);
+    looks.clear(); // MaterialApp asks for its own when it is built
     await open(t);
   }
 
@@ -685,16 +689,26 @@ void main() {
   });
 
   group('Dark', () {
-    const hidden = 'SystemUiMode.immersiveSticky', back = ['SystemUiOverlay.top', 'SystemUiOverlay.bottom'];
+    // Not the navigation bar: Android has a bright panel of its own for that.
+    const hidden = ['SystemUiOverlay.bottom'], back = ['SystemUiOverlay.top', 'SystemUiOverlay.bottom'];
     List<Object?> asked() => [for (final b in bars) b.arguments];
 
-    testWidgets("hides the phone's bars too, and a tap or Back brings them back as they were", (t) async {
+    /// What is in the navigation bar, and whether Android may lay something
+    /// behind it.
+    List<Object?> navigation() => [
+          for (final l in looks)
+            if (l.arguments case final Map<Object?, Object?> a) (a['systemNavigationBarIconBrightness'], a['systemNavigationBarContrastEnforced']),
+        ];
+    const dark = ('Brightness.dark', false), light = ('Brightness.light', true);
+
+    testWidgets('hides the status bar and darkens the navigation bar; a tap or Back brings them back as they were', (t) async {
       await show(t);
       await record(t);
       expect(bars, isEmpty);
       await t.tap(key('camera-dark'));
       await t.pump();
       expect(asked(), [hidden]);
+      expect(navigation(), [dark]);
       await t.pump(const Duration(seconds: 4));
       await t.tapAt(middle(t));
       await settle(t);
@@ -704,6 +718,7 @@ void main() {
       await t.binding.handlePopRoute();
       await settle(t);
       expect(asked(), [hidden, back, hidden, back]);
+      expect(navigation(), [dark, light, dark, light]);
       await done(t);
       expect(bars, hasLength(4), reason: 'nothing more to bring back');
     });
@@ -717,6 +732,7 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       expect(find.byType(CameraScreen), findsNothing);
       expect(asked(), [hidden, back]);
+      expect(navigation(), [dark, light]);
       await done(t);
     });
 
@@ -726,6 +742,7 @@ void main() {
       await t.pump();
       await locked(t);
       expect(asked(), [hidden, back]);
+      expect(navigation(), [dark, light]);
       await t.pump();
       expect(find.text('cover'), findsOneWidget);
       expect(bars, hasLength(2));
@@ -741,6 +758,7 @@ void main() {
       await lockInBackground(t, unlock);
       expect(find.byType(CameraScreen, skipOffstage: false), findsOneWidget);
       expect(asked(), [hidden, back]);
+      expect(navigation(), [dark, light]);
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       expect(find.byType(CameraScreen, skipOffstage: false), findsNothing);
@@ -749,34 +767,35 @@ void main() {
       await t.pump(const Duration(seconds: 1));
     });
 
-    // A newer phone draws the app under its bars: hiding them, the edges to
-    // keep free are gone. On an older one the window grows by them.
+    // The app is drawn under the status bar on every phone, and under the
+    // navigation bar on newer ones.
     for (final older in [false, true]) {
-      testWidgets('nothing moves for the bars ${older ? 'on an older phone' : 'on a newer phone'}', (t) async {
+      testWidgets('nothing moves for the status bar ${older ? 'on an older phone' : 'on a newer phone'}', (t) async {
         await show(t);
         const dpr = 2.75;
-        void barsThere(bool there) {
-          t.view.physicalSize = Size(1080, older && there ? 2340 - 126 : 2340);
-          t.view.padding = there ? FakeViewPadding(top: 66, bottom: older ? 0 : 126) : FakeViewPadding.zero;
+        final all = Size(1080, older ? 2340 - 126 : 2340);
+        void barThere(bool there) {
+          t.view.physicalSize = all;
+          t.view.padding = FakeViewPadding(top: there ? 66 : 0, bottom: older ? 0 : 126);
           t.view.viewPadding = t.view.padding;
         }
 
-        barsThere(true);
+        barThere(true);
         await t.pump();
         await record(t);
         final before = places(t), picture = t.getRect(pictureOn);
         expect(before['camera-stop']!.bottom, lessThan((2340 - 126) / dpr));
         await t.tap(key('camera-dark'));
         await t.pump();
-        barsThere(false);
+        barThere(false);
         await t.pump();
-        expect(t.getRect(key('camera-darkness')), Offset.zero & const Size(1080, 2340) / dpr, reason: 'all of the screen, where the bars were too');
+        expect(t.getRect(key('camera-darkness')), Offset.zero & all / dpr, reason: 'all of it, also where the bars are');
         await t.tapAt(middle(t));
         await t.pump();
-        expect(places(t), before, reason: 'the bars are not back yet');
+        expect(places(t), before, reason: 'the bar is not back yet');
         expect(t.getRect(pictureOn), picture);
         await t.pump(const Duration(milliseconds: 300));
-        barsThere(true);
+        barThere(true);
         await t.pump();
         expect(places(t), before);
         await t.pump(const Duration(seconds: 1));
