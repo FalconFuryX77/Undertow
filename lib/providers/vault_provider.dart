@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
+import '../camera/camera_quality.dart';
 import '../models/vault_item.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/export_store.dart';
@@ -198,6 +199,7 @@ class VaultProvider extends ChangeNotifier {
           await RecordingKeys.publicKey(session),
           vibrate: RecordingKeys.vibrate(session),
           trigger: TriggerSettings.of(session),
+          quality: CameraQuality.of(session),
         );
       }
     } catch (e) {
@@ -330,6 +332,7 @@ class VaultProvider extends ChangeNotifier {
             pub,
             vibrate: RecordingKeys.vibrate(session),
             trigger: TriggerSettings.of(session),
+            quality: CameraQuality.of(session),
           ),
         );
       } catch (e) {
@@ -339,11 +342,29 @@ class VaultProvider extends ChangeNotifier {
     return moved;
   }
 
+  /// Keeps [q] for this vault's camera, and hands it to the capture keys if
+  /// they are armed for this vault, so they use it at once.
+  Future<void> setCameraQuality(CameraQuality q) async {
+    final session = _vault.session;
+    if (session == null) return;
+    await q.save(session);
+    if (!VaultRecorder.isAvailable || !RecordingKeys.wantsArmed(session)) return;
+    final st = await VaultRecorder.status();
+    if (!session.isOpen || !st.armed || st.armedKey != await RecordingKeys.id(session)) return;
+    await VaultRecorder.arm(
+      await RecordingKeys.publicKey(session),
+      vibrate: RecordingKeys.vibrate(session),
+      trigger: TriggerSettings.of(session),
+      quality: q,
+    );
+  }
+
   /// Progress of a video moving into the vault (0..1), null when none is.
   final ValueNotifier<double?> videoProgress = ValueNotifier(null);
 
-  /// Streams one staged camera video into the vault as an MP4: decrypted
-  /// and packed on the fly, never whole in memory or on disk.
+  /// Streams one staged camera video into the vault as an MP4, or a raw
+  /// photo as a DNG: decrypted and packed on the fly, never whole in memory
+  /// or on disk.
   Future<bool> _importVideo(VaultSession session, String id, List<RecordingKeyPair> keys, String tag, String mark) async {
     StagedVideo? v;
     for (final k in keys) {
@@ -357,7 +378,11 @@ class VaultProvider extends ChangeNotifier {
       return false;
     }
     try {
-      final title = 'Video ${_stamp(video.startedAt)}${video.complete ? '' : ' (cut short)'}$mark.mp4';
+      final cut = video.complete ? '' : ' (cut short)';
+      final part = video.part > 1 ? ' (part ${video.part})' : '';
+      final title = video.raw
+          ? 'Photo ${_stamp(video.startedAt)}$mark.dng'
+          : 'Video ${_stamp(video.startedAt)}$part$cut$mark.mp4';
       videoProgress.value = 0;
       await _vault.whileBusy(
         () => session.importStream(
@@ -365,8 +390,8 @@ class VaultProvider extends ChangeNotifier {
           VaultItem(
             id: _uuid.v4(),
             title: title,
-            category: ItemKind.video,
-            mimeType: 'video/mp4',
+            category: video.raw ? ItemKind.image : ItemKind.video,
+            mimeType: video.raw ? 'image/x-adobe-dng' : 'video/mp4',
             fileSizeBytes: video.length,
             createdAt: video.startedAt,
             updatedAt: DateTime.now(),

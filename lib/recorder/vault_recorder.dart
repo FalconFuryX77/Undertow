@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 
+import '../camera/camera_quality.dart';
 import '../vault/vault_container.dart';
 
 class RecorderStatus {
@@ -41,14 +42,19 @@ class RecorderStatus {
   });
 }
 
-/// A staged camera video, opened for streaming as an MP4 of [length] bytes.
+/// A staged camera video, opened for streaming as an MP4 of [length] bytes;
+/// or a raw photo ([raw]), streamed as a DNG.
 class StagedVideo {
   final int handle;
   final int length;
   final DateTime startedAt;
   final Duration duration;
   final bool complete;
-  const StagedVideo(this.handle, this.length, this.startedAt, this.duration, this.complete);
+
+  /// Which part of a long recording it is, from 1.
+  final int part;
+  final bool raw;
+  const StagedVideo(this.handle, this.length, this.startedAt, this.duration, this.complete, {this.part = 1, this.raw = false});
 
   /// This vault's, but nothing was recorded: discard it.
   static final StagedVideo empty = StagedVideo(-1, 0, DateTime.fromMillisecondsSinceEpoch(0), Duration.zero, false);
@@ -86,7 +92,7 @@ class OpenedRecording {
   /// before it captured anything): discard it.
   final bool empty;
 
-  /// This vault's, but a video from the camera: it is too big for memory
+  /// This vault's, but a video or a raw photo: it is too big for memory
   /// and moves in through [VaultRecorder.openVideo] instead.
   final bool video;
 
@@ -149,12 +155,13 @@ class VaultRecorder {
 
   /// Starts listening for [trigger] (volume-down ×3 by default) while the
   /// screen is off. [alwaysListen] also listens with the screen on (tests
-  /// only).
+  /// only). [quality]: for the capture keys.
   static Future<void> arm(
     Uint8List publicKey, {
     bool vibrate = true,
     bool alwaysListen = false,
     TriggerSettings trigger = TriggerSettings.standard,
+    CameraQuality quality = CameraQuality.standard,
   }) =>
       _channel.invokeMethod('arm', {
         'key': publicKey,
@@ -164,6 +171,7 @@ class VaultRecorder {
         'presses': trigger.presses,
         'assist': trigger.assist,
         'capture': trigger.capture,
+        ...quality.toArguments(),
       });
 
   /// Whether the assistant-button entry point is switched on, and whether
@@ -254,7 +262,8 @@ class VaultRecorder {
     );
   }
 
-  /// Opens a staged camera video for streaming into the vault as an MP4.
+  /// Opens a staged camera video for streaming into the vault as an MP4,
+  /// or a raw photo as a DNG.
   /// Null if it isn't encrypted to [keys].
   static Future<StagedVideo?> openVideo(String id, RecordingKeyPair keys) async {
     final m = await _channel.invokeMapMethod<String, Object?>('videoOpen', {'id': id, 'key': keys.priv, 'pub': keys.pub});
@@ -266,6 +275,8 @@ class VaultRecorder {
       DateTime.fromMillisecondsSinceEpoch((m['startedAt'] as num).toInt()),
       Duration(milliseconds: (m['durationMs'] as num).toInt()),
       m['complete'] == true,
+      part: (m['part'] as num?)?.toInt() ?? 1,
+      raw: m['raw'] == true,
     );
   }
 

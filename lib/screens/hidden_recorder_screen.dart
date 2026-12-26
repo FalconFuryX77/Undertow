@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../camera/camera_quality.dart';
 import '../providers/unlock_provider.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/vault_service.dart';
@@ -84,7 +85,7 @@ class _HiddenRecorderScreenState extends State<HiddenRecorderScreen> {
     final pub = await RecordingKeys.publicKey(session);
     _myKey = await VaultRecorder.keyId(pub);
     if (_trigger.assist) await VaultRecorder.setAssistEnabled(true);
-    await VaultRecorder.arm(pub, vibrate: _vibrate, trigger: _trigger);
+    await VaultRecorder.arm(pub, vibrate: _vibrate, trigger: _trigger, quality: CameraQuality.of(session));
   }
 
   Future<void> _setArmed(bool on) async {

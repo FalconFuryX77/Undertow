@@ -2,6 +2,160 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import 'camera_quality.dart';
+
+/// What a level of video quality means with the camera that is open.
+class VideoLevelInfo {
+  final int width;
+  final int height;
+  final int fps;
+
+  /// H.265 rather than H.264.
+  final bool hevc;
+  final bool tenBit;
+
+  /// Of the picture, in bits a second.
+  final int bitRate;
+  final bool stereo;
+
+  /// How long a recording has room for now.
+  final Duration left;
+
+  const VideoLevelInfo({
+    required this.width,
+    required this.height,
+    required this.fps,
+    required this.hevc,
+    required this.tenBit,
+    required this.bitRate,
+    required this.stereo,
+    required this.left,
+  });
+
+  factory VideoLevelInfo._fromMap(Map<Object?, Object?> m) => VideoLevelInfo(
+        width: (m['width'] as num).toInt(),
+        height: (m['height'] as num).toInt(),
+        fps: (m['fps'] as num).toInt(),
+        hevc: m['hevc'] == true,
+        tenBit: m['tenBit'] == true,
+        bitRate: (m['bitRate'] as num).toInt(),
+        stereo: m['stereo'] == true,
+        left: Duration(seconds: (m['secondsLeft'] as num).toInt()),
+      );
+}
+
+/// What can be set with the camera that is open, as the phone says. What
+/// isn't in here isn't shown.
+class CameraOffers {
+  final double zoomMin;
+  final double zoomMax;
+
+  /// Where the zoom changes lens, 1 among them.
+  final List<double> zoomStops;
+
+  /// Lenses the zoom doesn't reach: cameras of their own, opened by [id].
+  final List<({String id, double zoom})> lenses;
+
+  /// 0: no light; 1: on and off; more: that many strengths.
+  final int lightLevels;
+  final bool canFocus;
+
+  /// Brightness, in steps of [brightnessStep] stops of light.
+  final int brightnessMin;
+  final int brightnessMax;
+  final double brightnessStep;
+  final bool tenBit;
+
+  /// Noise reduction or sharpening can be switched off.
+  final bool lessProcessed;
+
+  /// The size of a raw photo, or null: none.
+  final ({int width, int height})? raw;
+  final Map<String, ({int width, int height})> photoLevels;
+
+  /// Only the levels this camera has, by name.
+  final Map<String, VideoLevelInfo> videoLevels;
+
+  const CameraOffers({
+    this.zoomMin = 1,
+    this.zoomMax = 1,
+    this.zoomStops = const [1],
+    this.lenses = const [],
+    this.lightLevels = 0,
+    this.canFocus = false,
+    this.brightnessMin = 0,
+    this.brightnessMax = 0,
+    this.brightnessStep = 0,
+    this.tenBit = false,
+    this.lessProcessed = false,
+    this.raw,
+    this.photoLevels = const {},
+    this.videoLevels = const {},
+  });
+
+  factory CameraOffers.fromMap(Map<String, Object?> m) {
+    ({int width, int height})? size(Object? v) =>
+        v is List && v.length == 2 ? (width: (v[0] as num).toInt(), height: (v[1] as num).toInt()) : null;
+    int whole(String k) => (m[k] as num?)?.toInt() ?? 0;
+    double real(String k, double none) => (m[k] as num?)?.toDouble() ?? none;
+    return CameraOffers(
+      zoomMin: real('zoomMin', 1),
+      zoomMax: real('zoomMax', 1),
+      zoomStops: [for (final z in (m['zoomStops'] as List?) ?? const [1]) (z as num).toDouble()],
+      lenses: [
+        for (final l in ((m['lenses'] as List?) ?? const []).cast<Map<Object?, Object?>>())
+          (id: l['id'] as String, zoom: (l['zoom'] as num).toDouble()),
+      ],
+      lightLevels: whole('lightLevels'),
+      canFocus: m['canFocus'] == true,
+      brightnessMin: whole('brightnessMin'),
+      brightnessMax: whole('brightnessMax'),
+      brightnessStep: real('brightnessStep', 0),
+      tenBit: m['tenBit'] == true,
+      lessProcessed: m['lessProcessed'] == true,
+      raw: size(m['raw']),
+      photoLevels: {
+        for (final e in ((m['photoLevels'] as Map?) ?? const {}).entries) e.key as String: ?size(e.value),
+      },
+      videoLevels: {
+        for (final e in ((m['videoLevels'] as Map?) ?? const {}).entries)
+          e.key as String: VideoLevelInfo._fromMap(e.value as Map<Object?, Object?>),
+      },
+    );
+  }
+}
+
+/// How a video being recorded is doing.
+class VideoStatus {
+  final bool recording;
+  final Duration duration;
+
+  /// How long there is room for from now on.
+  final Duration left;
+
+  /// Which part of the recording is being written (a long one is cut).
+  final int part;
+
+  /// How much picture was lost because the storage was too slow.
+  final Duration stalled;
+
+  /// Why it ended by itself; what there is of it is kept. Null while it runs.
+  final String? ended;
+
+  /// Android says the phone is getting too hot.
+  final bool hot;
+
+  const VideoStatus({
+    required this.recording,
+    required this.duration,
+    required this.left,
+    required this.part,
+    required this.stalled,
+    required this.ended,
+    required this.hot,
+  });
+}
+
 /// What the opened camera offers (from VaultCamera.kt).
 class CameraInfo {
   final int textureId;
@@ -20,6 +174,13 @@ class CameraInfo {
   final bool hasFlash;
   final bool video;
 
+  /// The size photos get now, or null (when it is open for videos).
+  final ({int width, int height})? photo;
+
+  /// Photos come with a raw one, as asked for and offered.
+  final bool raw;
+  final CameraOffers offers;
+
   const CameraInfo({
     required this.textureId,
     required this.width,
@@ -30,6 +191,9 @@ class CameraInfo {
     required this.canSwitch,
     required this.hasFlash,
     required this.video,
+    this.photo,
+    this.raw = false,
+    this.offers = const CameraOffers(),
   });
 
   factory CameraInfo.fromMap(Map<String, Object?> m) => CameraInfo(
@@ -42,6 +206,12 @@ class CameraInfo {
         canSwitch: m['canSwitch'] == true,
         hasFlash: m['hasFlash'] == true,
         video: m['video'] == true,
+        photo: switch (m['photo']) {
+          [final num w, final num h] => (width: w.toInt(), height: h.toInt()),
+          _ => null,
+        },
+        raw: m['rawOn'] == true,
+        offers: CameraOffers.fromMap(m),
       );
 }
 
@@ -56,9 +226,17 @@ class VaultCamera {
   static bool get isAvailable => Platform.isAndroid;
 
   /// [located]: whether photos say where they were taken (the vault's
-  /// camera); the cover's camera never does.
-  static Future<CameraInfo> open({bool front = false, bool video = false, bool located = true}) async {
-    final m = await _channel.invokeMapMethod<String, Object?>('open', {'front': front, 'video': video, 'located': located});
+  /// camera); the cover's camera never does. [lens]: one of
+  /// [CameraOffers.lenses]. Flash and light are off, whatever they were.
+  static Future<CameraInfo> open({
+    bool front = false,
+    bool video = false,
+    bool located = true,
+    CameraQuality quality = CameraQuality.standard,
+    String? lens,
+  }) async {
+    final m = await _channel.invokeMapMethod<String, Object?>(
+        'open', {'front': front, 'video': video, 'located': located, 'lens': ?lens, ...quality.toArguments()});
     return CameraInfo.fromMap(m!);
   }
 
@@ -76,13 +254,21 @@ class VaultCamera {
 
   /// Takes a photo. The JPEG keeps the camera's EXIF, and [located] says
   /// whether it also says where it was taken.
-  static Future<({Uint8List data, int width, int height, bool located})> photo() async {
-    final m = (await _channel.invokeMapMethod<String, Object?>('photo'))!;
+  ///
+  /// With [CameraInfo.raw] and [publicKey] (the vault's recording key)
+  /// there is a raw photo beside it, encrypted as it was made and staged
+  /// like a video as [raw], to be moved in by
+  /// [VaultProvider.importRecordings]; [rawError] says why there isn't.
+  static Future<({Uint8List data, int width, int height, bool located, String? raw, String? rawError})> photo(
+      {Uint8List? publicKey}) async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('photo', {'key': ?publicKey}))!;
     return (
       data: m['data'] as Uint8List,
       width: (m['width'] as num).toInt(),
       height: (m['height'] as num).toInt(),
       located: m['located'] == true,
+      raw: m['raw'] as String?,
+      rawError: m['rawError'] as String?,
     );
   }
 
@@ -93,7 +279,23 @@ class VaultCamera {
     return (id: m['id'] as String, audio: m['audio'] == true);
   }
 
-  /// Stops and finishes the staged file. [error] says why it ended early.
+  /// How the video being recorded is doing; asked for about once a second.
+  static Future<VideoStatus> videoStatus() async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('videoStatus'))!;
+    int whole(String k) => (m[k] as num?)?.toInt() ?? 0;
+    return VideoStatus(
+      recording: m['recording'] == true,
+      duration: Duration(milliseconds: whole('durationMs')),
+      left: Duration(seconds: whole('secondsLeft')),
+      part: whole('part'),
+      stalled: Duration(milliseconds: whole('stalledMs')),
+      ended: m['ended'] as String?,
+      hot: m['hot'] == true,
+    );
+  }
+
+  /// Stops and finishes the staged files; of a video that ended by itself,
+  /// what it came to. [error] says why it ended early.
   static Future<({String id, Duration duration, String? error})?> stopVideo() async {
     final m = await _channel.invokeMapMethod<String, Object?>('stopVideo');
     if (m == null) return null;
@@ -114,7 +316,27 @@ class VaultCamera {
   /// Stops it and makes it visible in the phone's gallery.
   static Future<void> stopPlainVideo() => _channel.invokeMethod('stopPlainVideo');
 
-  static Future<bool> torch(bool on) async => await _channel.invokeMethod<bool>('torch', {'on': on}) ?? false;
+  /// The light. [strength], from 0 to 1, where the phone has strengths.
+  static Future<bool> torch(bool on, {double strength = 1}) async =>
+      await _channel.invokeMethod<bool>('torch', {'on': on, 'strength': strength}) ?? false;
+
+  /// The flash for photos: 'off', 'auto' or 'on'. Returns what is set.
+  static Future<String> flash(String mode) async => await _channel.invokeMethod<String>('flash', {'mode': mode}) ?? 'off';
+
+  /// Only the latest of several calls counts, so it can follow a finger.
+  static Future<void> zoom(double ratio) => _channel.invokeMethod('zoom', {'ratio': ratio});
+
+  /// Focuses, and measures the light, at [x], [y] of the upright preview
+  /// (0..1 from its top left). It goes back to following the scene after
+  /// 5 seconds, or, with [hold], when asked to. Whether it found focus.
+  static Future<bool> focus(double x, double y, {bool hold = false}) async =>
+      await _channel.invokeMethod<bool>('focus', {'x': x, 'y': y, 'hold': hold}) ?? false;
+
+  /// Back to following the scene.
+  static Future<void> followFocus() => _channel.invokeMethod('focus', const <String, Object?>{});
+
+  /// In [CameraOffers.brightnessStep]s; returns what is set.
+  static Future<int> brightness(int steps) async => await _channel.invokeMethod<int>('brightness', {'steps': steps}) ?? 0;
 
   /// Stops any video (it's kept) and releases the camera.
   static Future<void> close() => _channel.invokeMethod('close');
