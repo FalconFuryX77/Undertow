@@ -61,6 +61,9 @@ class FakeRecorder {
   /// The videos opened, by id: all of one is read for that.
   final List<String> opened = [];
 
+  /// When they were finished.
+  int modified = 0;
+
   /// Called when the waiting files are listed.
   Future<void> Function()? onList;
 
@@ -89,7 +92,7 @@ class FakeRecorder {
         pairs++;
         return {'pub': Uint8List.fromList(List.filled(16, pairs)), 'priv': Uint8List.fromList(List.filled(8, pairs + 100))};
       case 'pending':
-        final list = [for (final e in staged.entries) {'id': e.key, 'size': e.value.data.length, 'modified': 0}];
+        final list = [for (final e in staged.entries) {'id': e.key, 'size': e.value.data.length, 'modified': modified}];
         await onList?.call();
         return list;
       case 'owner':

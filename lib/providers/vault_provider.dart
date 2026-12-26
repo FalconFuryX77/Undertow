@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import '../camera/camera_quality.dart';
 import '../models/vault_item.dart';
+import '../recorder/overwrite.dart';
 import '../recorder/vault_recorder.dart';
 import '../services/export_pin.dart';
 import '../services/export_store.dart';
@@ -115,8 +116,12 @@ class VaultProvider extends ChangeNotifier {
   ItemKind? _selectedCategory;
   ItemKind? get selectedCategory => _selectedCategory;
 
-  VaultProvider({required VaultService vaultService, Uuid? uuid})
+  /// The backup, for what is overwritten when everything is full.
+  final BackupOfItems? _backupOfItems;
+
+  VaultProvider({required VaultService vaultService, Uuid? uuid, BackupOfItems? backupOfItems})
     : _vault = vaultService,
+      _backupOfItems = backupOfItems,
       _uuid = uuid ?? const Uuid() {
     _lockedSub = _vault.onLocked.listen((_) => clearVaultSession());
     // Sealed mode: a backup in the background seals items away (see
@@ -182,6 +187,7 @@ class VaultProvider extends ChangeNotifier {
 
   Future<void> loadVault() async {
     _refreshFromSession();
+    if (_vault.session case final s?) _showReplaced(s);
     // The recorder is taken over (or switched off) first; then recordings
     // made while the vault was locked move in.
     unawaited(claimRecorder().then((_) => importRecordings()).catchError((Object _) => 0));
@@ -277,23 +283,99 @@ class VaultProvider extends ChangeNotifier {
   /// taken: by the phone, where it can wait in any case, or else by the
   /// vault, in the room it has. The phone is asked first, as that takes no
   /// time. If it can't be told, the photo is taken.
-  Future<bool> hasRoomForPhoto(int bytes) async {
+  ///
+  /// [overwriting]: older recordings may give way to it.
+  Future<bool> hasRoomForPhoto(int bytes, {Overwriting? overwriting}) async {
     try {
       final free = await phoneFree();
       if (free == null || free >= bytes) return true;
       final now = await roomNow();
-      return now == null || now.room.fits(bytes, now.phoneFree);
+      if (now == null || now.room.fits(bytes, now.phoneFree)) return true;
+      return overwriting != null && await mayReplace(overwriting, bytes);
     } catch (e) {
       debugPrint('room for a photo not known: $e');
       return true;
     }
   }
 
+  // ─── When everything is full ─────────────────────────────────────
+
+  /// What gave way to new recordings and hasn't been looked at yet.
+  final ValueNotifier<List<Replaced>> replaced = ValueNotifier(const []);
+
+  /// What waits is being moved in by [moveInReplacing] just now.
+  bool _replacing = false;
+
+  void _showReplaced(VaultSession s) {
+    if (s.isOpen && identical(_vault.session, s)) replaced.value = Overwrite.log(s);
+  }
+
+  /// They have been looked at.
+  Future<void> replacedSeen() async {
+    final s = _vault.session;
+    if (s == null) return;
+    await Overwrite.seen(s);
+    _showReplaced(s);
+  }
+
+  /// Whether the open vault is set to replacing, and has enough that may
+  /// give way to [bytes].
+  Future<bool> mayReplace(Overwriting o, int bytes) async {
+    final s = _vault.session;
+    if (s == null || !Overwrite.isOn(s)) return false;
+    return await Overwrite.wouldGo(s, bytes, since: o.since, backup: _backupOfItems) != null;
+  }
+
+  /// Moves the files [o] names into the open vault, the smallest first;
+  /// where one finds no room, the oldest recordings give way to it. Used
+  /// only once the phone is full as well, so the vault doesn't grow by it.
+  /// [one]: only the smallest, which gives the phone room soonest; while a
+  /// video runs that needs it. How many moved in, and whether one of them
+  /// didn't as there is nothing left that may go.
+  Future<({int moved, bool stuck})> moveInReplacing(Overwriting o, {bool one = false}) async {
+    final s = _vault.session;
+    if (s == null || !Overwrite.isOn(s)) return (moved: 0, stuck: true);
+    final now = Overwriting(o.since, only: o.only)..ids.addAll(o.ids);
+    if (one) {
+      final there = [for (final p in await VaultRecorder.pending()) if (o.ids.contains(p.id)) p]..sort((a, b) => a.size.compareTo(b.size));
+      now.ids.retainAll({if (there.isNotEmpty) there.first.id});
+    }
+    final moved = await _import(startedHere: true, overwriting: now);
+    return (moved: moved, stuck: s.isOpen && waitingOf(now.ids) > 0);
+  }
+
+  /// What would go if everything that waits moved in now, the first to go
+  /// first; null: there isn't enough that may, or the vault isn't set to
+  /// it. Of what came in while the vault was locked its owner is asked.
+  Future<List<VaultItem>?> wouldGoForWaiting() async {
+    final s = _vault.session;
+    if (s == null || !Overwrite.isOn(s) || _waiting.isEmpty) return null;
+    final went = await Overwrite.wouldGo(s, _waiting.values.fold(0, (a, b) => a + b),
+        since: await _firstWaiting(), backup: _backupOfItems);
+    return went == null || went.isEmpty ? null : [for (final e in went) e.item];
+  }
+
+  /// Its owner was shown [items], from [wouldGoForWaiting], and has said yes:
+  /// these may go, and no others. If they turn out not to be enough (one is a
+  /// favourite now, or the backup hasn't got it after all), what still waits
+  /// is asked about once more.
+  Future<void> replaceForWaiting(List<VaultItem> items) async => moveInReplacing(
+      Overwriting(await _firstWaiting(), only: {for (final i in items) i.id})..ids.addAll(_waiting.keys));
+
+  /// When the first of what waits was finished: nothing newer gives way.
+  Future<DateTime> _firstWaiting() async {
+    var first = DateTime.now();
+    for (final p in await VaultRecorder.pending()) {
+      if (_waiting.containsKey(p.id) && p.modified.isBefore(first)) first = p.modified;
+    }
+    return first;
+  }
+
   /// The vault may have more room now: what waits for it tries again. By
   /// itself after every change in the vault (something was deleted, or is
   /// now only in the backup); called when storage was added.
   void roomMade() {
-    if (_roomAsked || (_waiting.isEmpty && _importing == null)) return;
+    if (_replacing || _roomAsked || (_waiting.isEmpty && _importing == null)) return;
     _roomAsked = true;
     unawaited(_import(onlyWaiting: true).catchError((Object _) => 0));
   }
@@ -310,7 +392,7 @@ class VaultProvider extends ChangeNotifier {
   /// that vouches for what lands there.
   Future<int> importRecordings({bool startedHere = false}) => _import(startedHere: startedHere);
 
-  Future<int> _import({bool startedHere = false, bool onlyWaiting = false}) async {
+  Future<int> _import({bool startedHere = false, bool onlyWaiting = false, Overwriting? overwriting}) async {
     final session = _vault.session;
     // One run at a time. (A run for another, now locked vault doesn't count
     // for this one.) What was just recorded, or room just made, may be
@@ -327,10 +409,12 @@ class VaultProvider extends ChangeNotifier {
     }
     if (onlyWaiting) _roomAsked = false;
     _importingFor = session;
-    _importingAll = !onlyWaiting;
-    final run = _importRecordings(session, startedHere, onlyWaiting ? _waiting.keys.toSet() : null);
+    _importingAll = !onlyWaiting && overwriting == null;
+    _replacing = overwriting != null;
+    final run = _importRecordings(session, startedHere, overwriting?.ids.toSet() ?? (onlyWaiting ? _waiting.keys.toSet() : null), overwriting);
     _importing = run;
     return run.whenComplete(() {
+      if (overwriting != null) _replacing = false;
       if (identical(_importing, run)) {
         _importing = null;
         _importingFor = null;
@@ -342,8 +426,9 @@ class VaultProvider extends ChangeNotifier {
   static const String whileLocked = ' (while locked)';
   static const String whileLockedTag = 'while-locked';
 
-  /// [only]: look at these files, and no others.
-  Future<int> _importRecordings(VaultSession? session, bool startedNow, Set<String>? only) async {
+  /// [only]: look at these files, and no others. [overwriting]: what is in
+  /// the vault may give way to them.
+  Future<int> _importRecordings(VaultSession? session, bool startedNow, Set<String>? only, Overwriting? overwriting) async {
     if (session == null || !VaultRecorder.isAvailable || (only != null && only.isEmpty)) return 0;
     final keys = RecordingKeys.all(session);
     if (keys.isEmpty) return 0; // this vault has never recorded
@@ -353,7 +438,10 @@ class VaultProvider extends ChangeNotifier {
     final waiting = <String, int>{};
     final waitingKeys = <String>{};
     try {
-      for (final p in await VaultRecorder.pending()) {
+      final list = await VaultRecorder.pending();
+      // The phone is full: what is soonest done gives it room soonest.
+      if (overwriting != null) list.sort((a, b) => a.size.compareTo(b.size));
+      for (final p in list) {
         if (!session.isOpen) break;
         if (only != null && !only.contains(p.id)) continue;
         final startedHere = seen.putIfAbsent(p.id, () => startedNow);
@@ -363,6 +451,10 @@ class VaultProvider extends ChangeNotifier {
         // Opening a video reads all of it, gigabytes: not if it can't fit.
         // (In the vault it may be a little smaller than it is here.)
         Future<bool> fits() async {
+          if (overwriting != null) {
+            // It is there and finished; only now may something go for it.
+            if (await Overwrite.makeRoom(session, p.size, since: overwriting.since, only: overwriting.only, backup: _backupOfItems)) return true;
+          }
           final room = await session.room(), atLeast = p.size - p.size ~/ 16 - (1 << 20);
           if (room.fits(atLeast, await phoneFree())) return true;
           if (room.fits(atLeast, null)) _forPhone.add(p.id);
@@ -469,7 +561,7 @@ class VaultProvider extends ChangeNotifier {
         // A photo may have come to wait meanwhile: it stays on the list.
         _setWaiting({
           for (final e in _waiting.entries)
-            if (!waitedBefore.contains(e.key)) e.key: e.value,
+            if (!waitedBefore.contains(e.key) || (only != null && !only.contains(e.key))) e.key: e.value,
           ...waiting,
         });
       }
@@ -478,7 +570,8 @@ class VaultProvider extends ChangeNotifier {
         k.wipe();
       }
     }
-    if (moved > 0 && identical(_vault.session, session)) _refreshFromSession();
+    if (overwriting != null) _showReplaced(session);
+    if ((moved > 0 || overwriting != null) && identical(_vault.session, session)) _refreshFromSession();
     if (session.isOpen && only == null) {
       try {
         await RecordingKeys.rotateIfDue(
@@ -574,7 +667,10 @@ class VaultProvider extends ChangeNotifier {
   /// [takenIn] and [key]: the vault that was open when it was taken, and its
   /// public recording key. If that one has locked since, the photo is kept
   /// encrypted to it, and moves in at its next unlock.
-  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key}) async {
+  ///
+  /// [overwriting]: older recordings may give way to it, if the phone is
+  /// full as well.
+  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key, Overwriting? overwriting}) async {
     final session = takenIn ?? _vault.session;
     if (session == null) return null;
     final now = DateTime.now();
@@ -590,7 +686,18 @@ class VaultProvider extends ChangeNotifier {
     );
     try {
       if (!session.isOpen) throw StateError('locked');
-      await _vault.whileBusy(() => session.importBytes(jpeg, item));
+      await _vault.whileBusy(() async {
+        try {
+          await session.importBytes(jpeg, item);
+        } catch (e) {
+          if (overwriting == null || !session.isOpen || !Overwrite.isOn(session)) rethrow;
+          if (e is! NeedsMoreShellsException && !phoneIsFull(e)) rethrow;
+          if (!Overwrite.phoneFull(await phoneFree(), jpeg.length)) rethrow;
+          if (!await Overwrite.makeRoom(session, jpeg.length, since: overwriting.since, backup: _backupOfItems)) rethrow;
+          _showReplaced(session);
+          await session.importBytes(jpeg, item);
+        }
+      });
     } catch (e) {
       if (!session.isOpen) {
         if (key == null) rethrow;
@@ -603,6 +710,7 @@ class VaultProvider extends ChangeNotifier {
       final id = await VaultRecorder.keepPhoto(await RecordingKeys.publicKey(session), jpeg, now);
       if (identical(_vault.session, session)) {
         _startedHereIn(session)[id] = true;
+        overwriting?.ids.add(id);
         if (phoneIsFull(e)) _forPhone.add(id);
         _setWaiting({..._waiting, id: jpeg.length});
       }
@@ -633,6 +741,16 @@ class VaultProvider extends ChangeNotifier {
   /// what the phone has).
   bool isReleased(VaultItem item) => _vault.session?.entryById(item.id)?.isReleased ?? false;
 
+  /// Whether nothing of [item] is on the phone that could be shown or played.
+  bool nothingHere(VaultItem item) {
+    final r = _vault.session?.entryById(item.id)?.released;
+    return r != null && r.previewKey == null;
+  }
+
+  /// Of an item that is only in the backup because it gave way to new
+  /// recordings: what is known of it there.
+  There? gaveWay(VaultItem item) => switch (_vault.session) { final s? => Overwrite.there(s, item.id), _ => null };
+
   /// After something changed the vault outside this provider (a fetch).
   void refresh() => _refreshFromSession();
 
@@ -661,6 +779,7 @@ class VaultProvider extends ChangeNotifier {
     _startedHereFor = null;
     _startedHere = {};
     _setWaiting(const {});
+    replaced.value = const [];
     notifyListeners();
   }
 

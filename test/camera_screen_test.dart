@@ -15,6 +15,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/recorder/overwrite.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
 import 'package:gesture_unlock/screens/camera_panel.dart';
 import 'package:gesture_unlock/screens/camera_screen.dart';
@@ -82,9 +83,9 @@ class Vault extends VaultProvider {
   }
 
   @override
-  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key}) async {
+  Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key, Overwriting? overwriting}) async {
     if (storingFails case final why?) throw why;
-    return super.importPhoto(jpeg, takenIn: takenIn, key: key);
+    return super.importPhoto(jpeg, takenIn: takenIn, key: key, overwriting: overwriting);
   }
 
   @override

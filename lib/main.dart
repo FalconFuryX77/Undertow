@@ -9,6 +9,7 @@ import 'providers/vault_provider.dart';
 import 'models/vault_state.dart';
 import 'services/vault_clipboard.dart';
 import 'sync/auto_backup.dart';
+import 'sync/vault_sync.dart';
 import 'services/vault_service.dart';
 import 'cover/cover_settings.dart';
 import 'cover/gallery_home_screen.dart';
@@ -72,7 +73,7 @@ class SecretVaultApp extends StatelessWidget {
           create: (_) => unlock ?? UnlockProvider(vaultService: vaultService),
         ),
         ChangeNotifierProvider(
-          create: (_) => VaultProvider(vaultService: vaultService),
+          create: (_) => VaultProvider(vaultService: vaultService, backupOfItems: VaultSync()),
         ),
       ],
       child: Builder(
