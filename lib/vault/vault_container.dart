@@ -1796,7 +1796,14 @@ class VaultSession {
       }
       return out;
     });
-    return _crypto.bulk.openChunks(c.key, sealed, aads);
+    try {
+      return await _crypto.bulk.openChunks(c.key, sealed, aads);
+    } on TamperedDataException {
+      // A lock doesn't wait for a read, and wipes the key under it: that
+      // says nothing about the item.
+      if (_closing) throw StateError(Tx.vaultIsLocked);
+      rethrow;
+    }
   }
 
   /// Decrypts [length] bytes of [entry] starting at [offset], touching only

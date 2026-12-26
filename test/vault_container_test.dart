@@ -156,6 +156,32 @@ void main() {
   });
 
   group('files: streaming, integrity, deletion', () {
+    test('a lock while an item is read: the read says "locked", never that the item was tampered with', () async {
+      final data = await (await sourceFile('a', 150000)).readAsBytes();
+      var s = await createVault(chunks: 64);
+      await s.importBytes(data, _meta('a', 'a'));
+      var cutOff = 0;
+      // The lock comes at every moment of the read, from its start to after its end.
+      for (var moment = 0; moment < 60; moment++) {
+        final read = s.readAll(s.entries.single).then<Object>((b) => b, onError: (Object e) => e);
+        for (var i = 0; i < moment; i++) {
+          await null;
+        }
+        await s.close();
+        final got = await read;
+        if (got is Uint8List) {
+          expect(got, data);
+        } else {
+          expect(got, isA<StateError>(), reason: 'locked at moment $moment: $got');
+          cutOff++;
+        }
+        s = (await VaultContainer(containerFile, crypto).unlockWithPin(pb('482913')))!;
+        expect(await s.readAll(s.entries.single), data, reason: 'nothing happened to the item');
+      }
+      expect(cutOff, greaterThan(0), reason: 'the lock did come in the middle of a read');
+      await s.close();
+    });
+
     test('multi-chunk file round-trips byte for byte', () async {
       final s = await createVault();
       final src = await sourceFile('big.bin', 3 * 65508 + 1234);

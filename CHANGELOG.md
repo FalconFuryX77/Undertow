@@ -28,6 +28,10 @@ Security-relevant changes are marked **security**.
   nothing of the item under way. Cancel while fetching does the same; on a
   dead line it did nothing before. **By their code, a restore in released
   versions has this too: v3.0.0 to v3.2.1.**
+- A file that was just being opened when the vault locked was reported as
+  modified or damaged. Nothing was wrong with it: the lock had wiped its key
+  under the read. It now says that the vault is locked (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a
