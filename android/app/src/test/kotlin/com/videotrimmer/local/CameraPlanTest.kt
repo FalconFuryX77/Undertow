@@ -179,6 +179,27 @@ class CameraPlanTest {
     }
 
     @Test
+    fun `a pretended phone has what is left beside the files that wait, and the real one is asked again after it`() {
+        val dir = java.nio.file.Files.createTempDirectory("waiting").toFile()
+        try {
+            val real = PhoneStorage.free(dir)
+            assertEquals(RecordingRoom.LEAST_PART, PhoneStorage.leastPart)
+            PhoneStorage.pretend(1000, 40)
+            assertEquals(1000, PhoneStorage.free(dir))
+            assertEquals(40, PhoneStorage.leastPart)
+            java.io.File(dir, "a").writeBytes(ByteArray(300))
+            java.io.File(dir, "b").writeBytes(ByteArray(200))
+            assertEquals(500, PhoneStorage.free(dir))
+            PhoneStorage.pretend(null, null)
+            assertTrue(real > 1000 && PhoneStorage.free(dir) > 1000)
+            assertEquals(RecordingRoom.LEAST_PART, PhoneStorage.leastPart)
+        } finally {
+            PhoneStorage.pretend(null, null)
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `what a photo can take at most, before it is taken`() {
         val little = 1024L * 1024
         // The same numbers as in camera_quality_test.dart: both sides count alike.

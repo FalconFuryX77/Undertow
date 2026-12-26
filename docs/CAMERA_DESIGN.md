@@ -444,7 +444,9 @@ record no place.
   when everything is full, and what never does; the export's
   rules, each with a lock, a cancel and a copy that doesn't match.
 - **On the emulator:** export through Android's real folder picker; recording
-  at the levels it has; parts, with a small limit; DNG if its camera makes one;
+  at the levels it has; parts, with a small limit; a video going on while old
+  recordings give way, on a phone that only says it is full (debug builds), with
+  smaller parts than on a full one; DNG if its camera makes one;
   pictures of the screen, also of Dark, and of the phone's bars after a tap,
   after Home and after a lock.
 - **Only on a real phone:** 4K, 60 frames, hardware H.265, 10 bit, several

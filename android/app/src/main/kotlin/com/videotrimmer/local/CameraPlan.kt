@@ -267,9 +267,9 @@ object RecordingRoom {
      * until it has moved in; twice that, as nobody knows how fast it goes.
      * It needs no room on the phone a second time, unlike [mustStop].
      */
-    fun whenFull(free: Long, current: Long, rate: Long): Next = when {
+    fun whenFull(free: Long, current: Long, rate: Long, least: Long = LEAST_PART): Next = when {
         free <= SPARE_BYTES -> Next.STOP
-        current >= LEAST_PART && tight(free, current, rate) -> Next.NEW_PART
+        current >= least && tight(free, current, rate) -> Next.NEW_PART
         else -> Next.GO_ON
     }
 

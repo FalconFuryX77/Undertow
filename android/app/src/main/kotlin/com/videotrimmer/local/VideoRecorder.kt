@@ -128,7 +128,7 @@ class VideoRecorder(
         return RecordingRoom.secondsLeft(room(), out?.largest ?: 0, out?.current ?: 0, rate, partBytes)
     }
 
-    private fun room() = dir.usableSpace - (out?.waiting ?: 0)
+    private fun room() = PhoneStorage.free(dir) - (out?.waiting ?: 0)
 
     /** Opens the encoders, and the first file unless there are [early] seconds. */
     fun prepare() {
@@ -316,7 +316,7 @@ class VideoRecorder(
                 if (!stopping && o != null && now - lastSpace > 1000) {
                     lastSpace = now
                     val next = when {
-                        goesOn -> RecordingRoom.whenFull(room(), o.current, rate)
+                        goesOn -> RecordingRoom.whenFull(room(), o.current, rate, PhoneStorage.leastPart)
                         RecordingRoom.mustStop(room(), o.largest) -> RecordingRoom.Next.STOP
                         else -> RecordingRoom.Next.GO_ON
                     }

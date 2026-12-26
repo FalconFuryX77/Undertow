@@ -458,7 +458,8 @@ class MainActivity : FlutterActivity() {
                             val fs = StatFs(Environment.getDataDirectory().path)
                             fs.totalBytes to fs.availableBytes
                         }
-                        result.success(mapOf("total" to totals.first, "free" to totals.second, "usable" to filesDir.usableSpace))
+                        val usable = PhoneStorage.free(filesDir) { RecorderService.stagingDir(this) }
+                        result.success(mapOf("total" to totals.first, "free" to totals.second, "usable" to usable))
                     } catch (e: Exception) {
                         result.error("storage", e.message, null)
                     }

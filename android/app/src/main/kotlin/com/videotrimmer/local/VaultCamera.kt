@@ -276,6 +276,11 @@ class VaultCamera(
                 recorder?.goesOn = false
                 true
             }
+            // Device tests, debug builds only: see PhoneStorage.
+            "pretendStorage" -> if (debug) op(result) {
+                PhoneStorage.pretend(call.argument<Number>("free")?.toLong(), call.argument<Number>("leastPart")?.toLong())
+                true
+            } else result.notImplemented()
             "stopVideo" -> op(result) { stopVideo() }
             "videoStatus" -> op(result) { videoStatus() }
             "torch" -> op(result) { setTorch(call.argument<Boolean>("on") == true, call.argument<Double>("strength") ?: 1.0) }
@@ -531,7 +536,7 @@ class VaultCamera(
                 l.id to mapOf(
                     "width" to v.width, "height" to v.height, "fps" to v.fps, "hevc" to v.hevc, "tenBit" to v.tenBit,
                     "bitRate" to v.bitRate, "stereo" to (sound.channels == 2), "rate" to (v.bitRate + sound.bitRate) / 8L,
-                    "secondsLeft" to RecordingRoom.secondsLeft(dir.usableSpace, 0, 0, (v.bitRate + sound.bitRate) / 8L),
+                    "secondsLeft" to RecordingRoom.secondsLeft(PhoneStorage.free(dir), 0, 0, (v.bitRate + sound.bitRate) / 8L),
                 )
             }.toMap(),
         )
@@ -993,7 +998,7 @@ class VaultCamera(
         checkNotNull(image) { "the raw photo didn't arrive" }
         checkNotNull(taken) { "the raw photo came without its settings" }
         val dir = RecorderService.stagingDir(activity)
-        check(dir.usableSpace > 2L * image.width * image.height * 2 + RecordingRoom.SPARE_BYTES) { "storage almost full" }
+        check(PhoneStorage.free(dir) > 2L * image.width * image.height * 2 + RecordingRoom.SPARE_BYTES) { "storage almost full" }
         val file = RecordingFormat.newFile(dir)
         val writing = inUse.writer()
         writing(listOf(file))

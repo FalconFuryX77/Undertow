@@ -190,7 +190,10 @@ class Overwrite {
   /// replacing: its first part, and what is recorded while that moves in
   /// (RecordingRoom.whenFull).
   static int toBegin(int rate) => spareBytes + leastPart + 2 * leastPart * rate ~/ movedASecond;
-  static const int leastPart = 64 * 1024 * 1024;
+  static int get leastPart => debugLeastPart ?? 64 * 1024 * 1024;
+
+  /// The device test's, whose videos are short (PhoneStorage.pretend there).
+  static int? debugLeastPart;
   static const int movedASecond = 5000000;
 
   /// Whether [e] may ever give way: something this app recorded before
