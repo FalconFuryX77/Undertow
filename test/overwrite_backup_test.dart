@@ -108,6 +108,15 @@ void main() {
     } catch (_) {}
   });
 
+  /// A vault with one small piece.
+  VaultCrypto small() => VaultCrypto(
+        minPinLength: 1,
+        binding: FixedDeviceBinding(),
+        pinParams: KdfParams.testing,
+        growChunks: 4,
+        pieceSizes: PieceSizes(capBytes: 6 * mb),
+      );
+
   const fast = RetryPolicy(maxAttempts: 2, initialBackoff: Duration(milliseconds: 10), maxBackoff: Duration(milliseconds: 20));
   File vaultFile() => File('${tmp.path}/c.bin');
   Future<VaultSession> newVault() => VaultContainer.create(vaultFile(), crypto, pin: pb('482913'), initialChunks: 64);
@@ -263,11 +272,16 @@ void main() {
   }
 
   test('it leaves and is noted in one commit: if that fails, neither', () async {
+    crypto = small();
     final (sync, s, _) = await connected();
     final video = await put(s, 'v');
     await sync.backupAll(s);
     final before = jsonEncode(s.extras);
-    await expectLater(sync.leaveThere(s, s.entryById('v')!, (_) => {'k': 1, 'l': throw StateError('no')}), throwsA(anything));
+    // One that can't be written down, and one for which there is no room.
+    for (final bad in [Object(), 'x' * (8 * mb)]) {
+      await expectLater(sync.leaveThere(s, s.entryById('v')!, (_) => {'k': 1, 'l': bad}), throwsA(anything));
+      expect(s.extras.keys, isNot(anyElement(anyOf('k', 'l'))));
+    }
     expect(await s.readAll(s.entryById('v')!), video);
     expect(jsonEncode(s.extras), before);
     await sync.leaveThere(s, s.entryById('v')!, (title) => {'k': title});
@@ -277,13 +291,7 @@ void main() {
   });
 
   test('with no room left even for its small copy, a photo leaves without one', () async {
-    crypto = VaultCrypto(
-      minPinLength: 1,
-      binding: FixedDeviceBinding(),
-      pinParams: KdfParams.testing,
-      growChunks: 4,
-      pieceSizes: PieceSizes(capBytes: 6 * mb),
-    );
+    crypto = small();
     final (sync, s, _) = await connected();
     await put(s, 'photo', daysOld: 9, mime: 'image/jpeg');
     await put(s, 'only here', daysOld: 5, seed: 2);

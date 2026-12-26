@@ -33,8 +33,8 @@ class Backup implements BackupOfItems {
   final Set<String> lost = {};
   final List<String> left = [];
 
-  /// Called while it is asked.
-  Future<void> Function()? onAsk;
+  /// Called while it is asked, and when something has just left for it.
+  Future<void> Function()? onAsk, onLeft;
 
   @override
   Future<InBackup Function(IndexEntry)> look(VaultSession s) async => (e) => has[e.item.id] ?? InBackup.never;
@@ -50,6 +50,7 @@ class Backup implements BackupOfItems {
   Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note) async {
     left.add(e.item.id);
     await s.deleteAll({e.item.id}, extras: (_) => note(e.item.title)); // stands in for a release: its room is free
+    await onLeft?.call();
   }
 }
 
@@ -335,10 +336,37 @@ void main() {
     expect(provider.waitingForRoom.value.count, 0);
   });
 
+  test('a photo does not take the place just made for a part', () async {
+    await put('there', 800000, daysOld: 20);
+    backup.has['there'] = InBackup.had;
+    await fill();
+    phoneFree = 50000;
+    await stage('part', 600000);
+    final o = use(['part']);
+    late Future<VaultItem?> photo;
+    var stored = false;
+    bool? tooSoon;
+    backup.onLeft = () async {
+      photo = provider.importPhoto(noise(600000, 1), overwriting: o);
+      unawaited(photo.then((_) => stored = true));
+      // Time enough, if nothing held it back.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      tooSoon = stored;
+    };
+    final r = await provider.moveInReplacing(o, one: true);
+    expect(backup.left, ['there']);
+    expect(tooSoon, isFalse);
+    expect(r.stuck, isFalse, reason: 'or the video would end');
+    expect(moved(), {'src:part'});
+    // Nothing is left that may go for the photo: it waits, and is not lost.
+    expect(await photo, isNull);
+    expect(provider.waitingForRoom.value.count, 1);
+  });
+
   test('several that go together are noted together, the oldest first', () async {
-    await put('b', 200000, daysOld: 5);
-    await put('c', 200000, daysOld: 3);
     await put('a', 200000, daysOld: 9);
+    await put('c', 200000, daysOld: 3);
+    await put('b', 200000, daysOld: 5);
     await fill();
     await stage('part', 300000);
     expect((await provider.moveInReplacing(use(['part']))).moved, 1);
@@ -355,12 +383,15 @@ void main() {
     await provider.moveInReplacing(use(['1']));
     final shown = provider.replaced.value;
     expect([for (final r in shown) r.title], ['Video a']);
-    await stage('2', 250000);
-    // At the same time: what is noted in between is not written over.
-    await Future.wait([provider.moveInReplacing(use(['2'])), provider.replacedSeen(shown)]);
+    // Something else is being noted at that moment, and isn't there yet.
+    final b = Replaced('Video b', opened, 300000, Kept.gone);
+    final noting = session().changeExtras(
+        () => {Overwrite.logKey: [for (final r in [...Overwrite.log(session()), b]) r.toJson()]});
+    expect(Overwrite.log(session()), hasLength(1));
+    await Future.wait([noting, provider.replacedSeen(shown)]);
     expect([for (final r in Overwrite.log(session())) r.title], ['Video b']);
     expect([for (final r in provider.replaced.value) r.title], ['Video b']);
-    expect(Overwrite.gone(session()), {'a', 'b'});
+    expect(Overwrite.gone(session()), {'a'});
   });
 
   test('a favourite marked at the last moment stays', () async {
@@ -370,12 +401,15 @@ void main() {
     await fill();
     backup.has['there'] = InBackup.had;
     backup.lost.add('there');
-    // Chosen by then, and saved just before the vault would delete it.
+    // It is chosen while the mark is on its way: behind something else that
+    // is being saved, and ahead of the deleting.
     late Future<void> marked;
     backup.onAsk = () async => unawaited(() async {
           for (var i = 0; i < 100; i++) {
             await null; // (no file is read meanwhile: the vault's room is still being looked at)
           }
+          unawaited(session().putExtra('one', 1));
+          unawaited(session().putExtra('two', 2));
           marked = session().upsertItem(session().entryById('old')!.item.copyWith(isFavorite: true));
         }());
     await stage('part', 100000);
@@ -496,7 +530,7 @@ void main() {
     await put('a', 100000);
     await put('b', 100000);
     final before = session().extras;
-    await expectLater(session().deleteAll({'a', 'b'}, extras: (_) => {'k': Object()}), throwsA(anything));
+    await expectLater(session().deleteAll({'a', 'b'}, extras: (_) => {'j': 1, 'k': Object()}), throwsA(anything));
     expect(ids(), containsAll(['a', 'b']));
     expect(session().extras, before);
     await session().deleteAll({'a', 'b', 'never there'}, extras: (gone) => {'k': gone.length});

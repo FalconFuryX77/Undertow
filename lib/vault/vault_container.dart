@@ -1921,12 +1921,14 @@ class VaultSession {
   /// back the ones before, should that fail.
   static void Function() _setExtras(_OpenVault root, Map<String, Object?> values) {
     final extras = root.index.extras;
+    // Copied first: if one can't be saved, none is set.
+    final copies = {for (final MapEntry(:key, :value) in values.entries) key: jsonDecode(jsonEncode(value))};
     final before = <String, (bool, Object?)>{for (final k in values.keys) k: (extras.containsKey(k), extras[k])};
-    values.forEach((key, value) {
+    copies.forEach((key, value) {
       if (value == null) {
         extras.remove(key);
       } else {
-        extras[key] = jsonDecode(jsonEncode(value));
+        extras[key] = value;
       }
     });
     return () => before.forEach((key, was) {
