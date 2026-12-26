@@ -368,9 +368,10 @@ at Best (15 MB a second) ends by itself unless the phone is faster.
 
 **Who may.** Only a recording its owner began in the open vault. One that began
 by itself ("Record as soon as the camera opens") never does, whatever is
-pressed meanwhile: that happens in a pocket too. Nothing is replaced while the
-vault is locked: the capture keys need no PIN, and whoever holds the locked
-phone could push out what is in it. After the unlock a line asks, but only if
+pressed meanwhile: that happens in a pocket too. Nor does a photo pressed
+during it: that moves in if there is room, and waits otherwise. Nothing is
+replaced while the vault is locked: the capture keys need no PIN, and whoever
+holds the locked phone could push out what is in it. After the unlock a line asks, but only if
 the phone is full as well; otherwise storage can be added to the vault. It
 shows which would go, and of each whether it stays in the backup or is gone for
 good. Only those shown may then go, and only in that way: if they turn out not

@@ -112,6 +112,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   /// It began by itself: then it may not, whatever is pressed meanwhile, and
   /// none of it takes the place of anything unasked later either.
   bool _byItself = false;
+
+  /// For a photo pressed now: during such a video it may not either.
+  Overwriting? get _overwritingForPhoto => _byItself && (_recording || _starting) ? null : _overwriting;
   bool _makingWay = false;
   int _movedMeanwhile = 0;
 
@@ -516,11 +519,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final session = _session;
     if (_shooting || session == null) return;
     // (Pressed while a video begins, it is taken once that has begun.)
-    final during = (_recording || _starting) && !_stopping;
+    final during = (_recording || _starting) && !_stopping, overwriting = _overwritingForPhoto;
     setState(() => _shooting = true);
     // Looked at before: a photo that nothing can hold would be lost.
     final size = (during ? _photoDuring ?? _photoSizes[_quality.video] : null) ?? _camera?.photo;
-    if (size != null && !await _vault.hasRoomForPhoto(photoBytes(size), overwriting: _overwriting)) {
+    if (size != null && !await _vault.hasRoomForPhoto(photoBytes(size), overwriting: overwriting)) {
       if (mounted) setState(() => _shooting = false);
       _say(during ? Tx.storageFullNoPhotoVideoGoesOn : Tx.storageFullNoPhoto, error: true);
       return;
@@ -549,7 +552,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     try {
       // (The bytes arrive read-only from the platform channel, so they
       // can't be wiped here; the vault copy is encrypted at once.)
-      if (await _vault.importPhoto(p.data, takenIn: session, key: await key, overwriting: _overwriting) == null) {
+      if (await _vault.importPhoto(p.data, takenIn: session, key: await key, overwriting: overwriting) == null) {
         _say(_vault.waitingForRoom.value.forPhone ? Tx.phoneFullItWaits : Tx.noRoomItWaits, error: true);
       } else {
         _say(during
@@ -567,7 +570,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (p.raw != null) {
       // Encrypted on the phone already: if it doesn't move in now, it does later.
       await _vault.importRecordings(startedHere: true).catchError((Object _) => 0);
-      _overwriting?.ids.add(p.raw!);
+      overwriting?.ids.add(p.raw!);
     }
     _saved();
   }
@@ -577,6 +580,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (session == null || _starting || _recording || _stopping) return;
     setState(() {
       _starting = true;
+      _byItself = byItself;
       _panel = false;
     });
     try {
@@ -599,7 +603,6 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       setState(() {
         _recording = true;
         _goesOn = goOn;
-        _byItself = byItself;
         _wasFull = false;
         _movedMeanwhile = 0;
         _photoDuring = started.photo;

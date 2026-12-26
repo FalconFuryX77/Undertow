@@ -72,6 +72,15 @@ class Vault extends VaultProvider {
   /// Why photos can't be stored; null: they can.
   Object? storingFails;
 
+  /// What each photo was looked at and stored with: null, it may replace
+  /// nothing.
+  final List<Overwriting?> roomFor = [], photosFor = [];
+  @override
+  Future<bool> hasRoomForPhoto(int bytes, {Overwriting? overwriting}) {
+    roomFor.add(overwriting);
+    return super.hasRoomForPhoto(bytes, overwriting: overwriting);
+  }
+
   @override
   Future<({VaultRoom room, int? phoneFree})?> roomNow() async =>
       (room: VaultRoom(free: free, steps: 0, stepBytes: 1, cost: (n) => n), phoneFree: phone);
@@ -84,6 +93,7 @@ class Vault extends VaultProvider {
 
   @override
   Future<VaultItem?> importPhoto(Uint8List jpeg, {VaultSession? takenIn, Uint8List? key, Overwriting? overwriting}) async {
+    photosFor.add(overwriting);
     if (storingFails case final why?) throw why;
     return super.importPhoto(jpeg, takenIn: takenIn, key: key, overwriting: overwriting);
   }
@@ -1274,18 +1284,28 @@ void main() {
     });
 
     testWidgets('a video that began by itself replaces nothing, whatever is pressed', (t) async {
+      starting = Completer();
       await showOn(t, choices: const CameraChoices(recordAtOnce: true));
-      await until(t, () => there('camera-timer'), 'it began by itself');
+      await until(t, () => count('startVideo') == 1, 'it begins by itself');
       expect(last('startVideo')['goOnWhenFull'], isFalse);
+      await t.tap(key('camera-photo'));
+      await settle(t);
+      starting!.complete();
+      await until(t, () => there('camera-timer'), 'it began by itself');
+      await until(t, () => vault.photosFor.length == 1, 'the photo pressed while it began');
       status = full;
       await t.pump(const Duration(seconds: 1));
       await settle(t);
       expect(vault.replacedFor, isEmpty);
       // As in a pocket.
       await t.tap(key('camera-photo'));
+      await until(t, () => vault.photosFor.length == 2, 'the photo by the button');
       await settle(t);
       await t.tapAt(t.getCenter(key('camera-picture')) - const Offset(60, 0));
+      await until(t, () => vault.photosFor.length == 3, 'the photo by the picture');
       await settle(t);
+      expect((vault.roomFor.length, vault.photosFor.length), (3, 3));
+      expect([...vault.roomFor, ...vault.photosFor], everyElement(isNull));
       await t.pump(const Duration(seconds: 1));
       await settle(t);
       expect(there('camera-timer'), isTrue);
@@ -1293,6 +1313,12 @@ void main() {
       expect(vault.replacedFor, isEmpty);
       await stop(t);
       expect(vault.replacedFor, isEmpty);
+
+      // Without such a video a photo may again.
+      await t.tap(key('camera-photo'));
+      await until(t, () => vault.photosFor.length == 4, 'the photo after it');
+      expect(vault.photosFor.last, isNotNull);
+      await settle(t);
 
       // The next one, begun by hand, may; but not for what is left of this one.
       videoIds = const ['v2', 'v3'];
