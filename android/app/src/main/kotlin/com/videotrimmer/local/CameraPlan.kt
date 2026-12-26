@@ -245,6 +245,38 @@ object RecordingRoom {
      */
     fun mustStop(free: Long, largest: Long): Boolean = free < largest + SPARE_BYTES
 
+    /** What a recording does next about its storage. */
+    enum class Next { GO_ON, NEW_PART, STOP }
+
+    /**
+     * How fast a finished part moves into a full vault, in bytes a second,
+     * with the overwriting of what it takes the place of (that writes as much
+     * again): an assumption, not measured on a phone. A slower one stops
+     * sooner. Overwrite.movedASecond in Dart is the same.
+     */
+    const val MOVED_A_SECOND = 5_000_000L
+
+    /** No part is ended for want of room before it has this much. */
+    const val LEAST_PART = 64L * 1024 * 1024
+
+    /**
+     * For a recording that may go on when the phone is full: its finished
+     * parts move into the vault while it runs, into places that are free or
+     * made free there, and only that gives the phone room again. So a part
+     * is ended while there is still room for what is recorded at [rate]
+     * until it has moved in; twice that, as nobody knows how fast it goes.
+     * It needs no room on the phone a second time, unlike [mustStop].
+     */
+    fun whenFull(free: Long, current: Long, rate: Long): Next = when {
+        free <= SPARE_BYTES -> Next.STOP
+        current >= LEAST_PART && tight(free, current, rate) -> Next.NEW_PART
+        else -> Next.GO_ON
+    }
+
+    /** Whether [free] is less than is needed while [part] bytes move in. */
+    fun tight(free: Long, part: Long, rate: Long): Boolean =
+        free - SPARE_BYTES < (2.0 * part * rate / MOVED_A_SECOND).toLong()
+
     /**
      * The most a photo of this size can take, kept outside a vault: a JPEG
      * is never larger than the same picture not packed at all. Used before

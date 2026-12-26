@@ -110,6 +110,74 @@ class CameraPlanTest {
         assertEquals(VideoLevel.STANDARD, VideoLevel.of(null))
     }
 
+    /**
+     * A recording at [rate] on a phone with [free] left, whose parts move into
+     * the vault at [moves] a second, one after the other, for [seconds]. The
+     * seconds it lasted, its parts, and the least that was free.
+     */
+    private fun fill(free: Long, rate: Long, moves: Long, seconds: Int, part: Long = RecordingRoom.PART_BYTES): Triple<Int, List<Long>, Long> {
+        var left = free
+        var least = free
+        var current = 0L
+        val parts = ArrayList<Long>()
+        val waiting = java.util.ArrayDeque<Long>()
+        var moved = 0L
+        for (t in 0 until seconds) {
+            left -= rate
+            current += rate
+            waiting.peek()?.let {
+                moved += moves
+                if (moved >= it) {
+                    left += waiting.remove() // only a whole part gives its room back
+                    moved = 0
+                }
+            }
+            least = minOf(least, left)
+            val next = RecordingRoom.whenFull(left, current, rate)
+            if (next == RecordingRoom.Next.STOP) return Triple(t, parts, least)
+            if (next == RecordingRoom.Next.NEW_PART || current >= part) {
+                parts.add(current)
+                waiting.add(current)
+                current = 0
+            }
+        }
+        return Triple(seconds, parts, least)
+    }
+
+    @Test
+    fun `a full phone, a recording goes on as long as its parts move in fast enough`() {
+        val gb = 1_000_000_000L
+        val spare = RecordingRoom.SPARE_BYTES
+        for ((rate, moves) in listOf(
+            500_000L to RecordingRoom.MOVED_A_SECOND, 1_000_000L to RecordingRoom.MOVED_A_SECOND,
+            3_160_000L to RecordingRoom.MOVED_A_SECOND, 7_000_000L to 10_000_000L,
+        )) {
+            for (free in listOf(gb / 4, gb, 5 * gb, 30 * gb)) {
+                val (lasted, parts, least) = fill(spare + free, rate, moves, 40_000)
+                assertEquals("at $rate with $free", 40_000, lasted)
+                assertTrue("$parts", parts.all { it in RecordingRoom.LEAST_PART..RecordingRoom.PART_BYTES + rate })
+                assertTrue("$least", least > spare)
+            }
+        }
+        // Best, on a phone that moves them no faster than it was thought: it
+        // ends by itself, as without this, and nothing is cut into crumbs.
+        val (lasted, parts, least) = fill(spare + 5 * gb, 15_000_000, RecordingRoom.MOVED_A_SECOND, 40_000)
+        assertTrue("$lasted", lasted in 5 * gb / 15_000_000..4000)
+        assertTrue("$parts", parts.all { it >= RecordingRoom.LEAST_PART })
+        assertTrue("$least", least > spare - 15_000_000)
+    }
+
+    @Test
+    fun `with room on the phone no part is ended early`() {
+        val spare = RecordingRoom.SPARE_BYTES
+        assertEquals(RecordingRoom.Next.GO_ON, RecordingRoom.whenFull(spare + 20_000_000_000, 1_900_000_000, 15_000_000))
+        assertFalse(RecordingRoom.tight(spare + 20_000_000_000, 1_900_000_000, 15_000_000))
+        // Too little, but not yet worth a part; and nothing at all.
+        assertEquals(RecordingRoom.Next.GO_ON, RecordingRoom.whenFull(spare + 1, RecordingRoom.LEAST_PART - 1, 1_000_000))
+        assertEquals(RecordingRoom.Next.NEW_PART, RecordingRoom.whenFull(spare + 1, RecordingRoom.LEAST_PART, 1_000_000))
+        assertEquals(RecordingRoom.Next.STOP, RecordingRoom.whenFull(spare, 1_000_000_000, 1_000_000))
+    }
+
     @Test
     fun `what a photo can take at most, before it is taken`() {
         val little = 1024L * 1024

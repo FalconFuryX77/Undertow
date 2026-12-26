@@ -154,6 +154,13 @@ class VideoStatus {
   /// Which part of the recording is being written (a long one is cut).
   final int part;
 
+  /// The phone is so full that a part was ended early, and it has no more
+  /// room since: only now may something in the vault give way to it.
+  final bool tight;
+
+  /// Its parts that are finished: these can move into the vault meanwhile.
+  final List<String> done;
+
   /// How much picture was lost because the storage was too slow.
   final Duration stalled;
 
@@ -170,6 +177,8 @@ class VideoStatus {
     required this.bytes,
     required this.rate,
     required this.part,
+    this.tight = false,
+    this.done = const [],
     required this.stalled,
     required this.ended,
     required this.hot,
@@ -358,11 +367,20 @@ class VaultCamera {
   /// recording key). Returns the staged file's id, whether there's sound,
   /// how large photos during it are (null: this phone takes none), and how
   /// much it has from [before] now ([secondsBefore]).
+  /// [goOnWhenFull]: whether it may go on when the phone is full; its
+  /// finished parts must then be moved into the vault while it runs.
   static Future<({String id, bool audio, ({int width, int height})? photo, Duration before})> startVideo(Uint8List publicKey,
-      {bool audio = true}) async {
-    final m = (await _channel.invokeMapMethod<String, Object?>('startVideo', {'key': publicKey, 'audio': audio}))!;
+      {bool audio = true, bool goOnWhenFull = false}) async {
+    final m = (await _channel.invokeMapMethod<String, Object?>('startVideo', {
+      'key': publicKey,
+      'audio': audio,
+      'goOnWhenFull': goOnWhenFull,
+    }))!;
     return (id: m['id'] as String, audio: m['audio'] == true, photo: _size(m['photo']), before: Duration(milliseconds: (m['beforeMs'] as num?)?.toInt() ?? 0));
   }
+
+  /// Changes what [startVideo] was told, for the video now running.
+  static Future<void> goOnWhenFull(bool on) => _channel.invokeMethod<void>('goOnWhenFull', {'on': on});
 
   /// How the video being recorded is doing; asked for about once a second.
   static Future<VideoStatus> videoStatus() async {
@@ -375,6 +393,8 @@ class VaultCamera {
       bytes: whole('bytes'),
       rate: whole('rate'),
       part: whole('part'),
+      tight: m['tight'] == true,
+      done: [for (final id in m['done'] as List? ?? const []) id as String],
       stalled: Duration(milliseconds: whole('stalledMs')),
       ended: m['ended'] as String?,
       hot: m['hot'] == true,

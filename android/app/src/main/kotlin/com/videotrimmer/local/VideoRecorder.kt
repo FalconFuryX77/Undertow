@@ -98,6 +98,24 @@ class VideoRecorder(
 
     val part: Int get() = out?.part ?: 0
 
+    /**
+     * It may go on when the phone is full, as its finished parts move into
+     * the vault meanwhile ([RecordingRoom.whenFull]).
+     */
+    @Volatile var goesOn = false
+
+    /** A part is to be ended for want of room, at the next picture that allows it. */
+    private var cutForRoom = false
+
+    /** How large the last part was that was ended for want of room; 0: none was. */
+    @Volatile private var cutAt = 0L
+
+    /**
+     * A part was ended for want of room, and there is no more now than then.
+     * Not until then may anything in the vault give way to this recording.
+     */
+    val tight: Boolean get() = goesOn && cutAt > 0 && RecordingRoom.tight(room(), cutAt, rate)
+
     /** Bytes of all its files so far. */
     val bytes: Long get() = out?.total ?: 0
 
@@ -106,6 +124,7 @@ class VideoRecorder(
 
     /** Seconds until the storage is too full to go on, at this plan's rate. */
     fun secondsLeft(): Long {
+        if (goesOn) return maxOf(0, room() - RecordingRoom.SPARE_BYTES) / rate
         return RecordingRoom.secondsLeft(room(), out?.largest ?: 0, out?.current ?: 0, rate, partBytes)
     }
 
@@ -296,7 +315,13 @@ class VideoRecorder(
                 val now = SystemClock.elapsedRealtime()
                 if (!stopping && o != null && now - lastSpace > 1000) {
                     lastSpace = now
-                    if (RecordingRoom.mustStop(room(), o.largest)) {
+                    val next = when {
+                        goesOn -> RecordingRoom.whenFull(room(), o.current, rate)
+                        RecordingRoom.mustStop(room(), o.largest) -> RecordingRoom.Next.STOP
+                        else -> RecordingRoom.Next.GO_ON
+                    }
+                    if (next == RecordingRoom.Next.NEW_PART) cutForRoom = true
+                    if (next == RecordingRoom.Next.STOP) {
                         error = "storage almost full"
                         requestStop()
                     }
@@ -356,7 +381,7 @@ class VideoRecorder(
         if (s.video) {
             if (firstPts < 0) firstPts = s.ptsUs
             lastPts = maxOf(lastPts, s.ptsUs)
-            if (out.full) nextPartAt(out, s.key)
+            if (out.full || cutForRoom) nextPartAt(out, s.key)
         }
         out.record(
             ByteBuffer.allocate(15).put(RecordingFormat.REC_SAMPLE.toByte()).put((if (s.video) VIDEO_TRACK else AUDIO_TRACK).toByte())
@@ -368,6 +393,8 @@ class VideoRecorder(
     /** The part is full: the next one begins with a picture that stands on its own. */
     private fun nextPartAt(out: PartWriter, key: Boolean) {
         if (key) {
+            if (cutForRoom) cutAt = out.current
+            cutForRoom = false
             out.nextPart()
             askedForKeyFrame = false
         } else if (!askedForKeyFrame) {

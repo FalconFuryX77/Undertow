@@ -180,6 +180,9 @@ class VaultCamera(
     private var focus: Focus? = null
     private var recorder: VideoRecorder? = null
 
+    /** Asked for each video anew ([VideoRecorder.goesOn]). */
+    private var goesOn = false
+
     /**
      * The seconds before a video: wanted, and what keeps them (in memory,
      * [EarlySeconds]) with the plan and photos of the video it would become.
@@ -262,10 +265,18 @@ class VaultCamera(
             "startVideo" -> op(result, ::shoot) {
                 // Smaller parts: tests, and debug builds only.
                 val part = call.argument<Number>("partBytes")?.toLong()?.takeIf { debug } ?: RecordingRoom.PART_BYTES
+                goesOn = call.argument<Boolean>("goOnWhenFull") == true
                 startVideo(call.argument<ByteArray>("key")!!, call.argument<Boolean>("audio") == true, part)
             }
             // Debug builds: what the camera says it did with what was asked.
             "applied" -> if (debug) op(result) { applied() } else result.notImplemented()
+            // Whether the video now running may go on when the phone is full:
+            // its finished parts then move into the vault while it runs.
+            "goOnWhenFull" -> op(result) {
+                goesOn = call.argument<Boolean>("on") == true
+                recorder?.goesOn = goesOn
+                true
+            }
             "stopVideo" -> op(result) { stopVideo() }
             "videoStatus" -> op(result) { videoStatus() }
             "torch" -> op(result) { setTorch(call.argument<Boolean>("on") == true, call.argument<Double>("strength") ?: 1.0) }
@@ -1176,6 +1187,7 @@ class VaultCamera(
                 val prepared = System.nanoTime()
                 sessionFor(rec, photos)
                 val opened = System.nanoTime()
+                rec.goesOn = goesOn
                 recorder = rec
                 repeatPreview()
                 rec.start()
@@ -1319,6 +1331,7 @@ class VaultCamera(
             return null
         }
         val said = started(rec, earlyPhotos) + mapOf("beforeMs" to before / 1000)
+        rec.goesOn = goesOn
         recorder = rec
         early = null
         earlySeconds = null
@@ -1348,6 +1361,9 @@ class VaultCamera(
             "bytes" to (rec?.bytes ?: 0L),
             "rate" to (rec?.rate ?: 0L),
             "part" to (rec?.part ?: 0),
+            "tight" to (rec?.tight == true),
+            // Its finished parts: these can move into the vault now.
+            "done" to (rec?.let { r -> r.files.filter { it !in inUse.files }.map { it.name } } ?: emptyList<String>()),
             "stalledMs" to (rec?.stalledMs ?: 0L),
             "ended" to ended,
             "hot" to tooHot(),
