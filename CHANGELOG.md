@@ -295,6 +295,10 @@ Security-relevant changes are marked **security**.
   sooner and each growth shows that more was stored.
 - Debug builds keep a launcher entry on MainActivity (the Flutter tool
   needs one), so they show two icons; release builds show only the skin.
+- The gallery says "No photos or videos yet" only once it knows there are
+  none. At a start it could say so for a moment before the pictures came.
+  If the pictures can't be read again, on coming back to the app for
+  example, the ones already shown stay.
 
 ## Stage 4e (unreleased): storage shells for large vaults
 
