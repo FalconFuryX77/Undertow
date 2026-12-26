@@ -24,6 +24,7 @@ import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/screens/backup_history_screen.dart';
 import 'package:gesture_unlock/screens/backup_screen.dart';
 import 'package:gesture_unlock/screens/lock_screen.dart';
+import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/keep_running.dart';
@@ -32,6 +33,8 @@ import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/outbox.dart';
 import 'package:gesture_unlock/sync/vault_sync.dart';
+import 'package:gesture_unlock/theme/pin_pad.dart';
+import 'package:gesture_unlock/theme/ui.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
@@ -647,6 +650,13 @@ void main() {
     await t.pump();
   }
 
+  /// A wrong PIN typed on the lock screen, the [n]th refused in all.
+  Future<void> enterWrong(WidgetTester t, int n) async {
+    await enter(t, '00000000');
+    await until(t, () => unlock.failedAttempts == n && unlock.state != AccessState.authenticating, 'refused: $n');
+    await t.pump(const Duration(seconds: 3));
+  }
+
   testWidgets('left and back: the cover; wrong PIN, right PIN, and the restore is still there', (t) async {
     if (server == null) return markTestSkipped('python sync server not available');
     final hold = Completer<void>();
@@ -833,6 +843,115 @@ void main() {
     await until(t, () => then != null, 'the rest comes back');
     expect(there, hasLength(1));
     expect(then, unorderedEquals(['a.pdf', 'b.pdf']));
+    await over(t, front, hold);
+  });
+
+  testWidgets('wrong PINs on the cover and in the vault count together: the fifth locks it, the restore ends', (t) async {
+    if (server == null) return markTestSkipped('python sync server not available');
+    final hold = Completer<void>();
+    final front = await restoring(t, hold, first: 1);
+    leaveApp(t);
+    returnToApp(t);
+    await settle(t, 5);
+    await toTheLockScreen(t);
+    await enterWrong(t, 1);
+    await enterWrong(t, 2);
+    await enter(t, realPin);
+    await until(t, () => find.byType(BackupScreen).hitTestable().evaluate().isNotEmpty, 'the PIN takes the cover away');
+    expect(unlock.failedAttempts, 2, reason: 'the right PIN does not reset the count');
+    // On the backup screen itself nothing can be tapped while it restores.
+    unawaited(pushVaultScreen(const SettingsScreen()));
+    await settle(t, 20);
+    final setting = find.widgetWithText(UiSwitchRow, 'Lock when I leave the app');
+    final list = find.descendant(of: find.byType(SettingsScreen), matching: find.byType(Scrollable));
+    await t.scrollUntilVisible(setting, 500, scrollable: list);
+    Future<void> wrongInside() async {
+      await t.tap(setting);
+      await settle(t, 20);
+      await answerPin(t, '00000000');
+    }
+
+    for (final n in [3, 4]) {
+      await wrongInside();
+      await until(t, () => unlock.failedAttempts == n, 'refused: $n');
+      await settle(t, 20);
+      expect(find.byType(SettingsScreen).hitTestable(), findsOneWidget);
+      expect(unlock.state, AccessState.open);
+      expect(unlock.isCovered, isFalse);
+      expect(vault.isUnlocked, isTrue);
+      expect(vault.isBusy, isTrue, reason: 'still restoring');
+      expect(processEnds, 0);
+    }
+    await wrongInside();
+    await until(t, () => unlock.state == AccessState.lockout, 'the lockout begins');
+    expect(vault.isUnlocked, isFalse, reason: 'a lock, not a cover');
+    expect(unlock.isCovered, isFalse);
+    await until(t, () => processEnds > 0, 'the process ends');
+    await until(t, () => !vault.isBusy, 'the restore is over');
+    await settle(t, 20);
+    expect(processEnds, 1);
+    expect(android.running, isFalse);
+    expect(unlock.state, AccessState.lockout);
+    expectTheCover(restoring: false);
+    expect(find.byType(SettingsScreen, skipOffstage: false), findsNothing);
+    // Later: the vault is whole, and the restore goes on from there.
+    List<String>? there, then;
+    hold.complete();
+    unawaited(() async {
+      final s = (await vault.unlockWithPin(pb(realPin)))!;
+      there = [for (final e in s.entries) e.item.title];
+      await VaultSync(outbox: MemoryOutbox()).restoreMissing(s);
+      then = [for (final e in s.entries) e.item.title];
+    }());
+    await until(t, () => then != null, 'the rest comes back');
+    expect(there, hasLength(1));
+    expect(then, unorderedEquals(['a.pdf', 'b.pdf']));
+    await over(t, front, hold);
+  });
+
+  testWidgets('five wrong PINs on the cover: the lockout, and the restore goes on under it to its end', (t) async {
+    if (server == null) return markTestSkipped('python sync server not available');
+    final hold = Completer<void>();
+    final front = await restoring(t, hold, first: 1);
+    leaveApp(t);
+    returnToApp(t);
+    await settle(t, 5);
+    await toTheLockScreen(t);
+    void expectLockout() {
+      expect(unlock.state, AccessState.lockout);
+      expect(find.text('Temporarily locked').hitTestable(), findsOneWidget);
+      expect(processEnds, 0);
+    }
+
+    void expectStillRestoring() {
+      expect(vault.isUnlocked, isTrue, reason: 'the restore goes on');
+      expect(unlock.isCovered, isTrue);
+      expect(vault.isBusy, isTrue);
+    }
+
+    for (var n = 1; n <= UnlockProvider.maxFailedAttempts; n++) {
+      await enterWrong(t, n);
+    }
+    expectLockout();
+    expectStillRestoring();
+    // The keypad and the button are dead now.
+    await enter(t, realPin);
+    expect(t.widget<PinField>(find.byKey(const Key('lock-pin'))).buffer.isEmpty, isTrue);
+    await settle(t, 20);
+    expectLockout();
+    expectStillRestoring();
+    hold.complete();
+    await until(t, () => !vault.isUnlocked, 'it ends, and the vault locks');
+    await settle(t, 20);
+    expect(vault.isBusy, isFalse);
+    expectLockout();
+    await t.pump(const Duration(seconds: AuthService.baseLockoutSeconds));
+    await settle(t, 5);
+    expect(unlock.state, AccessState.locked);
+    await enter(t, realPin);
+    await until(t, () => find.byType(VaultHomeScreen).hitTestable().evaluate().isNotEmpty, 'the vault opens');
+    expect([for (final e in vault.session!.entries) e.item.title], unorderedEquals(['a.pdf', 'b.pdf']));
+    expect(processEnds, 0);
     await over(t, front, hold);
   });
 
