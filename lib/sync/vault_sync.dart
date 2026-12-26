@@ -1523,20 +1523,23 @@ class VaultSync {
         final meta = Map<String, dynamic>.from(m.meta);
         final title = meta['title'] as String? ?? f.fileId;
         onProgress?.call(i, live.length, title);
-        final entry = await _import(engine, session, m, VaultItem.fromMap({...meta, 'id': f.fileId, 'content': null}));
-        // Mark it as backed up already, so it isn't uploaded again.
-        final j = await VaultJournalStore(session).load();
-        final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();
-        jobs[f.fileId] = {
-          'version': f.version,
-          'parent': null,
-          'size': m.size,
-          'mac': m.mac,
-          'meta': currentNow == null || currentNow[f.fileId] == f.version ? _metaFor(entry) : {'_requeue': true},
-          'state': 'committed',
-        };
-        j['jobs'] = jobs;
-        await VaultJournalStore(session).save(j);
+        // Marked as backed up already, in the same commit. Were the app
+        // killed between the two, the next backup would send the file as a
+        // new one, in conflict with the version it came from.
+        await _import(engine, session, m, VaultItem.fromMap({...meta, 'id': f.fileId, 'content': null}), (entry) {
+          final job = {
+            'version': f.version,
+            'parent': null,
+            'size': m.size,
+            'mac': m.mac,
+            'meta': currentNow == null || currentNow[f.fileId] == f.version ? _metaFor(entry) : {'_requeue': true},
+            'state': 'committed',
+          };
+          final j = (session.extras[VaultJournalStore.key] as Map?) ?? const {};
+          return {
+            VaultJournalStore.key: {...j, 'jobs': {...?(j['jobs'] as Map?), f.fileId: job}},
+          };
+        });
         restored++;
       } catch (e) {
         if (!session.isOpen || e is ApiClosedException) rethrow;
@@ -1554,15 +1557,16 @@ class VaultSync {
   }
 
   /// Streams [m]'s content into the vault as [base] (a note's text goes in
-  /// the item itself), each piece checked on the way.
-  Future<IndexEntry> _import(SyncEngine engine, VaultSession session, Manifest m, VaultItem base) async {
+  /// the item itself), each piece checked on the way, and [extras] with it
+  /// ([VaultSession.importStream]).
+  Future<void> _import(SyncEngine engine, VaultSession session, Manifest m, VaultItem base,
+      [Map<String, Object?> Function(IndexEntry entry)? extras]) async {
     if (m.meta['kind'] == 'note') {
       final bytes = BytesBuilder(copy: false);
       await for (final part in engine.contentOf(m)) {
         bytes.add(part);
       }
-      await session.upsertItem(base.copyWith(content: utf8.decode(bytes.takeBytes())));
-      return session.entryById(base.id)!;
+      return session.upsertItem(base.copyWith(content: utf8.decode(bytes.takeBytes())), extras: extras);
     }
     final it = StreamIterator(engine.contentOf(m));
     var pending = Uint8List(0);
@@ -1578,7 +1582,7 @@ class VaultSync {
     }
 
     try {
-      return await session.importStream(m.size, base.copyWith(fileSizeBytes: m.size), read);
+      await session.importStream(m.size, base.copyWith(fileSizeBytes: m.size), read, extras: extras);
     } finally {
       await it.cancel();
     }

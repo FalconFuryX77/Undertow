@@ -1301,16 +1301,19 @@ class VaultSession {
   /// decrypted and packed on the fly). [read] is asked for at most the
   /// number of bytes given and returns at least one, in order. Nothing is
   /// written outside the container; a lock stops it like [importFile].
+  /// [extras]: what [putExtras] would keep about the new item, in the same
+  /// commit: the vault never holds the one without the other.
   Future<IndexEntry> importStream(
     int length,
     VaultItem meta,
     Future<Uint8List> Function(int max) read, {
     void Function(double)? onProgress,
+    Map<String, Object?> Function(IndexEntry entry)? extras,
   }) {
     return _locked(() async {
       final (chunks, fileKey) =
           await _writeChunks(meta.id, length, _streamed(length, read), onProgress, abortOnLock: true);
-      return _addEntry(meta, chunks, fileKey, length);
+      return _addEntry(meta, chunks, fileKey, length, extras: extras);
     });
   }
 
@@ -1671,7 +1674,8 @@ class VaultSession {
     await _raf.flush();
   }
 
-  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length) async {
+  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length,
+      {Map<String, Object?> Function(IndexEntry entry)? extras}) async {
     final root = _live;
     final entry = IndexEntry(
       item: meta.copyWith(fileSizeBytes: length),
@@ -1680,10 +1684,12 @@ class VaultSession {
       byteLength: length,
     );
     root.index.entries.insert(0, entry);
+    final undoExtras = _setExtras(root, extras?.call(entry) ?? const {});
     try {
       await _commit(root);
     } catch (_) {
       root.index.entries.remove(entry);
+      undoExtras();
       rethrow;
     }
     return entry;
@@ -1838,29 +1844,35 @@ class VaultSession {
   Future<void> putExtras(Map<String, Object?> values) {
     return _locked(() async {
       final root = _r;
-      final before = <String, (bool, Object?)>{
-        for (final k in values.keys) k: (root.index.extras.containsKey(k), root.index.extras[k]),
-      };
-      values.forEach((key, value) {
-        if (value == null) {
-          root.index.extras.remove(key);
-        } else {
-          root.index.extras[key] = jsonDecode(jsonEncode(value));
-        }
-      });
+      final undo = _setExtras(root, values);
       try {
         await _commit(root);
       } catch (_) {
-        before.forEach((key, was) {
-          if (was.$1) {
-            root.index.extras[key] = was.$2;
-          } else {
-            root.index.extras.remove(key);
-          }
-        });
+        undo();
         rethrow;
       }
     });
+  }
+
+  /// Sets [values] in [root]'s index, for the next commit. Returns what puts
+  /// back the ones before, should that fail.
+  static void Function() _setExtras(_OpenVault root, Map<String, Object?> values) {
+    final extras = root.index.extras;
+    final before = <String, (bool, Object?)>{for (final k in values.keys) k: (extras.containsKey(k), extras[k])};
+    values.forEach((key, value) {
+      if (value == null) {
+        extras.remove(key);
+      } else {
+        extras[key] = jsonDecode(jsonEncode(value));
+      }
+    });
+    return () => before.forEach((key, was) {
+          if (was.$1) {
+            extras[key] = was.$2;
+          } else {
+            extras.remove(key);
+          }
+        });
   }
 
   Future<Uint8List> readAll(IndexEntry entry) async {
@@ -1922,7 +1934,8 @@ class VaultSession {
   }
 
   /// Inserts or replaces item metadata (notes, renames, favourites).
-  Future<void> upsertItem(VaultItem item) {
+  /// [extras]: as for [importStream].
+  Future<void> upsertItem(VaultItem item, {Map<String, Object?> Function(IndexEntry entry)? extras}) {
     return _locked(() async {
       final root = _r;
       final idx = root.index.entries.indexWhere((e) => e.item.id == item.id);
@@ -1933,9 +1946,11 @@ class VaultSession {
       } else {
         root.index.entries.insert(0, IndexEntry(item: item));
       }
+      final undoExtras = _setExtras(root, extras?.call(root.index.entries[idx >= 0 ? idx : 0]) ?? const {});
       try {
         await _commit(root);
       } catch (_) {
+        undoExtras();
         if (previous != null) {
           root.index.entries[idx].item = previous;
         } else {
