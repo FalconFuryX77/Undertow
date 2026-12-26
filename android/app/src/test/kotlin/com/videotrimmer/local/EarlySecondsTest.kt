@@ -1,6 +1,8 @@
 package com.videotrimmer.local
 
+import java.io.IOException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -55,6 +57,45 @@ class EarlySecondsTest {
         e.wipe()
         assertTrue(all.all { s -> s.data.all { it == 0.toByte() } })
         assertEquals(0L to 0L, e.bytes to e.lengthUs)
+    }
+
+    private val EarlySeconds.empty get() = bytes == 0L && lengthUs == 0L && take().isEmpty()
+    private fun List<Sample>.wiped() = all { s -> s.data.all { it == 0.toByte() } }
+
+    @Test
+    fun `handed on in order, the first picture first, and each wiped once it is written`() {
+        val e = EarlySeconds(2_000_000)
+        e.run(4)
+        var first: Sample? = null
+        val written = ArrayList<Sample>()
+        e.handOn({ first = it }) { s ->
+            assertTrue("not wiped before", s.data.all { it == 7.toByte() })
+            assertTrue("the one before is", written.wiped())
+            written.add(s)
+        }
+        assertEquals(written.first { it.video }, first)
+        assertTrue(first!!.key)
+        assertEquals(all.filter { it.ptsUs >= first!!.ptsUs }, written)
+        assertTrue(all.wiped() && e.empty)
+    }
+
+    @Test
+    fun `if writing them fails half way, what was not written is wiped, too`() {
+        val e = EarlySeconds(2_000_000)
+        e.run(4)
+        var n = 0
+        assertThrows(IOException::class.java) { e.handOn({}) { if (++n == 20) throw IOException("full") } }
+        assertEquals(20, n)
+        assertTrue(all.wiped() && e.empty)
+    }
+
+    @Test
+    fun `and all of it if the video can't begin`() {
+        val e = EarlySeconds(2_000_000)
+        e.run(4)
+        assertThrows(IOException::class.java) { e.handOn({ throw IOException("no file") }) { error("nothing is written") } }
+        assertTrue(all.wiped() && e.empty)
+        assertThrows("no picture", IllegalStateException::class.java) { e.handOn({}) {} }
     }
 
     @Test

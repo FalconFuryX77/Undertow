@@ -17,7 +17,6 @@ import android.view.Surface
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
-import java.util.ArrayDeque
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -159,15 +158,10 @@ class VideoRecorder(
             this.rotation = rotation
             this.where = where
             this.partBytes = partBytes
-            val before = ArrayDeque(early!!.take())
-            startedAtMs = before.firstOrNull { it.video }?.atMs ?: throw IllegalStateException("no picture yet")
-            val o = file()
-            out = o
-            while (true) { // each is let go of once it is handed on
-                val s = before.poll() ?: break
-                write(o, s)
-                s.data.fill(0)
-            }
+            early!!.handOn({
+                startedAtMs = it.atMs
+                out = file()
+            }) { write(out!!, it) }
         }
         beginning = task
         try {

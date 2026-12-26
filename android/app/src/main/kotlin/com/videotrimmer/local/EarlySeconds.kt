@@ -18,7 +18,8 @@ class Sample(
  * encoders give goes in here, and only here, in memory. Never more than
  * [keepUs] and up to the picture before that which stands on its own (they
  * come every second), and never more than [maxBytes]. What falls out is
- * wiped, and so is all of it unless a video begins ([take]).
+ * wiped, and so is all of it, once a video that begins has it ([handOn]) or
+ * if none does ([wipe]).
  *
  * Used by one thread.
  */
@@ -81,6 +82,26 @@ class EarlySeconds(private val keepUs: Long, private val maxBytes: Long = MAX_BY
         bytes = 0
         lengthUs = 0
         return all
+    }
+
+    /**
+     * [take]s all of it for a video: [begin] hears the first picture, then
+     * [write] gets each in order. Each is wiped and let go of once it is
+     * written, and so are all that are left if something fails.
+     */
+    fun handOn(begin: (Sample) -> Unit, write: (Sample) -> Unit) {
+        val left = ArrayDeque(take())
+        try {
+            begin(left.firstOrNull { it.video } ?: throw IllegalStateException("no picture yet"))
+            while (true) {
+                val s = left.peek() ?: break
+                write(s)
+                s.data.fill(0)
+                left.remove()
+            }
+        } finally {
+            left.forEach { it.data.fill(0) }
+        }
     }
 
     fun wipe() {
