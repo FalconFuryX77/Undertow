@@ -121,7 +121,8 @@ class CameraPanel extends StatelessWidget {
             Text(what, style: Ui.detail(color: on ? Ui.onSignal : Ui.ink2)),
             if (photos.containsKey(id))
               Text(
-                photo == null ? Tx.noPhotosWhileFilming : Tx.photoWhileFilmingX(megapixels(photo)),
+                // No line break between the number and its unit.
+                photo == null ? Tx.noPhotosWhileFilming : Tx.photoWhileFilmingX(megapixels(photo).replaceFirst(' ', '\u00a0')),
                 key: Key('camera-video-$id-photo'),
                 style: Ui.detail(color: on ? Ui.onSignal : Ui.ink2),
               ),

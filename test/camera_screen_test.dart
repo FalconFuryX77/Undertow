@@ -983,7 +983,7 @@ void main() {
       expect(find.text('60 MB a minute'), findsOneWidget);
       expect(t.widget<Text>(key('camera-video-best-left')).data, '2 min left');
       expect(t.widget<Text>(key('camera-video-standard-left')).data, '30 min left');
-      expect(t.widget<Text>(key('camera-video-best-photo')).data, 'If you take a photo while filming: 12 MP');
+      expect(t.widget<Text>(key('camera-video-best-photo')).data, 'If you take a photo while filming: 12\u00a0MP');
       expect(there('camera-video-small'), isFalse, reason: 'this camera does not have it');
       await done(t);
     });
@@ -2036,7 +2036,7 @@ void main() {
       expect(t.takeException(), isNull, reason: id);
       final p = t.renderObject<RenderParagraph>(find.descendant(of: line, matching: find.byType(RichText)));
       final all = p.text.toPlainText();
-      expect(all, 'If you take a photo while filming: 12 MP');
+      expect(all, 'If you take a photo while filming: 12\u00a0MP');
       expect(p.didExceedMaxLines, isFalse, reason: '$id: cut off');
       final letters = p.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: all.length)).map((b) => b.toRect());
       expect({for (final r in letters) r.top}.length, greaterThan(1), reason: '$id: lines');
