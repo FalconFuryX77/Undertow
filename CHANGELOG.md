@@ -42,6 +42,10 @@ Security-relevant changes are marked **security**.
   message, and the app starts again at the cover (during a restore the cover
   just stays, except after the duress PIN). By their code, released versions
   have the fault too: v2.0.0 to v3.2.1.
+- **security** Found on the emulator: a wrong PIN whose check was cut short
+  like that did not count after all. The count was not yet on the phone's
+  disk when the app's process ended; by the code, nor was the lockout after
+  the fifth. Now the app waits until they are. No release has this fault.
 - A message of the vault that was on screen at a lock slid out over the
   cover. It now goes at once.
 - **security** If the vault locked just after a sheet, a dialog or a screen

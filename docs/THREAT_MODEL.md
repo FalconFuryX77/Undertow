@@ -295,13 +295,16 @@ after forcing an unlock of the phone itself, with time and tools.
   takes longer than the ten seconds. Tried on the emulator (Android 16): the
   phone itself locks in that second, with the power button, say. From Android
   15 on the hardware key works only while the phone is unlocked, so the check
-  fails: in twelve tries of twelve the duress PIN erased nothing, the stop
+  fails: in 24 tries of 24 the duress PIN erased nothing, the stop
   code stopped nothing, a wrong PIN was not counted and the right one opened
   nothing. It has to be typed again.
   Tested on a computer, where the test plays Android's part, and on an
-  emulator (Android 16), also with the app frozen by Android; what is said
-  here of a PIN being checked, on the computer only. Not tried: a phone that
-  has really slept, which an emulator doesn't do.
+  emulator (Android 16), also with the app frozen by Android. Of what is said
+  here of a PIN being checked, the emulator has shown this: with the app left
+  by the power button (no screen lock set) the duress PIN erases, the stop
+  code stops the upload, a wrong PIN counts, the fifth starts the lockout,
+  and the right one leaves the vault closed. The rest on the computer only.
+  Not tried: a phone that has really slept, which an emulator doesn't do.
 - **During a restore from the backup, leaving the app is not a lock.** A
   lock would cut the restore off, so the cover comes over the open vault
   instead. The person holding the phone sees a locked vault, but its keys

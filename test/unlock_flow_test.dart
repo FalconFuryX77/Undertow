@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
@@ -16,6 +15,7 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
+import 'support/late_disk.dart';
 import 'support/pins.dart';
 
 /// The phone's storage fails just when a lockout is to be kept.
@@ -48,6 +48,7 @@ void main() {
   late Directory tmp;
   late VaultService vault;
   late AuthService auth;
+  late LateDisk disk;
 
   UnlockProvider newUnlock({Stream<AccelerometerEvent>? accel}) => UnlockProvider(
         vaultService: vault,
@@ -69,7 +70,7 @@ void main() {
   }
 
   setUp(() async {
-    FlutterSecureStorage.setMockInitialValues({});
+    disk = LateDisk();
     tmp = await Directory.systemTemp.createTemp('unlock_flow');
     auth = AuthService();
     vault = VaultService(
@@ -201,7 +202,10 @@ void main() {
       vaultService: vault,
       authService: auth,
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
-      afterLock: () async => ended.add(await AuthService().getLockoutEndTime()),
+      afterLock: () async {
+        disk.processEnds();
+        ended.add(await AuthService().getLockoutEndTime());
+      },
     );
     await settle();
     expect(await unlock.verifyPin(pb(pin)), isTrue);

@@ -9,6 +9,8 @@
 #   duress     the duress PIN: is everything erased?
 #   stopcode   the stop code: is the upload queue gone?
 #   wrong      a wrong PIN: is it counted?
+#   fifth      the fifth wrong PIN: does the lockout run? Only 1 below: whether
+#              it is kept when the app is left and its process ends.
 #   own        the right PIN, for comparison: does the vault open?
 #
 # Each case, with a vault that has all of these:
@@ -37,16 +39,16 @@
 # the time until the screen goes off, the screen (off again if it was), the
 # property debug.pinpower. The app is installed for this and removed again.
 #
-# Usage: tool/pin_power_test.sh <emulator-id> build|duress|stopcode|wrong|own ...
-#        tool/pin_power_test.sh <emulator-id>          builds, and runs all four
+# Usage: tool/pin_power_test.sh <emulator-id> build|duress|stopcode|wrong|own|fifth ...
+#        tool/pin_power_test.sh <emulator-id>          builds, and runs all five
 # Everything each try has said is kept in build/tmp/pin_power.
 set -u # not pipefail: "lines | grep -q" then fails when grep is done before the rest
 
 DEVICE="${1:?emulator id}"; shift
-[ $# -gt 0 ] || set -- build duress stopcode wrong own
+[ $# -gt 0 ] || set -- build duress stopcode wrong own fifth
 BUILD=""; [ "$1" != build ] || { BUILD=yes; shift; }
 for KIND in "$@"; do
-  case "$KIND" in duress|stopcode|wrong|own) ;; *) echo "no such case: $KIND"; exit 1 ;; esac
+  case "$KIND" in duress|stopcode|wrong|own|fifth) ;; *) echo "no such case: $KIND"; exit 1 ;; esac
 done
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
@@ -209,8 +211,9 @@ def summary(rows, kind):
     out += ', the key refused in %d, the process ended in %d' % (sum(r[3] == 'yes' for r in hits), sum(r[4] == 'yes' for r in hits))
     missed = [r[1] for r in tries if r[1] != 'hit']
     if missed: out += '; missed: ' + ', '.join(missed)
-    ok = len(hits) >= 3
+    ok = kind == 'fifth' or len(hits) >= 3
     for name, what in (('free', 'power button without a screen lock'), ('calm', 'screen lock without the button')):
+        if kind == 'fifth' and name == 'calm': continue
         c = named(name)
         good = [r for r in c if r[2] == 'now' and (name == 'calm' or r[1] == 'hit')]
         ok = ok and bool(good)
@@ -289,6 +292,8 @@ now, done = {
     'duress': ('ask erase' in after, field('state') == 'cleared'),
     'stopcode': ('got stopcode true' in after, field('queue') == 'gone'),
     'wrong': ('got count 1 ok' in after, field('wrong') not in ('0', '-', '?')),
+    # It runs for 30 s; the look comes about 12 s after its start.
+    'fifth': ('got count 5 ok' in after, field('lockout') not in ('-', '?')),
     # Left meanwhile, a vault is not to stay open: known by its PIN is all there is.
     'own': ('opened' in after or recognised, 'opened' in after or recognised),
 }[kind]
@@ -347,7 +352,7 @@ try() { # try <free|calm|try> <screen lock set: yes|no> <power: yes|no> [<per ce
   # The next one is aimed by these.
   case "$l" in ''|-) ;; *) LEN="$l" ;; esac
   if [ "$name" != calm ]; then case "$g" in ''|-) ;; *) LAG="$g" ;; esac; fi
-  case "$KIND:$state" in *:cleared:*|*:\?*|stopcode:*:gone) ;; *:setUp:*) NEED=again ;; esac
+  case "$KIND:$state" in *:cleared:*|*:\?*|stopcode:*:gone|fifth:*) ;; *:setUp:*) NEED=again ;; esac
 }
 
 # ─── The cases ───────────────────────────────────────────────────────
@@ -371,7 +376,8 @@ for KIND in "$@"; do
   # Set only now, and a new vault made after it: its key is one made on a
   # phone with a screen lock, as a real one is.
   NEED=setup LAG=500
-  if ! lock_on; then bad "no screen lock could be set"
+  if [ "$KIND" = fifth ]; then : # that was all
+  elif ! lock_on; then bad "no screen lock could be set"
   elif try calm yes no; then
     for part in 50 25 75 40 90 60 15 50; do
       [ "$HITS" -lt "$WANT" ] || break

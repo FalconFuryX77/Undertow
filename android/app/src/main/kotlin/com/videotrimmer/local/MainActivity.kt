@@ -410,6 +410,20 @@ class MainActivity : FlutterActivity() {
                         ),
                     ),
                 )
+                // Answers once what flutter_secure_storage has written is on
+                // disk. It writes with apply(), which Android puts there up
+                // to 100 ms later: a process that ends before that takes it
+                // along (AuthService). A commit without a change writes what
+                // is left of that, and waits for it. On a thread of its own:
+                // a disk or a key that hangs holds up nothing else.
+                "settingsOnDisk" -> Thread {
+                    val done = try {
+                        applicationContext.getSharedPreferences("FlutterSecureStorage", MODE_PRIVATE).edit().commit()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    mainHandler.post { result.success(done) }
+                }.start()
                 "copySensitive" -> {
                     // Marked sensitive: keyboards keep it out of their
                     // clipboard history, and Android hides its preview.

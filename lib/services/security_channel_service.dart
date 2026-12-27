@@ -130,6 +130,22 @@ class SecurityChannelService {
     }
   }
 
+  /// Whether [settingsOnDisk] asks Android; null: if this is Android.
+  @visibleForTesting
+  static bool? debugAndroid;
+
+  /// Everything written to the app's sealed settings so far is on disk once
+  /// this completes. Android puts a write there up to 100 ms after it said
+  /// that it was done, and a process that ends before that takes it along.
+  /// Never fails, and waits two seconds at most: without an answer by then
+  /// it is as if nobody had asked.
+  static Future<void> settingsOnDisk() async {
+    if (!(debugAndroid ?? Platform.isAndroid)) return;
+    try {
+      await _channel.invokeMethod<void>('settingsOnDisk').timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
   /// [returning]: Android brings the app back to the screen, this long after
   /// it was left, by a clock that runs on while the phone sleeps (Dart's
   /// timers don't). Said before the app hears that it is coming back, and so

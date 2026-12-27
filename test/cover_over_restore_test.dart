@@ -12,7 +12,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/cover_settings.dart';
 import 'package:gesture_unlock/cover/cover_settings_screen.dart';
@@ -43,6 +42,7 @@ import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 
 import 'support/away.dart';
+import 'support/late_disk.dart';
 import 'support/pins.dart';
 import 'support/real_server.dart';
 
@@ -146,7 +146,7 @@ void main() {
 
   setUp(() async {
     HttpOverrides.global = null;
-    FlutterSecureStorage.setMockInitialValues({});
+    final disk = LateDisk();
     tmp = await Directory.systemTemp.createTemp('cover_over_restore');
     vault = VaultService(
       crypto: VaultCrypto(binding: keystore = _HeldBinding(), pinParams: KdfParams.testing, growChunks: 8),
@@ -164,7 +164,8 @@ void main() {
       afterLock: () async {
         processEnds++;
         done.add('end');
-        countedAtEnd = unlock.failedAttempts;
+        disk.processEnds();
+        countedAtEnd = await AuthService().getFailedAttempts();
       },
     );
   });

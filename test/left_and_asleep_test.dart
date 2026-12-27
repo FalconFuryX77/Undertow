@@ -19,7 +19,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/cover_settings.dart';
 import 'package:gesture_unlock/cover/cover_settings_screen.dart';
@@ -44,6 +43,7 @@ import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 
 import 'support/away.dart';
+import 'support/late_disk.dart';
 import 'support/pins.dart';
 
 const pin = '48291357', decoyPin = '11122233', duressPin = '99900011', stopCode = '55566677';
@@ -140,6 +140,7 @@ void main() {
   late Directory tmp;
   late _HeldBinding keystore;
   late _HeldAuth auth;
+  late LateDisk disk;
   late VaultService vault;
   late UnlockProvider unlock;
   late int processEnds;
@@ -156,7 +157,7 @@ void main() {
   final defaultErase = PhoneEraser.erase;
 
   Future<void> newPhone() async {
-    FlutterSecureStorage.setMockInitialValues({});
+    disk = LateDisk();
     tmp = await Directory.systemTemp.createTemp('left_and_asleep');
     vault = VaultService(
       crypto: VaultCrypto(binding: keystore = _HeldBinding(), pinParams: KdfParams.testing, growChunks: 8),
@@ -170,7 +171,10 @@ void main() {
       vaultService: vault,
       authService: auth = _HeldAuth(),
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
-      afterLock: () async => processEnds++,
+      afterLock: () async {
+        processEnds++;
+        disk.processEnds();
+      },
       keepRunning: _Keeps(() => keeps),
       vibrate: (pattern) => felt.add('$pattern'),
     );
@@ -689,6 +693,7 @@ void main() {
     expect(states.toSet().difference({AccessState.authenticating, AccessState.locked}), isEmpty);
     expect(felt, isEmpty);
     expect(unlock.failedAttempts, counted);
+    expect(disk['failed_attempts'], '$counted', reason: 'on disk as the process ended');
     expect(unlock.keystoreTrouble, isFalse);
   }
 

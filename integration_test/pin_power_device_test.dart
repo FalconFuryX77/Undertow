@@ -11,7 +11,8 @@
 //   setup            (read at the start) make a vault with all four PINs
 //   again            (read at the start) use the one that is there, with no
 //                    wrong PIN counted
-//   type:<which>:<n> type that PIN at the lock screen
+//   type:<which>:<n> type that PIN at the lock screen ("fifth": a wrong one,
+//                    with four counted before it)
 //   look:<n>         say what is there now, inside and on screen
 // Any other word at the start: the app has come back by itself, and nothing
 // is changed before the script has looked.
@@ -37,7 +38,7 @@ import 'package:provider/provider.dart';
 
 import 'support/pins.dart';
 
-const pins = {'own': '24681357', 'duress': '97531864', 'stopcode': '86420753', 'wrong': '11223344'};
+const pins = {'own': '24681357', 'duress': '97531864', 'stopcode': '86420753', 'wrong': '11223344', 'fifth': '11223344'};
 
 /// How long before a PIN goes in the script is told when it will. The script
 /// presses the button up to 7.5 s before: a slow emulator took six from the
@@ -73,6 +74,7 @@ class _Listening extends TestDefaultBinaryMessenger {
       ('app.media/hw', 'hwChain') => 'key ${args['rounds']}',
       ('app.media/hw', 'deviceHmac') => 'oldkey',
       ('app.media/sync', 'stopIfMatches') => 'stopcode',
+      ('app.media/window', 'settingsOnDisk') => 'disk',
       ('app.media/window', 'endProcess') => 'end',
       ('app.media/clean', 'pending') => null,
       ('app.media/clean', _) => 'erase',
@@ -203,6 +205,7 @@ void main() {
     say('ready');
 
     Future<void> type(String which) async {
+      if (which == 'fifth') await AuthService().setFailedAttempts(UnlockProvider.maxFailedAttempts - 1);
       await enter(times: 5);
       await waitFor(find.text('Unlock'), seconds: 5);
       await typePin(t, pins[which]!);
@@ -224,6 +227,7 @@ void main() {
       final queue = await const PlatformOutbox().status();
       // An erased phone holds no settings, and reading one would make them.
       final wrong = state == InstallState.setUp ? await AuthService().getFailedAttempts() : null;
+      final lockout = state == InstallState.setUp ? await AuthService().getLockoutEndTime() : null;
       final open = vault.isUnlocked;
       var sees = 'not on screen', behind = '-', says = '';
       if (binding.lifecycleState == AppLifecycleState.resumed) {
@@ -239,6 +243,7 @@ void main() {
         ].join(' | ');
       }
       say('look $n state=${state.name} unfinished=$unfinished wrong=${wrong ?? '-'} '
+          'lockout=${lockout?.difference(DateTime.now()).inSeconds ?? '-'} '
           'queue=${queue.armed ? queue.count : 'gone'} open=$open sees="$sees" behind it="$behind" says="$says"');
     }
 
