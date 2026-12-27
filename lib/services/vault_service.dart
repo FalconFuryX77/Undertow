@@ -170,6 +170,10 @@ class VaultService {
   /// upload queue checks (and if so wipes itself). Replaced in tests.
   Future<void> Function(Uint8List stopTag) onWrongPin = (tag) => const PlatformOutbox().stopIfMatches(tag);
 
+  /// Called as the erase after a duress PIN begins: from then on the end of
+  /// the process waits for it as long as for a whole check (UnlockProvider).
+  void Function()? onErasing;
+
   /// Throws [PhoneErasedException] after a duress PIN (Stage 4d): it opens
   /// nothing, and everything on the phone has been erased.
   Future<VaultSession?> unlockWithPin(Uint8List pin) async {
@@ -178,6 +182,7 @@ class VaultService {
     try {
       s = await (await _container()).unlockWithPin(pin, onNoMatch: onWrongPin);
     } on DuressPinEntered {
+      onErasing?.call();
       try {
         await PhoneEraser.erase();
       } catch (_) {
@@ -210,6 +215,7 @@ class VaultService {
       try {
         await lock();
       } catch (_) {} // whatever became of the restore: the erase comes next
+      onErasing?.call();
       try {
         await PhoneEraser.erase();
       } catch (_) {

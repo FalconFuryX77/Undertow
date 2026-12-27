@@ -247,13 +247,15 @@ void main() {
     await settle(t);
   }
 
-  /// Locks, and waits until the vault's file is closed.
+  /// Locks, and waits until the vault's file is closed and, right after, the
+  /// end of the process was asked for: until then no PIN opens anything.
   Future<void> lock(WidgetTester t) async {
     var closed = false;
     unlock.lockVault();
     unawaited(vault.lock().then((_) => closed = true));
     await until(t, () => closed);
     expect(closed, isTrue);
+    await settle(t, 1);
   }
 
   Future<void> done(WidgetTester t) async {

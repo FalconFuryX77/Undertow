@@ -25,6 +25,7 @@ import 'package:gesture_unlock/cover/cover_settings.dart';
 import 'package:gesture_unlock/cover/cover_settings_screen.dart';
 import 'package:gesture_unlock/cover/gallery_home_screen.dart';
 import 'package:gesture_unlock/main.dart' show SecretVaultApp;
+import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
@@ -34,6 +35,7 @@ import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/keep_running.dart';
+import 'package:gesture_unlock/services/security_channel_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/vault/crypto_primitives.dart';
@@ -979,6 +981,220 @@ void main() {
     await settle(t);
     expect(states, everyElement(AccessState.locked));
     await expectLocked(t);
+    await over(t);
+  });
+
+  // ─── Not left: a lock ends the process while a PIN is checked ──
+
+  const allPins = [
+    ('the real PIN', pin, 0),
+    ("a decoy's PIN", decoyPin, 0),
+    ('a wrong PIN', wrongPin, 0),
+    ('the fifth wrong PIN', wrongPin, 4),
+    ('the stop code', stopCode, 0),
+    ('the duress PIN', duressPin, 0),
+  ];
+
+  /// [startWithAll], and the vault open.
+  Future<VaultSession> openWithAll(WidgetTester t, int failed) async {
+    await startWithAll(t, lockWhenLeft: true, failed: failed);
+    unawaited(unlock.verifyPin(pb(pin)));
+    await until(t, () => find.byType(VaultHomeScreen).evaluate().isNotEmpty, 'the vault opens');
+    await settle(t, 20);
+    return vault.session!;
+  }
+
+  /// Locks the vault while something is still being written to it, and slowly:
+  /// it has closed only once that is completed.
+  Future<Completer<Uint8List>> lockSlowly(WidgetTester t, VaultSession session) async {
+    final slow = Completer<Uint8List>();
+    final item = VaultItem(
+      id: 'f',
+      title: 'scan.pdf',
+      category: ItemKind.document,
+      mimeType: 'application/pdf',
+      fileSizeBytes: 3,
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+    var writing = false;
+    session.importStream(3, item, (_) {
+      writing = true;
+      return slow.future;
+    }).ignore();
+    await until(t, () => writing, 'it is being written');
+    unlock.lockVault();
+    await settle(t);
+    return slow;
+  }
+
+  /// In by the cover's own way, and [typed], which the keystore holds.
+  Future<Completer<void>> enterHeld(WidgetTester t, String typed) async {
+    final held = keystore.hold = Completer<void>();
+    keystore.waiting = 0;
+    await enter(t, typed);
+    await until(t, () => keystore.waiting > 0, 'the PIN is being checked');
+    await t.pump(const Duration(seconds: 1)); // the screen's transition ends
+    await t.pump();
+    states.clear();
+    felt.clear();
+    return held;
+  }
+
+  testWidgets('a hard shake on the cover over a restore while a PIN is checked: whatever it is, the same is seen and felt', (t) async {
+    final all = <String, Object>{};
+    for (final (whose, typed, failed) in allPins) {
+      if (all.isNotEmpty) {
+        await t.runAsync(() async {
+          await tmp.delete(recursive: true);
+          await newPhone();
+        });
+      }
+      var erased = 0;
+      PhoneEraser.erase = () async => erased++;
+      await openWithAll(t, failed);
+      unawaited(unlock.whileRestoring(() => Completer<void>().future));
+      leaveApp(t);
+      returnToApp(t);
+      await settle(t);
+      final held = await enterHeld(t, typed);
+      final seen = <String>[];
+      var watching = true;
+      void look(Duration _) {
+        if (!watching) return;
+        final now = [
+          ...ofTheVault(drawn: true),
+          if (find.byType(GalleryHomeScreen).evaluate().isNotEmpty) GalleryHomeScreen,
+          for (final text in t.widgetList<Text>(find.byType(Text)))
+            if (['Checking…', 'Enter your PIN.', 'Not recognised.', 'Temporarily locked'].contains(text.data)) text.data,
+        ].join(', ');
+        if (seen.isEmpty || seen.last != now) seen.add(now);
+        t.binding.addPostFrameCallback(look);
+      }
+
+      t.binding.addPostFrameCallback(look);
+      unlock.triggerPanicLock();
+      await settle(t);
+      expect(vault.isUnlocked, isFalse, reason: 'at once');
+      expect(processEnds, 0, reason: '$whose is still being checked');
+      held.complete();
+      await until(t, () => processEnds > 0, 'the process ends: $whose');
+      await settle(t);
+      watching = false;
+      all[whose] = [seen, [...felt], processEnds, vault.isUnlocked];
+      expect(erased, typed == duressPin ? 1 : 0);
+      expect(unlock.failedAttempts, failed == 0 && (typed == wrongPin || typed == stopCode) ? 1 : 0);
+      expect(unlock.state, failed == 0 ? AccessState.locked : AccessState.lockout);
+      expect(states, isNot(anyElement(anyOf(AccessState.open, AccessState.failed, AccessState.quickLocked))));
+      await over(t);
+    }
+    for (final whose in all.keys) {
+      expect(all[whose], [
+        ['LockScreen, Checking…', 'GalleryHomeScreen'],
+        isEmpty,
+        1,
+        false,
+      ], reason: whose);
+    }
+  });
+
+  testWidgets("a decoy's PIN on that cover, and no shake: the lock screen stays until the process ends, and comes back", (t) async {
+    await openWithAll(t, 0);
+    unawaited(unlock.whileRestoring(() => Completer<void>().future));
+    leaveApp(t);
+    returnToApp(t);
+    await settle(t);
+    final asked = SecurityChannelService.pinsAsked;
+    final held = await enterHeld(t, decoyPin);
+    final since = t.binding.clock.now();
+    held.complete();
+    await until(t, () => processEnds > 0, 'the process ends');
+    expect(t.binding.clock.now().difference(since), lessThan(const Duration(seconds: 9)),
+        reason: 'what this check does itself does not wait for this check');
+    await settle(t);
+    expect(processEnds, 1);
+    expect(SecurityChannelService.pinsAsked, asked + 1);
+    expect(ofTheVault(drawn: true), {LockScreen});
+    expect(vault.isUnlocked, isFalse);
+    await over(t);
+  });
+
+  for (final (whose, typed, failed) in allPins) {
+    testWidgets('$whose typed while the last vault is still closing, which it has before the check is over: '
+        'it does its work, nothing opens, and only then the process ends', (t) async {
+      var erased = 0;
+      PhoneEraser.erase = () async => erased++;
+      final tags = <Uint8List>[];
+      vault.onWrongPin = (tag) async => tags.add(Uint8List.fromList(tag));
+      final session = await openWithAll(t, failed);
+      final slow = await lockSlowly(t, session);
+      final held = await enterHeld(t, typed);
+      expect(session.isOpen, isTrue, reason: 'it is still closing');
+      slow.complete(Uint8List(3));
+      await until(t, () => !session.isOpen, 'it has closed');
+      await settle(t);
+      expect(processEnds, 0, reason: 'the PIN is still being checked');
+      held.complete();
+      await until(t, () => processEnds > 0, 'the process ends');
+      expect(erased, typed == duressPin ? 1 : 0);
+      expect(tags.where((tag) => listEquals(tag, stopTag)), hasLength(typed == stopCode ? 1 : 0));
+      expect(unlock.failedAttempts, failed == 0 && (typed == wrongPin || typed == stopCode) ? 1 : 0);
+      DateTime? lockout;
+      await t.runAsync(() async => lockout = await AuthService().getLockoutEndTime());
+      expect(lockout, failed == 0 ? isNull : isNotNull);
+      await settle(t, 20);
+      expect(processEnds, 1);
+      expect(vault.isUnlocked, isFalse);
+      expect(states.toSet().difference({AccessState.authenticating, AccessState.locked, AccessState.lockout}), isEmpty);
+      expect(felt, isEmpty);
+      expect(find.byType(GalleryHomeScreen).hitTestable(), findsOneWidget);
+      expect(ofTheVault(), isEmpty);
+      if (typed == pin || typed == decoyPin) {
+        // Here the process lives on, and the PIN opens its vault again.
+        keystore.hold = null;
+        processEnds = 0;
+        await enter(t, typed);
+        await until(t, () => find.byType(VaultHomeScreen).hitTestable().evaluate().isNotEmpty, 'typed again, it opens');
+        expectOpen();
+      }
+      await over(t);
+    });
+  }
+
+  testWidgets('a PIN typed while the last vault is still closing, and checked by then: nothing opens, and the process ends once it has closed', (t) async {
+    final session = await openWithAll(t, 0);
+    final slow = await lockSlowly(t, session);
+    states.clear();
+    felt.clear();
+    await enter(t, pin);
+    await until(t, () => states.contains(AccessState.locked), 'it is checked');
+    await settle(t, 20);
+    expect(states.toSet(), {AccessState.authenticating, AccessState.locked});
+    expect(felt, isEmpty);
+    expect(vault.isUnlocked, isFalse);
+    expect(session.isOpen, isTrue, reason: 'it is still closing');
+    expect(processEnds, 0);
+    slow.complete(Uint8List(3));
+    await expectLocked(t);
+    expect(session.isOpen, isFalse);
+    await over(t);
+  });
+
+  testWidgets('the real PIN typed while the last vault is still closing, and that closes at once: at no time is a vault open again', (t) async {
+    final session = await openWithAll(t, 0);
+    final slow = await lockSlowly(t, session);
+    states.clear();
+    felt.clear();
+    var unlocks = 0;
+    addTearDown(vault.onUnlocked.listen((_) => unlocks++).cancel);
+    await enter(t, pin);
+    slow.complete(Uint8List(3));
+    await until(t, () => processEnds > 0, 'the process ends');
+    await settle(t, 20);
+    expect(unlocks, 0);
+    expect(states, isNot(contains(AccessState.open)));
+    expect(felt, isEmpty);
+    expect(processEnds, 1);
     await over(t);
   });
 

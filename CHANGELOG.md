@@ -156,7 +156,9 @@ Security-relevant changes are marked **security**.
     Nothing is erased: what is back stays, and "Restore files from the
     backup" goes on from there.
   - On the cover a wrong PIN counts toward the lockout and the duress PIN
-    erases everything, as at any lock screen. A decoy's PIN closes the vault,
+    erases everything, as at any lock screen, also if the vault locks while
+    the PIN is still being checked (a hard shake, say): the process then ends
+    once that is done, or after ten seconds. A decoy's PIN closes the vault,
     ends the restore and the process, and is asked for **once more** by the
     new one.
   - **A notification while it runs.** Left alone, Android cut the app's

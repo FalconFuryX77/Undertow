@@ -397,6 +397,7 @@ void _scenarios({required bool away}) {
     await t.tap(find.byKey(const Key('export-confirm')));
     await settle(t);
     await lockNow(t);
+    await settle(t); // closed: until then no PIN opens anything
     if (away) returnToApp(t);
     bool? opened;
     unawaited(unlock.verifyPin(pb('groceries')).then((ok) => opened = ok));

@@ -96,6 +96,7 @@ class UnlockProvider extends ChangeNotifier {
         notifyListeners();
       }
     });
+    _vault.onErasing = _eraseBegins;
     _init();
   }
 
@@ -166,9 +167,10 @@ class UnlockProvider extends ChangeNotifier {
   bool _leftMeanwhile = false;
 
   /// The check of a PIN was cut short: nothing opens, also if the app is back
-  /// by then ([_endCheck]). The second part: it was away already as the check
-  /// began, or left for a system screen that has been answered since.
-  bool get _cutShort => _leftMeanwhile || (_backgrounded && _shouldLockInBackground);
+  /// by then ([_endCheck]). By a lock that ends the process, or because the
+  /// app was left. The last part: it was away already as the check began, or
+  /// left for a system screen that has been answered since.
+  bool get _cutShort => _ending || _leftMeanwhile || (_backgrounded && _shouldLockInBackground);
 
   void onAppPaused() {
     _backgrounded = true;
@@ -333,7 +335,8 @@ class UnlockProvider extends ChangeNotifier {
   }
 
   void _endNowLeft() {
-    // Not while a PIN is being checked: a wrong one has to be counted.
+    // Not while a PIN is being checked: the right one may still open the
+    // vault. The way out of the check sees to it otherwise.
     if (state == AccessState.authenticating) return;
     _endWhenLeft = false;
     unawaited(_endAfterLock(_vault.lock()));
@@ -393,7 +396,11 @@ class UnlockProvider extends ChangeNotifier {
     // several guesses in flight at once.
     keystoreTrouble = false;
     state = AccessState.authenticating;
-    _leftMeanwhile = _ending = false;
+    _check = Completer<void>();
+    _leftMeanwhile = false;
+    // An earlier lock's end may still be to come (its vault is slow to
+    // close): then this check is cut short from the start.
+    _ending = _endDue;
     notifyListeners();
     // A lockout may have started since this was read last (PINs refused
     // inside the vault count too); honour it before checking anything.
@@ -406,15 +413,17 @@ class UnlockProvider extends ChangeNotifier {
     }
     if (lockoutEnd != null) {
       CryptoPrimitives.wipe(pin);
+      _pinDone();
       _startLockoutCountdown(max(1, lockoutEnd.difference(DateTime.now()).inSeconds));
       return false;
     }
 
     final short = pin.length < PinPolicy.minLength;
+    VaultSession? session;
     try {
-      final VaultSession? session;
       try {
-        final opens = _covered || _endWhenLeft ? await _vault.whatOpens(pin) : null;
+        // Only looked up, too, where nothing may open ([_ending]).
+        final opens = _covered || _endWhenLeft || _ending ? await _vault.whatOpens(pin) : null;
         // The restore may have ended, and its vault locked: then that
         // vault's PIN is tried as at any lock screen.
         if (opens != null &&
@@ -452,7 +461,9 @@ class UnlockProvider extends ChangeNotifier {
       });
     } catch (_) {
       // Anything else (a damaged or missing vault file) counts as a failed
-      // attempt, as before.
+      // attempt, as before. A vault that this PIN has opened does not stay
+      // open behind the lock screen. (One under the cover it has not opened.)
+      if (session != null) await _vault.lock().catchError((Object _) {});
     }
     try {
       _failedAttempts = await _authService.recordFailure();
@@ -463,23 +474,27 @@ class UnlockProvider extends ChangeNotifier {
     return _endCheck(_onFailedAttempt, wrong: true);
   }
 
-  /// The one way out of a check, once the PIN has done what it does whether
-  /// the app was left or not: a duress PIN has erased, a [wrong] one is
-  /// counted. [show] is the rest: what is seen and felt of it. Cut short,
-  /// every PIN ends alike instead, with nothing of the kind, or whoever
-  /// looks on could tell a right one from a wrong one.
+  /// The one way out of a check, once the PIN has done what it does in any
+  /// case ([_check]): a duress PIN has erased, a [wrong] one is counted.
+  /// [show] is the rest: what is seen and felt of it. Cut short, every PIN
+  /// ends alike instead, with nothing of the kind, or whoever looks on could
+  /// tell a right one from a wrong one.
   Future<bool> _endCheck(Future<bool> Function() show, {bool wrong = false}) async {
+    final lockoutDue = wrong && _failedAttempts >= maxFailedAttempts;
+    // Said before anything here ends the process: that waits for it.
+    if (!lockoutDue) _pinDone();
     // Nothing is waited for between this and an open vault.
     if (!_cutShort) return show();
     int? lockout;
     try {
-      if (wrong && _failedAttempts >= maxFailedAttempts) {
+      if (lockoutDue) {
         // Kept before the process ends, as in [registerRefusedPin].
         lockout = await _authService.beginLockout();
         _failedAttempts = 0;
         await _authService.setFailedAttempts(0);
       }
     } finally {
+      _pinDone();
       if (lockout != null) {
         _startLockoutCountdown(lockout);
       } else if (state == AccessState.authenticating) {
@@ -488,14 +503,19 @@ class UnlockProvider extends ChangeNotifier {
       }
       // The cover over a restore stays, and the restore goes on. Otherwise
       // what the PIN has opened closes, and the process ends: under the cover
-      // only once the app is left ([_endWhenLeft]).
-      if (!_covered && !_ending) {
-        final ends = _backgrounded || !_endWhenLeft;
+      // only once the app is left ([_endWhenLeft]), or by the lock that cut
+      // the check short.
+      if (!_covered) {
+        final ends = _ending || _backgrounded || !_endWhenLeft;
         if (ends) {
           _endWhenLeft = false;
-          clearVaultFromScreen(); // as a vault that locks does
+          // As a vault that locks does, and an erase: the lock screen goes
+          // too, whatever was typed on it.
+          coverRoutes.removeVaultScreens();
+          clearVaultFromScreen();
         }
-        unawaited(_endAfterLock(_vault.lock(), endProcess: ends));
+        // Until that is asked for, nothing opens again ([_endDue]).
+        if (!_ending) await _endAfterLock(_vault.lock(), endProcess: ends);
       }
     }
     return false;
@@ -514,7 +534,9 @@ class UnlockProvider extends ChangeNotifier {
         _endWhenLeft = false;
         await _endAfterLock(_vault.lock(), askPin: true);
       }
-    } else if (_covered) {
+      return _notOpened();
+    }
+    if (_covered) {
       await _uncover();
       if (state == AccessState.open) return true;
     }
@@ -550,7 +572,8 @@ class UnlockProvider extends ChangeNotifier {
     _lockoutTimer?.cancel();
     clearVaultFromScreen();
     notifyListeners();
-    unawaited(_endAfterLock(Future.value()));
+    // Unless a lock does that already, and only waits for this.
+    if (!_ending) unawaited(_endAfterLock(Future.value()));
   }
 
   // ─── Unlock Success / Failure ────────────────────────────
@@ -595,7 +618,12 @@ class UnlockProvider extends ChangeNotifier {
       _vibrateError();
 
       if (_failedAttempts >= maxFailedAttempts) {
-        final seconds = await _authService.beginLockout();
+        final int seconds;
+        try {
+          seconds = await _authService.beginLockout();
+        } finally {
+          _pinDone();
+        }
         _startLockoutCountdown(seconds);
       } else {
         state = AccessState.failed;
@@ -613,6 +641,9 @@ class UnlockProvider extends ChangeNotifier {
   }
 
   Future<bool> _notOpened() async {
+    // The next PIN was typed while this one was still shown as refused: the
+    // rest is for that check, which is not over.
+    if (_check != null) return false;
     if (state == AccessState.authenticating) {
       state = AccessState.locked;
       notifyListeners();
@@ -682,21 +713,65 @@ class UnlockProvider extends ChangeNotifier {
     if (wasOpen) return _endAfterLock(locking, endProcess: endProcess, askPin: askPin);
   }
 
-  /// The process ends, or will once the vault has closed: asked for since the
-  /// PIN being checked was typed. Not to be asked for twice.
+  /// A lock ends the process, or has asked for that since the PIN being
+  /// checked was typed. Not to be asked for twice.
   bool _ending = false;
+
+  /// That end is still to come: the vault is closing, or a PIN is still being
+  /// checked. Then a PIN typed only now opens nothing either.
+  bool _endDue = false;
+
+  /// The PIN being checked, until it has done its work whatever else goes on:
+  /// a duress PIN has erased, the stop code has stopped the upload, a wrong
+  /// PIN is counted and its lockout kept. The process does not end before.
+  Completer<void>? _check;
+  Timer? _checkLimit;
+
+  /// The longest that is waited for, so that a check stuck in the keystore
+  /// can't keep the process alive. A check is Argon2id (64 MiB, 3 passes) and
+  /// then hardware rounds chosen for about a second, but at least 8
+  /// ([HardwareCost]): several seconds where a round is slow. Measured only
+  /// on an emulator so far (0.75 to 1.2 s for the rounds), so this is several
+  /// times what a slow phone should need. The keys are wiped by then; what is
+  /// left is what Dart could not wipe.
+  static const Duration _checkWait = Duration(seconds: 10);
+
+  /// An erase is not cut off by what the check before it took: as long again
+  /// from here. (Its flag is written first; the next start finishes it.)
+  void _eraseBegins() {
+    if (_check == null) return;
+    _checkLimit?.cancel();
+    _checkLimit = Timer(_checkWait, _pinDone);
+  }
+
+  /// The process need not wait for the PIN being checked (any longer).
+  void _pinDone() {
+    _checkLimit?.cancel();
+    _checkLimit = null;
+    _check?.complete();
+    _check = null;
+  }
 
   /// [askPin]: the app comes back at the PIN screen, not at the cover. Said
   /// right before the end it belongs to, so that no other lock leads there.
   Future<void> _endAfterLock(Future<void> locking, {bool endProcess = true, bool askPin = false}) async {
-    if (endProcess) _ending = true;
+    if (endProcess) _ending = _endDue = true;
     try {
       await locking;
     } catch (_) {}
+    final check = _check;
+    if (endProcess && check != null) {
+      // Where Android has let go of the app by itself, it ends the process
+      // within three seconds unless it hears that the vault is seen to.
+      if (!_keptRunning) unawaited(_keep.stop());
+      _checkLimit ??= Timer(_checkWait, _pinDone);
+      await check.future;
+    }
     if (askPin) await SecurityChannelService.askPinAfterEnd();
     try {
       if (endProcess) await _afterLock();
     } catch (_) {}
+    if (endProcess) _endDue = false;
     // Only now: from here on Android may stop the app at any moment.
     await _keep.stop();
   }
@@ -828,6 +903,7 @@ class UnlockProvider extends ChangeNotifier {
     _lockoutTimer?.cancel();
     _inactivityTimer?.cancel();
     _suppressedPauseTimer?.cancel();
+    _checkLimit?.cancel();
     _unlockEventController.close();
     super.dispose();
   }

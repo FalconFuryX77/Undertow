@@ -63,14 +63,32 @@ class _HeldBinding extends FixedDeviceBinding {
   }
 }
 
-/// Notes a PIN that opens a vault only once [hold] is completed.
+/// Notes a PIN that opens a vault only once [hold] is completed, or can't
+/// ([fails]).
 class _HeldAuth extends AuthService {
   Completer<void>? hold;
-  bool waiting = false;
+  bool waiting = false, fails = false;
+
+  /// Run before a wrong PIN is counted or a lockout kept, and once it is.
+  Future<void> Function(String what)? before;
+  void Function(String what)? after;
+
+  Future<T> _write<T>(String what, Future<T> Function() write) async {
+    await before?.call(what);
+    final written = await write();
+    after?.call(what);
+    return written;
+  }
+
+  @override
+  Future<int> recordFailure() => _write('counted', super.recordFailure);
+  @override
+  Future<int> beginLockout() => _write('lockout', super.beginLockout);
   @override
   Future<void> recordSuccess() async {
     waiting = hold != null;
     await hold?.future;
+    if (fails) throw StateError('no storage');
   }
 }
 
@@ -113,6 +131,9 @@ void main() {
 
   /// Wrong PINs counted by the time the process ended.
   int? countedAtEnd;
+
+  /// What was done, in order: by a PIN, and at the end of the process.
+  final done = <String>[];
   final closed = <String>[];
   final defaultErase = PhoneEraser.erase;
   RealServer? server;
@@ -133,6 +154,7 @@ void main() {
     )..onWrongPin = (_) async {};
     motion = StreamController.broadcast();
     processEnds = SecurityChannelService.pinsAsked = 0;
+    done.clear();
     unlock = UnlockProvider(
       vaultService: vault,
       authService: auth = _HeldAuth(),
@@ -141,6 +163,7 @@ void main() {
       vibrate: felt.add,
       afterLock: () async {
         processEnds++;
+        done.add('end');
         countedAtEnd = unlock.failedAttempts;
       },
     );
@@ -647,7 +670,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 5));
       }
       shake();
-      await processHasEnded(1);
+      await processHasEnded(0);
       keystore.hold!.complete();
       expect(await checked, isFalse);
       expect(vault.isUnlocked, isFalse);
@@ -780,6 +803,316 @@ void main() {
       unlock.onAppPaused();
       expectLocked();
       await processHasEnded(1);
+    });
+
+    // ─── A lock for another reason while a PIN is checked ──────
+    //
+    // The vault locks at once. The process ends only when the PIN has done
+    // its work, and nothing opens, whatever PIN it was.
+
+    /// The cover, the next PIN held by the keystore. From here on leaving the
+    /// app cuts nothing short: only a lock does.
+    Future<void> coveredAndHeld({int failed = 0}) async {
+      unlock.onAppPaused();
+      unlock.onAppResumed();
+      await AuthService().setAutoLockOnSwitch(false);
+      await AuthService().setFailedAttempts(failed);
+      await unlock.reloadSettings();
+      keystore.hold = Completer<void>();
+      android.answer.complete(true);
+    }
+
+    Future<void> aMoment() => Future<void>.delayed(const Duration(milliseconds: 50));
+
+    Future<void> soon(bool Function() happens) async {
+      while (!happens()) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    for (final (how, lock, letGoFirst) in <(String, Future<void> Function(), bool)>[
+      ('a hard shake', () async => shake(), false),
+      ('the restore ends with the app away', () async {
+        unlock.onAppPaused();
+        hold.complete();
+        await restore;
+      }, false),
+      ('Android no longer keeps it running, the app away,', () async {
+        unlock.onAppPaused();
+        android.takeBack!();
+      }, true),
+    ]) {
+      for (final (whose, typed, work) in <(String, String, List<String>)>[
+        ('the real PIN', realPin, []),
+        ("a decoy's PIN", decoyPin, []),
+        ('a wrong PIN', wrongPin, ['counted']),
+        ('the fifth wrong PIN', wrongPin, ['counted', 'lockout']),
+        ('the stop code', stopCode, ['stopped', 'counted']),
+        ('the duress PIN', duressPin, ['erased']),
+      ]) {
+        test('$how while $whose is checked: the vault locks at once, the process ends once the PIN has done its work', () async {
+          // The PIN's work, one piece of it held until [finish].
+          final finish = Completer<void>();
+          final held = typed == stopCode ? 'stopped' : work.lastOrNull;
+          var atWork = false;
+          Future<void> begin(String what) async {
+            if (what != held) return;
+            atWork = true;
+            await finish.future;
+          }
+
+          auth
+            ..before = begin
+            ..after = done.add;
+          PhoneEraser.erase = () async {
+            await begin('erased');
+            done.add('erased');
+          };
+          vault.onWrongPin = (tag) async {
+            tags.add(Uint8List.fromList(tag));
+            if (!listEquals(tag, stopTag)) return;
+            await begin('stopped');
+            done.add('stopped');
+          };
+          android.onStop = () => done.add('let go');
+          final fifth = work.contains('lockout');
+          await coveredAndHeld(failed: fifth ? UnlockProvider.maxFailedAttempts - 1 : 0);
+          final session = vault.session!;
+          final noticed = watch();
+          var unlocks = 0;
+          final sub = unlock.onVaultUnlocked.listen((_) => unlocks++);
+
+          final checked = unlock.verifyPin(pb(typed));
+          await soon(() => keystore.waiting > 0);
+          await lock();
+          await aMoment();
+          expectLocked();
+          expect(session.isOpen, isFalse, reason: 'its keys are gone');
+          expect(done, letGoFirst ? ['let go'] : isEmpty,
+              reason: letGoFirst ? 'or the process would be ended within three seconds' : 'the check would sleep with the phone');
+          expect(noticed.toSet(), {(AccessState.authenticating, true)});
+          expect(felt, isEmpty);
+
+          keystore.hold!.complete();
+          if (held != null) {
+            await soon(() => atWork);
+            await aMoment();
+            expect(done, isNot(contains('end')), reason: 'the PIN is still at work');
+            finish.complete();
+          }
+          expect(await checked, isFalse);
+          await processHasEnded(1);
+          expect(done, [if (letGoFirst) 'let go', ...work, 'end', if (!letGoFirst) 'let go']);
+          expect(keystore.waiting, 2, reason: 'one check: none takes longer than another');
+          expectLocked();
+          expect(unlocks, 0);
+          expect(unlock.isErased, typed == duressPin);
+          final auths = AuthService();
+          if (fifth) {
+            expect(noticed.toSet(), {(AccessState.authenticating, true), (AccessState.lockout, true)});
+            expect(felt, isEmpty);
+            expect(SecurityChannelService.pinsAsked, 0);
+            expect(await auths.getLockoutEndTime(), isNotNull);
+            expect(await auths.getFailedAttempts(), 0, reason: 'from the start again after the lockout');
+          } else {
+            expectNothingNoticed(noticed, typed);
+            expect(await auths.getLockoutEndTime(), isNull);
+            expect(await auths.getFailedAttempts(), work.contains('counted') ? 1 : 0);
+          }
+          await sub.cancel();
+        });
+      }
+    }
+
+    test('a hard shake as the lockout of a fifth wrong PIN is written: the process ends once it is kept', () async {
+      final finish = Completer<void>();
+      var atWork = false;
+      auth
+        ..after = done.add
+        ..before = (what) async {
+          if (what != 'lockout') return;
+          atWork = true;
+          await finish.future;
+        };
+      await coveredAndHeld(failed: UnlockProvider.maxFailedAttempts - 1);
+      keystore.hold!.complete();
+      final checked = unlock.verifyPin(pb(wrongPin));
+      await soon(() => atWork);
+      shake();
+      await aMoment();
+      expectLocked();
+      expect(done, ['counted']);
+      finish.complete();
+      expect(await checked, isFalse);
+      await processHasEnded(1);
+      expect(done, ['counted', 'lockout', 'end']);
+      expect(await AuthService().getLockoutEndTime(), isNotNull);
+    });
+
+    test('a PIN that a lockout refuses is not waited for', () async {
+      await covered(lockWhenLeft: true);
+      await AuthService().beginLockout(); // inside the vault, say
+      expect(await unlock.verifyPin(pb(realPin)), isFalse);
+      expect(unlock.state, AccessState.lockout);
+      shake();
+      await processHasEnded(1);
+      expectLocked();
+    });
+
+    test('a PIN typed while the last one is still shown as refused: that one does not end its check', () async {
+      await covered(lockWhenLeft: true);
+      final refused = unlock.verifyPin(pb(wrongPin));
+      await soon(() => unlock.state == AccessState.failed);
+      keystore.hold = Completer<void>();
+      final checked = unlock.verifyPin(pb(realPin));
+      expect(await refused, isFalse);
+      expect(unlock.state, AccessState.authenticating);
+      keystore.hold!.complete();
+      expect(await checked, isTrue);
+    });
+
+    test('a PIN found right on the cover, but not to be noted: refused, and the restore goes on', () async {
+      await covered(lockWhenLeft: true);
+      final into = vault.session;
+      auth.fails = true;
+      expect(await unlock.verifyPin(pb(realPin)), isFalse);
+      expectCovered();
+      expect(vault.isStillOpen(into), isTrue);
+      expect(unlock.failedAttempts, 1);
+      auth.fails = false;
+      expect(await unlock.verifyPin(pb(realPin)), isTrue);
+      expect(vault.isStillOpen(into), isTrue);
+    });
+
+    // On the test's own clock, which goes on only where it is told to. The
+    // vault locks because Android has let go of the app: that is answered,
+    // and the wait begins, once the vault has closed.
+    group('how long that may take:', () {
+      // What went on by that clock can't be waited for by another: the vault
+      // the tearDown above closes is a new one.
+      tearDown(() => vault = VaultService(storageDir: () async => tmp));
+
+      /// With the clock standing still.
+      Future<void> go(WidgetTester t, bool Function() until, String what) async {
+        for (var i = 0; i < 500 && !until(); i++) {
+          await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await t.pump();
+        }
+        expect(until(), isTrue, reason: what);
+      }
+
+      /// The process has not ended [time] from now but for a moment, and then
+      /// it has.
+      Future<void> endsAfter(WidgetTester t, Duration time) async {
+        await t.pump(time - moment);
+        await t.runAsync(aMoment);
+        await t.pump();
+        expect(processEnds, 0);
+        await t.pump(moment);
+        await go(t, () => processEnds > 0, 'the process ends');
+        expect(processEnds, 1);
+      }
+
+      /// [typed] on the cover, held in the keystore for nine seconds until the
+      /// vault locks. Returns what comes of it.
+      Future<List<bool>> lockedWhileChecked(WidgetTester t, String typed) async {
+        final opened = <bool>[];
+        await t.runAsync(coveredAndHeld);
+        unawaited(unlock.verifyPin(pb(typed)).then(opened.add));
+        await go(t, () => keystore.waiting > 0, 'the PIN is being checked');
+        await t.pump(const Duration(seconds: 9));
+        unlock.onAppPaused();
+        android.takeBack!();
+        expectLocked();
+        await go(t, () => !android.running, 'the vault has closed');
+        return opened;
+      }
+
+      const limit = Duration(seconds: 10);
+
+      for (final (whose, typed) in [
+        ('the real PIN', realPin),
+        ("a decoy's PIN", decoyPin),
+        ('a wrong PIN', wrongPin),
+        ('the stop code', stopCode),
+        ('the duress PIN', duressPin),
+      ]) {
+        testWidgets('a check of $whose that hangs: the process ends after ten seconds, and what it finds later opens nothing', (t) async {
+          var erased = 0;
+          PhoneEraser.erase = () async => erased++;
+          final opened = await lockedWhileChecked(t, typed);
+          final noticed = watch();
+          await endsAfter(t, limit);
+          keystore.hold!.complete();
+          await go(t, () => opened.isNotEmpty, 'it is checked after all');
+          await t.pump(const Duration(minutes: 1));
+          expect(opened, [false]);
+          expectLocked();
+          expect(erased, typed == duressPin ? 1 : 0);
+          expect(noticed.map((n) => (n as (AccessState, bool)).$1).toSet(), {AccessState.locked});
+          expect(felt, isEmpty);
+          expect(processEnds, 1);
+          expect(SecurityChannelService.pinsAsked, 0);
+        });
+      }
+
+      for (final hangs in [false, true]) {
+        testWidgets('an erase that has begun ${hangs ? 'and hangs: the process ends ten seconds after that' : 'is not cut off by what the check took'}', (t) async {
+          final erase = Completer<void>();
+          var begun = false;
+          PhoneEraser.erase = () async {
+            begun = true;
+            await erase.future;
+            done.add('erased');
+          };
+          final opened = await lockedWhileChecked(t, duressPin);
+          await t.pump(const Duration(seconds: 8));
+          keystore.hold!.complete();
+          await go(t, () => begun, 'the duress PIN is recognised');
+          if (hangs) {
+            await endsAfter(t, limit);
+          } else {
+            await t.pump(limit - moment);
+            await t.runAsync(aMoment);
+            await t.pump();
+            expect(processEnds, 0);
+          }
+          erase.complete();
+          await go(t, () => opened.isNotEmpty && processEnds > 0, 'it is erased');
+          await t.pump(const Duration(minutes: 1));
+          expect(done, hangs ? ['end', 'erased'] : ['erased', 'end']);
+          expect(unlock.isErased, isTrue);
+          expectLocked();
+        });
+      }
+
+      testWidgets('a check during which nothing locks may take as long as it does', (t) async {
+        final opened = <bool>[];
+        await t.runAsync(coveredAndHeld);
+        unawaited(unlock.verifyPin(pb(realPin)).then(opened.add));
+        await go(t, () => keystore.waiting > 0, 'the PIN is being checked');
+        await t.pump(const Duration(seconds: 25));
+        keystore.hold!.complete();
+        await go(t, () => opened.isNotEmpty, 'it is checked');
+        expect(opened, [true]);
+        expect(unlock.state, AccessState.open);
+        expect(processEnds, 0);
+        hold.complete();
+        unlock.lockVault();
+        await go(t, () => processEnds > 0, 'it locks as ever');
+        await t.pump(const Duration(minutes: 1));
+        expect(processEnds, 1);
+      });
+    });
+
+    test('an erase says that it begins, whichever way the duress PIN came', () async {
+      PhoneEraser.erase = () async => done.add('erased');
+      vault.onErasing = () => done.add('begins');
+      for (final check in [vault.whatOpens, vault.unlockWithPin]) {
+        done.clear();
+        await expectLater(check(pb(duressPin)), throwsA(isA<PhoneErasedException>()));
+        expect(done, ['begins', 'erased']);
+      }
     });
   });
 

@@ -235,15 +235,25 @@ after forcing an unlock of the phone itself, with time and tools.
   upload, a wrong one is counted. Whichever it was, the same is seen and
   felt: the cover, no vibration, and the app starts again. (A right one may
   take a moment longer. During a restore the app does not start again, except
-  after the duress PIN.) One gap is left, by the code: if in that second,
-  with the cover over a restore, the vault locks for another reason (a hard
-  shake; or, with the app away, the restore ending or Android no longer
-  keeping the app running), the process ends without waiting for the check.
-  A duress PIN or stop code just typed may then do nothing, and a wrong PIN
-  is not counted.
+  after the duress PIN.) The same goes if in that second, with the cover over
+  a restore, the vault locks for another reason: a hard shake; or, with the
+  app away, the restore ending or Android no longer keeping the app running.
+  The vault's keys are wiped at once, as at any lock. The app's process,
+  which ends after a lock, waits until the PIN has done what it does, but
+  not longer than ten seconds, so that a check that hangs can't keep it
+  alive; an erase that has begun gets ten seconds of its own. How long a
+  check takes on a slow phone has not been measured. An erase that has begun
+  is finished at the next start.
+  **Cases are left where a PIN just typed does nothing**, the duress PIN and
+  the stop code included (by the code, not tried): the app is swiped out of
+  the recent apps in that second; Android ends the app by itself; the check
+  takes longer than the ten seconds; or, on Android 15 and later, the phone
+  itself locks in that second: the hardware key works only while the phone is
+  unlocked, so the check fails.
   Tested on a computer, where the test plays Android's part, and on an
-  emulator (Android 16), also with the app frozen by Android. Not tried: a
-  phone that has really slept, which an emulator doesn't do.
+  emulator (Android 16), also with the app frozen by Android; what is said
+  here of a PIN being checked, on the computer only. Not tried: a phone that
+  has really slept, which an emulator doesn't do.
 - **During a restore from the backup, leaving the app is not a lock.** A
   lock would cut the restore off, so the cover comes over the open vault
   instead. The person holding the phone sees a locked vault, but its keys

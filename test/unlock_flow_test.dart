@@ -23,6 +23,20 @@ class _NoLockout extends AuthService {
   Future<int> beginLockout() => throw StateError('no storage');
 }
 
+/// The phone's storage fails just when a PIN that opened a vault is noted.
+class _NoSuccess extends AuthService {
+  /// Run as a wrong PIN is counted.
+  final void Function() counting;
+  _NoSuccess(this.counting);
+  @override
+  Future<void> recordSuccess() async => throw StateError('no storage');
+  @override
+  Future<int> recordFailure() {
+    counting();
+    return super.recordFailure();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -283,6 +297,23 @@ void main() {
     }
     await expectLater(unlock.registerRefusedPin(), throwsStateError);
     expect(vault.isUnlocked, isFalse);
+    unlock.dispose();
+  });
+
+  test('a PIN that opened the vault but cannot be noted: the vault is locked again before anything else', () async {
+    VaultSession? opened;
+    final sub = vault.onUnlocked.listen((s) => opened = s);
+    bool? openThen;
+    auth = _NoSuccess(() => openThen = vault.isUnlocked || opened!.isOpen);
+    final unlock = newUnlock();
+    await settle();
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
+    expect(opened, isNotNull);
+    expect(openThen, isFalse, reason: 'it has closed by the time the PIN is counted');
+    expect(vault.isUnlocked, isFalse);
+    expect(unlock.state, AccessState.locked);
+    expect(unlock.failedAttempts, 1);
+    await sub.cancel();
     unlock.dispose();
   });
 
