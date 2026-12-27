@@ -665,7 +665,8 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
   no network, then removed with its key, sent or not, also on a phone that
   never gets a network again.
 - Opening a decoy vault or using the stop code stops the listening, until
-  the real vault is opened again with its own PIN.
+  the real vault is opened again with its own PIN. The stop code does not
+  wait for a check-in that is under way.
 - Other phones of the backup are told, inside their vault only, when an
   erase was ordered for one of them, with the advice to start over if it
   was not you.

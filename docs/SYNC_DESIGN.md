@@ -562,7 +562,9 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   The stop code is set inside the vault. The queue keeps only an HMAC of it
   under the code's PIN key (Argon2id plus the hardware binding), so checking
   it costs the lock screen nothing extra and the queue holds nothing it
-  could be guessed from off the phone. It must open no vault.
+  could be guessed from off the phone. It must open no vault. It does not
+  wait for a check-in (§10.1) or for Orbot to answer, and a queue that was
+  about to be set up when it was typed does not stay.
 - **Size.** The queue uses at most 1 GiB, or a tenth of the free space if
   that's smaller, and never leaves less than 2 GiB free. What doesn't fit
   waits for the next unlock.
