@@ -466,8 +466,12 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 - Locked with the app on screen, a slow phone could show its home screen
   instead of the cover: Android had not yet stopped the app's screen when
   the process ended, three seconds after the lock, and dropped it. The app
-  now comes back by itself then too. The three seconds are unchanged. Not
-  in any released version: none ends its process on a lock.
+  now comes back by itself then too, also if it was opened by its icon, and
+  however long Android takes to drop the screen. (Both failed until the
+  tests opened the app by its icon. After a duress PIN the last of the
+  erase then waited until the app was opened again; the keys were gone
+  before that.) The three seconds are unchanged. Not in any released
+  version: none ends its process on a lock.
 - In the same case a newly chosen name and icon were not shown until a
   later lock.
 

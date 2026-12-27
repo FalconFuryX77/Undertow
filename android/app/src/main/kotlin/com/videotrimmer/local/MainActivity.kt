@@ -192,7 +192,10 @@ class MainActivity : FlutterActivity() {
             return
         }
         try {
-            startActivity(android.content.Intent(this, ReopenActivity::class.java))
+            startActivity(
+                android.content.Intent(this, ReopenActivity::class.java)
+                    .putExtra(ReopenRule.SINCE, android.os.SystemClock.elapsedRealtime()),
+            )
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         } catch (_: Exception) {
@@ -202,7 +205,7 @@ class MainActivity : FlutterActivity() {
         // Should onStop never come, the process ends anyway: a locked vault
         // matters more than how the app looks. onStop would have applied a
         // chosen skin.
-        mainHandler.postDelayed(::applySkinAndDie, 3000)
+        mainHandler.postDelayed(::applySkinAndDie, ReopenRule.LIMIT_MS)
     }
 
     /** The process ends whatever happens to the skin. */

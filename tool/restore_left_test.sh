@@ -55,14 +55,16 @@
 # Pictures of the screen go to build/tmp/restore_left.
 #
 # Usage: tool/restore_left_test.sh <emulator-id> build|bare|<case> ...
-# RATE: bytes a second for the whole restore (default 15000: over 6 minutes).
+# RATE: bytes a second for the whole restore (default 15000: over 6 minutes;
+# for "killed", which waits for its end, 60000).
 # AWAY: seconds left alone in "home" and "screenoff" (default 330).
 set -uo pipefail
 
 DEVICE="${1:?emulator id}"; shift
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.videotrimmer.local.MainActivity"
+# As its icon opens it: how the app comes back after a lock depends on that.
+ICON="-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/com.videotrimmer.local.Pictures"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 OUT="build/tmp/restore_left"; mkdir -p "$OUT"
 PORT=8396; SLOW=8397
@@ -216,7 +218,7 @@ reopened() { # the PIN opens the vault again, with $1 files (or as many as there
 }
 open_again() {
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
-  sh am start -n "$ACT" >/dev/null 2>&1
+  sh am start $ICON >/dev/null 2>&1
   echo "      opened again $(($(date +%s) - LEFT)) s after it was left"
 }
 
@@ -239,7 +241,7 @@ begin() { # servers, a fresh install, and the restore up to its first file
   W="$(mktemp -d)"; local ww; ww="$(cygpath -m "$W" 2>/dev/null || echo "$W")"
   ( cd server && SYNC_DB_URL="sqlite:///$ww/sync.db" SYNC_BLOB_DIR="$ww/blobs" SYNC_STAGING_DIR="$ww/staging" \
       exec python -m uvicorn app.main:create_app --factory --port $PORT --log-level warning ) > "$L.server.log" 2>&1 & SP=$!
-  python tool/slow_proxy.py $SLOW $PORT "${RATE:-15000}" down > "$L.line.log" 2>&1 & PP=$!
+  python tool/slow_proxy.py $SLOW $PORT "${RATE:-$([ "$CASE" = killed ] && echo 60000 || echo 15000)}" down > "$L.line.log" 2>&1 & PP=$!
   for _ in $(seq 1 60); do curl -sf "http://127.0.0.1:$PORT/health" >/dev/null && break; sleep 0.5; done
   "$ADB" -s "$DEVICE" uninstall "$PKG" >/dev/null 2>&1
   "$ADB" -s "$DEVICE" install -r build/app/outputs/flutter-apk/app-debug.apk >/dev/null || { echo "install failed"; exit 1; }
@@ -253,7 +255,7 @@ begin() { # servers, a fresh install, and the restore up to its first file
   if [ "$CASE" = refused ]; then sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; fi
   rm -f "$L.logcat.txt" "$L.app.txt"
   "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b events -c
-  sh am start -n "$ACT" >/dev/null
+  sh am start $ICON >/dev/null
   for _ in $(seq 1 240); do app | grep -qE "coming back|FAIL" && break; sleep 1; done
   case "$CASE" in decoy|duress|stopcode) typed '' ;; esac # there is one; typed when the case says so
   PID="$(sh pidof "$PKG")"; APPUID="$(sh pm list packages -U "$PKG" | sed -n 's/.*uid://p' | head -n 1)"
@@ -435,7 +437,7 @@ for CASE in "$@"; do
       sh input keyevent KEYCODE_APP_SWITCH; sleep 3; picture recents_list
       sh input tap 540 1000; sleep 3; look; recorded recents 14
       sh input keyevent KEYCODE_HOME; sleep 5
-      record launcher 7; sh am start -n "$ACT" >/dev/null 2>&1; sleep 3; look; recorded launcher 7
+      record launcher 7; sh am start $ICON >/dev/null 2>&1; sleep 3; look; recorded launcher 7
       sh input keyevent KEYCODE_SLEEP; sleep 5
       # A recording begun with the screen off stays empty: single pictures.
       sh "input keyevent KEYCODE_WAKEUP; for i in 0 1 2 3 4 5; do screencap -p /data/local/tmp/restore_left_\$i.png; done"
