@@ -103,9 +103,10 @@ class CameraPanel extends StatelessWidget {
     final time = left[id];
     final shape = v.height >= 2160 ? '4K' : '${v.height}p';
     final what = [
-      '$shape, ${v.fps} pictures a second',
-      if (v.stereo) 'stereo',
-      if (v.tenBit) '10 bit',
+      Tx.xVideo(shape),
+      if (v.fps > 30) Tx.smootherMotion,
+      if (v.stereo) Tx.stereoSound,
+      if (v.tenBit) Tx.tenBitColour,
     ].join(', ');
     final photo = photos[id];
     return _Tile(
@@ -120,7 +121,7 @@ class CameraPanel extends StatelessWidget {
             Text(what, style: Ui.detail(color: on ? Ui.onSignal : Ui.ink2)),
             if (photos.containsKey(id))
               Text(
-                photo == null ? Tx.noPhotosDuringIt : Tx.photosDuringItX(megapixels(photo)),
+                photo == null ? Tx.noPhotosWhileFilming : Tx.photoWhileFilmingX(megapixels(photo)),
                 key: Key('camera-video-$id-photo'),
                 style: Ui.detail(color: on ? Ui.onSignal : Ui.ink2),
               ),

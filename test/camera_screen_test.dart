@@ -5,12 +5,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/camera/camera_choices.dart';
 import 'package:gesture_unlock/camera/camera_quality.dart';
 import 'package:gesture_unlock/camera/picture_touch.dart';
+import 'package:gesture_unlock/camera/time_left.dart';
+import 'package:gesture_unlock/camera/vault_camera.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
@@ -980,8 +983,33 @@ void main() {
       expect(find.text('60 MB a minute'), findsOneWidget);
       expect(t.widget<Text>(key('camera-video-best-left')).data, '2 min left');
       expect(t.widget<Text>(key('camera-video-standard-left')).data, '30 min left');
-      expect(t.widget<Text>(key('camera-video-best-photo')).data, Tx.photosDuringItX('12 MP'));
+      expect(t.widget<Text>(key('camera-video-best-photo')).data, 'If you take a photo while filming: 12 MP');
       expect(there('camera-video-small'), isFalse, reason: 'this camera does not have it');
+      await done(t);
+    });
+
+    testWidgets('say what a video of each level is, in plain words', (t) async {
+      Map<String, Object?> level(int w, int h, int fps, {bool stereo = true, bool tenBit = false}) => {
+            'width': w, 'height': h, 'fps': fps, 'stereo': stereo, 'tenBit': tenBit, //
+            'bitRate': 8 * _mb, 'rate': _mb, 'secondsLeft': 36000,
+          };
+      offers['videoLevels'] = {
+        'best': level(3840, 2160, 60, tenBit: true),
+        'high': level(3840, 2160, 60),
+        'standard': level(1280, 720, 30),
+        'small': level(1280, 720, 30, stereo: false),
+      };
+      await show(t);
+      await settings(t);
+      // Under the level's name.
+      String what(String id) =>
+          t.widgetList<Text>(find.descendant(of: key('camera-video-$id'), matching: find.byType(Text))).elementAt(1).data!;
+      expect({for (final id in ['best', 'high', 'standard', 'small']) id: what(id)}, {
+        'best': '4K video, smoother motion, stereo sound, 10 bit colour',
+        'high': '4K video, smoother motion, stereo sound',
+        'standard': '720p video, stereo sound',
+        'small': '720p video',
+      });
       await done(t);
     });
 
@@ -994,7 +1022,7 @@ void main() {
       for (final k in ['camera-flash', 'camera-raw', 'camera-less', 'camera-ten', 'camera-switch', 'camera-brightness']) {
         expect(key(k), findsNothing, reason: k);
       }
-      expect(t.widget<Text>(key('camera-video-best-photo')).data, Tx.noPhotosDuringIt);
+      expect(t.widget<Text>(key('camera-video-best-photo')).data, 'No photos while filming');
       await done(t);
     });
 
@@ -1958,5 +1986,63 @@ void main() {
     await record(t);
     expect(there('camera-make-room') || there('camera-waiting'), isFalse);
     await done(t);
+  });
+
+  // The last one here: the typeface it loads stays for what comes after it.
+  testWidgets('on a narrow phone with large letters the size of a photo during a video is there in full', (t) async {
+    // The numbers beside it in their own typeface: the test's letters are so
+    // wide that those alone would not fit. They leave so little room that the
+    // words are broken too: only that nothing is missing is looked at here.
+    await t.runAsync(() async {
+      final file = await File('assets/fonts/FiraCode-Variable.ttf').readAsBytes();
+      await (FontLoader('FiraCode')..addFont(Future.value(ByteData.sublistView(file)))).load();
+    });
+    t.view.physicalSize = const Size(320, 640);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    const levels = ['best', 'high', 'standard'];
+    await t.pumpWidget(MaterialApp(
+      theme: Ui.theme(),
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: CameraPanel(
+            camera: CameraInfo.fromMap({'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': false, ...offers}),
+            quality: const CameraQuality(),
+            choices: const CameraChoices(),
+            overwriting: false,
+            left: {for (final id in levels) id: const TimeLeft(Duration(minutes: 30))},
+            photos: {for (final id in levels) id: (width: 4000, height: 3000)},
+            flash: 'off',
+            brightness: 0,
+            onQuality: (_) {},
+            onChoices: (_) {},
+            onOverwriting: (_) {},
+            onSwitch: () {},
+            onFlash: (_) {},
+            onBrightness: (_) {},
+            onDone: () {},
+          ),
+        ),
+      ),
+    ));
+    expect(t.takeException(), isNull);
+    for (final id in levels) {
+      final line = key('camera-video-$id-photo');
+      await t.ensureVisible(line);
+      await t.pump();
+      expect(t.takeException(), isNull, reason: id);
+      final p = t.renderObject<RenderParagraph>(find.descendant(of: line, matching: find.byType(RichText)));
+      final all = p.text.toPlainText();
+      expect(all, 'If you take a photo while filming: 12 MP');
+      expect(p.didExceedMaxLines, isFalse, reason: '$id: cut off');
+      final letters = p.getBoxesForSelection(TextSelection(baseOffset: 0, extentOffset: all.length)).map((b) => b.toRect());
+      expect({for (final r in letters) r.top}.length, greaterThan(1), reason: '$id: lines');
+      final at = letters.reduce((a, b) => a.expandToInclude(b)).shift(p.localToGlobal(Offset.zero));
+      final tile = t.getRect(key('camera-video-$id'));
+      expect(tile.expandToInclude(at), tile, reason: '$id: all of it inside its tile');
+    }
   });
 }

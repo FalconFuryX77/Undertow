@@ -204,8 +204,11 @@ darkRecording: Recording goes on. A tap brings the picture back. Android's green
 darkIdle: A tap brings the picture back. Android's green camera dot and the line at the bottom may stay visible.
 focusHeld: Focus held · let go
 xAMinute: {0} a minute
-photosDuringItX: photos during it {0}
-noPhotosDuringIt: no photos during it
+xVideo: {0} video
+smootherMotion: smoother motion
+stereoSound: stereo sound
+photoWhileFilmingX: If you take a photo while filming: {0}
+noPhotosWhileFilming: No photos while filming
 lessProcessing: Less processing
 lessProcessingDetail: No noise reduction or sharpening
 rawPhotoToo: Raw photo too
