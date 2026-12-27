@@ -95,10 +95,13 @@ void main() {
       expect(of('camera'), hasLength(i));
       final e = of('camera').reduce((a, b) => a.item.createdAt.isAfter(b.item.createdAt) ? a : b);
       final mp4 = await svc.session!.readAll(e), picture = Track.of(mp4, 'vide'), sound = Track.of(mp4, 'soun');
-      final frame = sound.steps.reduce(min), gaps = [for (final x in sound.steps) if (x > frame + 1) x - frame];
+      final (:gaps, :atEnd) = soundMissing(picture, sound);
+      final inGaps = gaps.fold(0.0, (a, b) => a + b), said = saidMissing(e.item.title);
       say('camera $i: "${e.item.title}", ${picture.steps.length} pictures in ${picture.lasts.round()} ms; '
-          'missing ${gaps.fold(0.0, (a, b) => a + b).round()} ms of the sound, in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms; '
-          'it ends ${(picture.starts + picture.lasts - sound.starts - sound.lasts).round()} ms before the last picture');
+          'missing ${inGaps.round()} ms of the sound, in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms; '
+          'it ends ${atEnd.round()} ms before the last picture (which is shown for ${picture.steps.last.round()} ms); its name says ${said.round()} ms');
+      // Up to 300 ms at the end are not told; 150 for what is rounded.
+      expect(said, greaterThan(inGaps + (atEnd > 450 ? atEnd : 0) - 150), reason: 'the name says how much is missing');
       await waitFor(t, () => there('camera-video'), 'the camera');
       say('camera $i: the app says "$told"');
     }

@@ -33,10 +33,11 @@ Recording and storage:
   from each of three; now nothing from three. The worst case is an emulator
   that makes about 6 pictures a second instead of 29. Before, on a night when
   it was that slow by itself, 24 to 25 seconds were missing from each of three;
-  now, kept busy on purpose, nothing from four of six, and the last 0.9 and 2.5
-  seconds from two, whose names say so. A phone that is as slow as that can
-  still lose sound at the end. A real phone was not tried, neither before nor
-  after.
+  now, kept busy on purpose, up to 3 seconds from four of twelve. Recordings
+  there that ended by themselves, because the storage was full, lacked more: 1
+  to 18 seconds at the end, each of five. A phone that is as slow as that can
+  still lose sound, above all at the end. A real phone was not tried, neither
+  before nor after.
 - **The end of the sound is no longer cut off.** When a video or a sound
   recording is stopped, the app waits for the last sound from the microphone, a
   second at most, and lets the encoder finish what waits as long as it gets on
@@ -51,6 +52,13 @@ Recording and storage:
   end, like lost pictures, and always in the name in the vault, "(3.2 s of
   sound missing)". No notification says it. Less than a tenth of a second is
   not told, nor is up to 0.3 seconds at the very end.
+- Pictures without sound at the end count as well. On a very slow phone the
+  encoder goes on taking pictures after Stop, or after a recording that ends by
+  itself, until the camera has really stopped. Measured on the emulator, kept
+  busy on purpose: up to 0.3 seconds after Stop, up to 3.8 seconds when it
+  ended by itself. These pictures stay in the video, but have no sound. In a
+  video of several parts the seconds are in the name of the part in which the
+  app noticed them; the part before may lack sound, too, and not say so.
 - **Sound no longer runs ahead of the picture after a gap.** Where sound was
   missing, what came after was moved up to fill the gap, and so was heard too
   early until the end of the video. Now the gap stays where it was, and the

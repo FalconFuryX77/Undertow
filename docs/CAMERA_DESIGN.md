@@ -246,13 +246,30 @@ One screen for photos and videos, without modes.
   priority that Android gives sound. Without that the queue was full in three
   of nine videos on the slower emulator, with it in none of ten.
 - **Sound that is still lost.** On the emulator at its normal speed: none, in
-  three videos of a minute. With two busy loops for each of its cores, when it
-  makes 6 pictures a second instead of 29: none in gaps, but two of six videos
-  ended without their last sound, 0.9 and 2.5 seconds, which their names say.
-  Most likely the microphone had not delivered it a second after Stop; that was
-  not measured in those two. With a longer wait it was not seen in three more
-  videos, which proves little: there the last sound came within 0.9 seconds.
-  The emulator's own microphone reports errors in that state.
+  videos of a minute and in one that ended by itself. With two busy loops for
+  each of its cores it makes 6 pictures a second instead of 29. Of twelve
+  videos of a minute one lacked 1.9 seconds, in five gaps, and three their last
+  sound, up to 3 seconds; before the count went up to the last picture (see
+  below) the names of these three said too little, one of them nothing. Of
+  five recordings that ended by themselves, because the storage was full, each
+  lacked its last sound, 1 to 18 seconds. In the three of them that were
+  looked at closely most of it was from before the end. In two of these it was
+  also seen that the queue was nearly empty then, and that the microphone gave
+  nothing in the second that it is waited for. Why it was so far behind is not
+  known; the emulator's own microphone reports errors in that state.
+- **Pictures after the end.** When the end is told to the encoder of the
+  pictures, that returns at once, but an encoder that is seconds behind goes on
+  taking pictures until the camera has really stopped. After Stop that was up
+  to 0.3 seconds under that load. When the recording ends by itself nobody
+  stops the camera until the screen asks the next time: up to 3.8 seconds.
+  These pictures stay in the video and have no sound. So the sound counts as
+  missing up to the last picture, if that is later than the end
+  (`SoundGaps.atEnd`). If the last picture is earlier, the name can say a
+  little more than the file lacks.
+- **Not said rightly: a video in parts.** What is missing at the end is in the
+  name of the last part. Under that load a first part had 62 seconds of
+  pictures and 44 of sound, and its name said nothing; the message at the end
+  gave the whole of it, 18.5 seconds.
 - **Sound that is missing** is told from the times of what was recorded: what
   comes after it is late. The seconds are counted, kept with the recording,
   encrypted, and told at the end and in the item's name: nobody sees the end

@@ -515,6 +515,22 @@ class SoundFeedTest {
     }
 
     @Test
+    fun `pictures that go on after the sound was told to stop have none, and that is counted`() {
+        val stop = 5_000_000 + Math.round(300 * frameUs) // the sound is there until then
+        fun atEnd(untilUs: Long?, lastPictureUs: Long) = missing(300) { 0 }.second.let { g ->
+            SoundGaps.atEnd(g, 4_000_000, untilUs, 5_000_000, lastPictureUs).also { assertEquals("counted", it, g.missingUs) }
+        }
+        assertEquals(1_800_000.0, atEnd(stop, stop + 1_800_000).toDouble(), 2.0)
+        assertEquals("not told", 0L, atEnd(stop, stop + 200_000))
+        assertEquals("the last picture was before", 0L, atEnd(stop, stop - 400_000))
+        assertEquals("nor does that take anything away", 2_000_000.0, atEnd(stop + 2_000_000, stop + 1_500_000).toDouble(), 2.0)
+        assertEquals("not a video that was thrown away", 0L, atEnd(null, stop + 1_800_000))
+        assertEquals("a video without sound", 0L, SoundGaps.atEnd(null, 0, null, 5_000_000, 9_000_000))
+        assertEquals("no sound ever came: from the first picture to the last", 6_800_000L,
+            SoundGaps.atEnd(SoundGaps(44100), 4_000_000, 10_000_000, 5_000_000, 11_800_000))
+    }
+
+    @Test
     fun `a part ends once the sound has caught up, or after three more pictures it could end at`() {
         val w = CutWait()
         assertTrue(w.over(10_000_000, 9_500_000))

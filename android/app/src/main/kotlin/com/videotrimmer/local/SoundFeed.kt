@@ -237,6 +237,15 @@ class SoundGaps(private val rate: Int) {
     companion object {
         /** The last sound comes from the microphone a little late: only more than this is missing at the end. */
         const val END_US = 300_000L
+
+        /**
+         * How much is missing at the end of a video, by its [gaps]; none if it
+         * has no sound. It was wanted [untilUs] (null: the video was thrown
+         * away). But on a busy phone the encoder takes pictures even after
+         * that, until the camera has really stopped: up to the last of them.
+         */
+        fun atEnd(gaps: SoundGaps?, fromUs: Long, untilUs: Long?, firstPictureUs: Long, lastPictureUs: Long): Long =
+            if (gaps == null || untilUs == null) 0 else gaps.end(maxOf(fromUs, firstPictureUs), maxOf(untilUs, lastPictureUs))
     }
 
     /** How much later than the frames before it make it, for the last ones. */

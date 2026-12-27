@@ -289,9 +289,7 @@ class VideoRecorder(
                 }
                 if (stopping && end.over(now, pieces + (feed?.taken ?: 0))) break
             }
-            val o = out
-            val f = feed
-            if (o != null && f != null) f.untilUs?.let { lost(o, gaps!!.end(maxOf(f.fromUs, firstPts), it)) }
+            out?.let { lost(it, SoundGaps.atEnd(gaps, feed?.fromUs ?: 0, feed?.untilUs, firstPts, lastPts)) }
         } catch (e: Throwable) {
             if (error == null) error = e.message ?: e.toString()
             stopping = true

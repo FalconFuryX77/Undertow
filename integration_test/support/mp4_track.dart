@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:typed_data';
 
 /// When a track of an MP4 starts, in milliseconds after the earliest one, and
@@ -33,3 +34,17 @@ class Track {
     throw StateError('no track of $kind');
   }
 }
+
+/// What a video lacks of its sound, in milliseconds: its gaps, and from the
+/// end of the sound to the beginning of the last picture (less than nothing
+/// if the sound ends after that).
+({List<double> gaps, double atEnd}) soundMissing(Track picture, Track sound) {
+  final frame = sound.steps.reduce(min);
+  return (
+    gaps: [for (final x in sound.steps) if (x > frame + 1) x - frame],
+    atEnd: picture.starts + picture.lasts - picture.steps.last - sound.starts - sound.lasts,
+  );
+}
+
+/// How much of it is missing by the name it has in the vault, in milliseconds.
+double saidMissing(String title) => 1000 * double.parse(RegExp(r'\((\d+\.\d) s of sound missing\)').firstMatch(title)?.group(1) ?? '0');
