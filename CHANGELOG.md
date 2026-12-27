@@ -302,6 +302,17 @@ The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
 - Not asked for: looking at settings, the launcher name and icon, the
   capture keys, backing up now, fetching and restoring.
 
+## Uploading while locked, changed during a backup (unreleased)
+
+- **security** "Keep uploading while locked" switched off, or a stop code
+  set, changed or removed, just as a backup was setting up the upload queue:
+  the change could be undone by that backup, without a word. The same could
+  happen to the note that a stopped queue's login is still to be turned off
+  on the server. A backup now leaves such changes alone, and does not set up
+  a queue that was stopped meanwhile; the next one does. **By their code, in
+  released versions too: v3.1.0 to v3.2.1.**
+- Disconnecting during a backup leaves no upload queue behind.
+
 ## A lock while something is still running (unreleased)
 
 - **security** The check that notices an older copy of the vault file put

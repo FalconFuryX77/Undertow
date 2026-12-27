@@ -552,6 +552,37 @@ class VaultSync implements BackupOfItems {
   static const String _lockedKey = 'sync.locked';
   static Map<String, dynamic> _locked(VaultSession s) => Map<String, dynamic>.from((s.extras[_lockedKey] as Map?) ?? const {});
 
+  /// Changes what is noted there now, not a copy read earlier: what was
+  /// noted since stays. [also]: other entries set in the same save.
+  static Future<void> _note(VaultSession s, void Function(Map<String, dynamic> c) change,
+          {Map<String, Object?> also = const {}}) =>
+      s.changeExtras(() {
+        final c = _locked(s);
+        change(c);
+        return {_lockedKey: c.isEmpty ? null : c, ...also};
+      });
+
+  /// The phone has one queue, for every vault and every [VaultSync]. Whoever
+  /// looks at it, changes it and notes that ([op]) has it to themselves
+  /// meanwhile. Never around a request to the server: the Backup screen
+  /// waits for its turn here. The stop code, "Clear cache" and an erase
+  /// don't come this way; they wait for nobody.
+  Future<T> _queueTurn<T>(Future<T> Function() op) async {
+    final previous = _queueTurns[outbox];
+    final done = Completer<void>();
+    _queueTurns[outbox] = done;
+    try {
+      await previous?.future;
+      return await op();
+    } finally {
+      done.complete();
+      if (_queueTurns[outbox] == done) _queueTurns[outbox] = null;
+    }
+  }
+
+  /// The last to ask for their turn, until it is over.
+  static final Expando<Completer<void>> _queueTurns = Expando();
+
   /// Whether this vault keeps uploading while it's locked (on by default):
   /// when backup can't reach the server, what it would have sent is sealed
   /// into a queue that the phone sends when a network appears. The phone
@@ -566,19 +597,15 @@ class VaultSync implements BackupOfItems {
   /// Whether a stop code is set for this vault.
   static bool hasStopCode(VaultSession s) => _locked(s)['tag'] != null;
 
-  Future<void> setLockedUpload(VaultSession s, bool on) async {
-    final c = _locked(s);
-    c.remove('stopped'); // written by versions before 3.3
-    if (on) {
-      c['on'] = true;
-    } else {
-      c['on'] = false;
-      // Wiped now; the next backup sends what it held directly, and turns
-      // the login it had off on the server.
-      if (await _queueIsMine(s)) await outbox.stop();
-    }
-    await s.putExtra(_lockedKey, c);
-  }
+  Future<void> setLockedUpload(VaultSession s, bool on) => _queueTurn(() async {
+        // Wiped now; the next backup sends what it held directly, and turns
+        // the login it had off on the server.
+        if (!on && await _queueIsMine(s)) await outbox.stop();
+        await _note(s, (c) {
+          c['on'] = on;
+          c.remove('stopped'); // written by versions before 3.3
+        });
+      });
 
   /// Sets ([code]) or removes (null) the stop code: typed on the lock
   /// screen, it looks like a wrong PIN and wipes the upload queue and its
@@ -587,17 +614,13 @@ class VaultSync implements BackupOfItems {
   /// Returns whether the code is in force now. It isn't until this vault's
   /// queue exists, which takes one backup with a connection.
   Future<bool> setStopCode(VaultSession s, Uint8List? code) async {
-    final c = _locked(s);
     final tag = code == null ? null : await s.stopTag(code);
-    if (tag == null) {
-      c.remove('tag');
-    } else {
-      c['tag'] = base64Encode(tag);
-    }
-    final mine = await _queueIsMine(s);
-    if (mine) await outbox.setStopTag(tag);
-    await s.putExtra(_lockedKey, c);
-    return mine && tag != null;
+    return _queueTurn(() async {
+      final mine = await _queueIsMine(s);
+      if (mine) await outbox.setStopTag(tag);
+      await _note(s, (c) => tag == null ? c.remove('tag') : c['tag'] = base64Encode(tag));
+      return mine && tag != null;
+    });
   }
 
   /// What the queue holds for this vault (null if it isn't this vault's).
@@ -1248,28 +1271,30 @@ class VaultSync implements BackupOfItems {
   }
 
   /// Marks the alarm of [kind] as read, or all of them without one.
-  Future<void> dismissAlarm(VaultSession s, [String? kind]) {
-    final rest = kind == null ? const <BackupAlarm>[] : [for (final a in alarms(s)) if (a.kind != kind) a];
-    return s.putExtra(_alarmKey, rest.isEmpty ? null : [for (final a in rest) a.toJson()]);
-  }
+  Future<void> dismissAlarm(VaultSession s, [String? kind]) => s.changeExtras(() {
+        final rest = kind == null ? const <BackupAlarm>[] : [for (final a in alarms(s)) if (a.kind != kind) a];
+        return {_alarmKey: rest.isEmpty ? null : [for (final a in rest) a.toJson()]};
+      });
 
   Future<void> _raise(VaultSession s, String kind, int count) async {
     if (!s.isOpen) return;
-    final all = alarms(s);
-    final old = all.where((a) => a.kind == kind).firstOrNull;
-    all
-      ..removeWhere((a) => a.kind == kind)
-      ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
-    // An alarm about what the server holds or shows stops releasing
-    // originals until the user chooses again (not merely until the alarm
-    // is read). A refused pin or certificate, or the wrong Orbot, sent
-    // nothing, and a release only ever follows a verified backup over the
-    // right connection: those don't.
-    final keep = keepSettings(s);
-    await s.putExtras({
-      _alarmKey: [for (final a in all) a.toJson()],
-      if (holdKinds.contains(kind))
-        KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+    await s.changeExtras(() {
+      final all = alarms(s);
+      final old = all.where((a) => a.kind == kind).firstOrNull;
+      all
+        ..removeWhere((a) => a.kind == kind)
+        ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
+      // An alarm about what the server holds or shows stops releasing
+      // originals until the user chooses again (not merely until the alarm
+      // is read). A refused pin or certificate, or the wrong Orbot, sent
+      // nothing, and a release only ever follows a verified backup over the
+      // right connection: those don't.
+      final keep = keepSettings(s);
+      return {
+        _alarmKey: [for (final a in all) a.toJson()],
+        if (holdKinds.contains(kind))
+          KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+      };
     });
   }
 
@@ -1281,10 +1306,9 @@ class VaultSync implements BackupOfItems {
   /// dismissed comes back only when it happens again after that).
   Future<void> _raiseOnce(VaultSession s, String kind) async {
     if (alarms(s).any((a) => a.kind == kind)) return;
-    final c = _locked(s);
-    if (c['seen.$kind'] == true) return;
+    if (_locked(s)['seen.$kind'] == true) return;
     await _raise(s, kind, 1);
-    await s.putExtra(_lockedKey, c..['seen.$kind'] = true);
+    await _note(s, (c) => c['seen.$kind'] = true);
   }
 
   /// Turns what the engine found into an alarm, and the error into words.
@@ -1357,7 +1381,10 @@ class VaultSync implements BackupOfItems {
       final info = await orbot.query();
       if (info.signer != null) await s.putExtra(_torSignerKey, info.signer);
     }
-    if (await _queueIsMine(s)) await outbox.setTor(usesTor(s), torSigner: s.extras[_torSignerKey] as String?);
+    // In turn: a backup may be setting the queue up with the route from before.
+    await _queueTurn(() async {
+      if (await _queueIsMine(s)) await outbox.setTor(usesTor(s), torSigner: s.extras[_torSignerKey] as String?);
+    });
   }
 
   /// Asks Orbot whether it is running and where its tunnel is, and takes
@@ -2467,13 +2494,15 @@ class VaultSync implements BackupOfItems {
           throw SyncSetupException(Tx.theNewRecoveryCodeMustBe);
         }
         // The upload queue and its login belong to the old account.
-        final c = _locked(session);
-        if (await _queueIsMine(session)) await outbox.stop();
-        c
-          ..remove('arm')
-          ..remove('revoke');
-        _forgetRefused(c);
-        await session.putExtra(_lockedKey, c.isEmpty ? null : c);
+        await _queueTurn(() async {
+          if (await _queueIsMine(session)) await outbox.stop();
+          await _note(session, (c) {
+            c
+              ..remove('arm')
+              ..remove('revoke');
+            _forgetRefused(c);
+          });
+        });
         // The new account needs the server's invite code, if it asks for
         // one: the one given, or the one kept when this vault connected.
         // (Before v3.4 none was passed, so on a server that needs one,
@@ -2618,10 +2647,13 @@ class VaultSync implements BackupOfItems {
     // as sealed, and the reader can still open them.
     final released = fetchableCount(session);
     if (released > 0) throw ReleasedItemsException(released, 'disconnecting');
+    Future<void> stopMine() async {
+      if (await _queueIsMine(session)) await outbox.stop();
+    }
+
+    await _queueTurn(stopMine);
     final c = _locked(session);
-    final hadQueue = c['arm'] != null || c['revoke'] == true;
-    if (await _queueIsMine(session)) await outbox.stop();
-    if (hadQueue) {
+    if (c['arm'] != null || c['revoke'] == true) {
       final cfg = session.extras[_configKey] as Map?;
       if (cfg != null) {
         try {
@@ -2645,20 +2677,30 @@ class VaultSync implements BackupOfItems {
           api.close();
         }
       }
-      c
-        ..remove('arm')
-        ..remove('revoke')
-        ..remove('listen')
-        ..remove('listenUntil')
-        ..remove('listenUnsupported')
-        ..remove('upload');
     }
-    if (_forgetRefused(c) || hadQueue) await session.putExtra(_lockedKey, c.isEmpty ? null : c);
-    await session.putExtra(VaultJournalStore.key, null);
-    await session.putExtra(_lastKey, null);
-    await session.putExtra(_configKey, null);
-    // The reader key belongs to that account's backup.
-    await session.putExtras({SealedSettings.configKey: null, SealedSettings.offerKey: null, SealedSettings.declinedKey: null});
+    await _queueTurn(() async {
+      // Again: a backup that was running may have set it up meanwhile. After
+      // this it can't: it finds the account gone.
+      await stopMine();
+      await _note(session, (c) {
+        c
+          ..remove('arm')
+          ..remove('revoke')
+          ..remove('listen')
+          ..remove('listenUntil')
+          ..remove('listenUnsupported')
+          ..remove('upload');
+        _forgetRefused(c);
+      }, also: {
+        VaultJournalStore.key: null,
+        _lastKey: null,
+        _configKey: null,
+        // The reader key belongs to that account's backup.
+        SealedSettings.configKey: null,
+        SealedSettings.offerKey: null,
+        SealedSettings.declinedKey: null,
+      });
+    });
   }
 
   /// The metadata backup sends for [entry] (and keeps in its journal):
@@ -3080,32 +3122,33 @@ class VaultSync implements BackupOfItems {
   /// And if this vault's own queue is gone (wiped that way, or by the stop
   /// code or "Clear cache"), that is noted, so the login it had is turned
   /// off on the server at the next backup. True if it was.
-  Future<bool> claimQueue(VaultSession s) async {
+  Future<bool> claimQueue(VaultSession s) => _queueTurn(() => _claim(s));
+
+  Future<bool> _claim(VaultSession s) async {
     final st = await outbox.status();
     if (!st.supported) return false;
-    final c = _locked(s);
-    final arm = c['arm'] as String?;
+    final arm = _locked(s)['arm'] as String?;
     if (st.armed && arm != null && st.armId == arm) {
       // Mine, as I left it. Its sender heard that this phone is revoked
       // (Stage 4d) and stopped for good: said once, inside the vault.
       if (st.refused == 'revoked') await _raiseOnce(s, 'revoked');
       // An order the locked phone ignored (Stage 4d): said each time a new one is.
       final ignored = st.ignoredOrder;
-      final c = _locked(s);
-      if (ignored != null && c['ignoredSeen'] != ignored) {
+      if (ignored != null && _locked(s)['ignoredSeen'] != ignored) {
         await _raise(s, 'order-refused', 1);
-        await s.putExtra(_lockedKey, c..['ignoredSeen'] = ignored);
+        await _note(s, (c) => c['ignoredSeen'] = ignored);
       }
       return false;
     }
     // Not mine, or unreadable leftovers: gone either way.
     await outbox.stop();
     if (arm == null) return false;
-    c
-      ..['revoke'] = true
-      ..remove('arm')
-      ..remove('stopped');
-    await s.putExtra(_lockedKey, c);
+    await _note(s, (c) {
+      c
+        ..['revoke'] = true
+        ..remove('arm')
+        ..remove('stopped');
+    });
     return true;
   }
 
@@ -3116,44 +3159,55 @@ class VaultSync implements BackupOfItems {
     final st0 = await outbox.status();
     if (!st0.supported) return;
     await claimQueue(session);
+    // As it is now, and looked at again before the queue is set up: the
+    // server is asked in between, and the vault stays in use.
+    final st = await queueStatus(session); // null: not set up
     final c = _locked(session);
-    if (c['revoke'] == true) {
-      // The login a stopped (or switched-off) queue had stops working.
-      await api.revokeUploadTokens();
-      c.remove('revoke');
-      await session.putExtra(_lockedKey, c);
-    }
-    final st = await outbox.status();
     final arm = c['arm'] as String?;
-    final mine = arm != null && st.armed && st.armId == arm;
+    final on = c['on'] != false;
+    // A login that no queue uses (it was stopped, or never set up with it)
+    // stops working. With it goes that of a queue still there, so the note
+    // stays until that has been set up anew.
+    final revoke = c['revoke'] == true;
+    if (revoke) await api.revokeUploadTokens();
     // The locked phone's sender stopped on a refusal: say so, and arm it
     // again (this backup got through, so the server is the right one now).
-    final refused = mine ? st.refused : null;
+    final refused = st?.refused;
     if (refused != null) await _raise(session, refused, 1);
     final listening = erasable(session) && c['listenUnsupported'] != true;
-    if (!lockedUpload(session) && !listening) {
-      if (mine) await outbox.stop();
-      if (arm != null) {
-        await api.revokeUploadTokens();
-        c.remove('arm');
-        c.remove('listen');
-        await session.putExtra(_lockedKey, c);
+    if (!on && !listening) {
+      await _queueTurn(() async {
+        if (await _queueIsMine(session)) await outbox.stop();
+      });
+      if (arm != null && !revoke) await api.revokeUploadTokens();
+      if (arm != null || revoke) {
+        await _note(session, (c) {
+          c
+            ..remove('revoke')
+            ..remove('arm')
+            ..remove('listen');
+        });
       }
       return;
     }
-    final tag = c['tag'] == null ? null : base64Decode(c['tag'] as String);
     final settings = eraseSettings(session);
     // The listener as last armed: armed again when it changes, or when its
     // order-only login has used half its time.
-    final want = '${listening ? settings.signature : '-'}|${lockedUpload(session)}';
+    final want = '${listening ? settings.signature : '-'}|$on';
     final listenUntil = DateTime.fromMillisecondsSinceEpoch((c['listenUntil'] as num?)?.toInt() ?? 0);
     final listenStale = listening &&
         listenUntil.isBefore(DateTime.now().add(Duration(days: (settings.listenDays / 2).ceil())));
-    if (!mine ||
+    if (st == null ||
+        revoke ||
         refused != null ||
         c['listen'] != want ||
         listenStale ||
-        (lockedUpload(session) && (st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))))) {
+        (on && (st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))))) {
+      // Noted before a login is fetched: whatever keeps the queue from being
+      // set up with it, the next backup turns it off and sets it up then.
+      if (!revoke) await _note(session, (c) => c['revoke'] = true);
+      DateTime? listens;
+      var unsupported = false;
       Map<String, Object?>? listen;
       if (listening) {
         try {
@@ -3172,36 +3226,54 @@ class VaultSync implements BackupOfItems {
             // The opt-in Android notification (OrderNotice.kt).
             if (settings.notify) 'notify': true,
           };
-          c['listenUntil'] = o.expires.millisecondsSinceEpoch;
+          listens = o.expires;
         } on ApiException catch (e) {
           // A server older than Stage 4d: no listener, and the phone says so.
           if (e.status != 404) rethrow;
-          c['listenUnsupported'] = true;
+          unsupported = true;
         }
       }
-      if (!lockedUpload(session) && arm != null && c['upload'] != false) await api.revokeUploadTokens();
-      final t = lockedUpload(session) ? await api.uploadToken() : (token: '', expires: DateTime.fromMillisecondsSinceEpoch(0));
+      if (!on && arm != null && !revoke && c['upload'] != false) await api.revokeUploadTokens();
+      final t = on ? await api.uploadToken() : (token: '', expires: DateTime.fromMillisecondsSinceEpoch(0));
       final id = arm ?? hex(randomBytes(16));
       final address = ServerAddress.parse(server);
-      await outbox.arm(
-        server: address.uri.toString(),
-        pins: [for (final p in address.pins) ServerAddress.encodePin(p)],
-        tor: usesTor(session),
-        torSigner: session.extras[_torSignerKey] as String?,
-        token: t.token,
-        expires: t.expires,
-        armId: id,
-        stopTag: tag,
-        listen: listen,
-      );
-      c['arm'] = id;
-      c['listen'] = listen == null ? '-|${lockedUpload(session)}' : want;
-      c['upload'] = lockedUpload(session);
-      await session.putExtra(_lockedKey, c);
-    } else if (tag != null && !st.hasStopCode) {
-      await outbox.setStopTag(tag);
+      await _queueTurn(() async {
+        // The queue was stopped since, or locked upload switched, or the
+        // account forgotten, or the vault is being locked: left as it is, to
+        // the next backup.
+        final armed = (await queueStatus(session))?.armId;
+        final now = _locked(session);
+        if (armed != arm || (now['on'] != false) != on || status(session).account != api.account || session.isClosing) return;
+        await outbox.arm(
+          server: address.uri.toString(),
+          pins: [for (final p in address.pins) ServerAddress.encodePin(p)],
+          tor: usesTor(session),
+          torSigner: session.extras[_torSignerKey] as String?,
+          token: t.token,
+          expires: t.expires,
+          armId: id,
+          stopTag: _stopTag(now),
+          listen: listen,
+        );
+        await _note(session, (c) {
+          c
+            ..remove('revoke')
+            ..['arm'] = id
+            ..['listen'] = listen == null ? '-|$on' : want
+            ..['upload'] = on;
+          if (listens != null) c['listenUntil'] = listens.millisecondsSinceEpoch;
+          if (unsupported) c['listenUnsupported'] = true;
+        });
+      });
+    } else if (!st.hasStopCode) {
+      await _queueTurn(() async {
+        final tag = _stopTag(_locked(session));
+        if (tag != null && await _queueIsMine(session)) await outbox.setStopTag(tag);
+      });
     }
   }
+
+  static Uint8List? _stopTag(Map<String, dynamic> c) => c['tag'] == null ? null : base64Decode(c['tag'] as String);
 }
 
 /// Stage 4d: the server takes no erase orders (it is older than Stage 4d).

@@ -1204,6 +1204,9 @@ class VaultSession {
 
   bool get isOpen => !_closed && _root != null;
 
+  /// Whether it is being locked, or is locked already.
+  bool get isClosing => _closing || _closed;
+
   /// Called with the new commit number after each commit of this vault
   /// (the rollback guard records it).
   void Function(int generation)? onCommitted;

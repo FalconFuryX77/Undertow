@@ -142,6 +142,9 @@ class HeldServerFront {
   bool answers = true;
   int waiting = 0;
 
+  /// Or, asked at each request: what that one waits for, if anything.
+  Future<void>? Function(HttpRequest request)? waitsFor;
+
   static Future<HeldServerFront> start(Uri target) async {
     final s = HeldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
     s._server.listen((req) => _answer(() => s._stopped, () async {
@@ -152,6 +155,7 @@ class HeldServerFront {
           s.waiting++;
           await hold.future;
         }
+        await s.waitsFor?.call(req);
         if (!s.answers) {
           (await req.response.detachSocket(writeHeaders: false)).destroy();
           return;
@@ -164,6 +168,8 @@ class HeldServerFront {
         final res = await out.close();
         req.response.statusCode = res.statusCode;
         req.response.headers.contentType = res.headers.contentType;
+        // Else a chunk goes out that this answer can't have, and is read as the next one.
+        if (res.statusCode == HttpStatus.noContent) req.response.contentLength = 0;
         await req.response.addStream(res);
         await req.response.close();
       } on IOException {
