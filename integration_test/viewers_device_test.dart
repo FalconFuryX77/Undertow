@@ -167,6 +167,7 @@ void main() {
         providers: [
           ChangeNotifierProvider.value(value: vault),
           ChangeNotifierProvider.value(value: unlock),
+          Provider<VaultService>.value(value: svc),
         ],
         child: MaterialApp(
           key: UniqueKey(),
