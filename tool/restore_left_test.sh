@@ -14,6 +14,13 @@
 #   idle       not left, not touched: the cover after 30 s; shaken there
 #   decoy      left and opened again; a decoy's PIN typed on the cover, and
 #              again when the app has come back
+#   duress     the same with the duress PIN: how soon the process ends, and
+#              what is left once the next start has finished the erase (only
+#              the cover, with nothing behind it; not setup)
+#   stopcode   the same with the stop code: the upload queue is gone, the
+#              restore goes on, and the next PIN opens the vault. Here the
+#              vault is this phone's own, its files deleted and brought back:
+#              one restored for the first time has no stop code yet
 #   notice     notifications allowed: what Android holds and shows of it; a
 #              tap on it
 #   limit      Android's time limit for the service, set to 40 s for this
@@ -41,8 +48,8 @@
 #   killed     the process killed three times while files come back; each time
 #              opened again, and the restore started again
 #
-# After "stop", "swiped" and "killed" the restore is started again, and in
-# the end every file is compared. Every case ends with a look at what is
+# After "stop", "swiped", "killed" and "stopcode" the restore is started again,
+# and in the end every file is compared. Every case ends with a look at what is
 # left of the service: its record, its wake lock, its notification.
 #
 # Pictures of the screen go to build/tmp/restore_left.
@@ -174,6 +181,20 @@ first_screen() { # Android's own word on the first screen of the last start
   echo "      $1: $("$ADB" -s "$DEVICE" logcat -d -v time | tr -d '\r' | grep -E "SplashScreenView.*Icon: view" | sed -E 's/^[0-9-]+ ([0-9:]+).*Icon: view: null.*/\1 without the icon;/; s/^[0-9-]+ ([0-9:]+).*Icon: view: .*/\1 with the icon;/' | tr '\n' ' ')"
 }
 typed() { "$ADB" -s "$DEVICE" shell setprop debug.restoreleft "'$1'"; }
+said_at() { # when the app said $1, by the emulator's clock
+  "$ADB" -s "$DEVICE" logcat -d -v epoch -s flutter:I 2>/dev/null | tr -d '\r' | grep -F "[restoreleft]" | grep -F "$1" | tail -n 1 | awk '{print $1}'
+}
+between() { # between <time> <time>
+  [ -n "$1" ] && [ -n "$2" ] && python -c "print('%.1f s' % ($2 - $1))" || echo "? s"
+}
+# From outside, as somebody who copies the app's folder sees it.
+size() { sh run-as "$PKG" stat -c %s files/thumbnails.cache 2>/dev/null; }
+# The salt at the start of the vault's file: the same for as long as the vault lives.
+salt() { sh "run-as $PKG head -c 32 files/thumbnails.cache | sha256sum" 2>/dev/null | cut -c1-16; }
+erasing() { # the last step an unfinished erase has done (Eraser.Step; 2: the keys are gone), or "no"
+  local step; step="$(sh run-as "$PKG" cat no_backup/tc 2>/dev/null)"; echo "${step:-no}"
+}
+queue() { [ -n "$(sh run-as "$PKG" ls -d no_backup/rc 2>/dev/null)" ] && echo there || echo gone; }
 until_said() { # until_said <text> <seconds>
   for _ in $(seq 1 "$2"); do app | grep -qE "$1" && break; sleep 1; done
   app | grep -qE "$1" || bad "not said in $2 s: $1"
@@ -226,7 +247,7 @@ begin() { # servers, a fresh install, and the restore up to its first file
   sh input keyevent KEYCODE_WAKEUP; sh wm dismiss-keyguard >/dev/null 2>&1
   # Untouched for 30 s, the restore gets its cover before the case begins:
   # "views" and "screenon" then type the PIN, to be left from the vault's own screen.
-  case "$CASE" in decoy) typed decoy ;; views|screenon) typed own ;; *) typed '' ;; esac
+  case "$CASE" in decoy|duress|stopcode) typed "$CASE" ;; views|screenon) typed own ;; *) typed '' ;; esac
   case "$CASE" in home|limit|restricted) ;; *) sh pm grant "$PKG" android.permission.POST_NOTIFICATIONS ;; esac
   if [ "${CASE%off}" = limit ]; then sh device_config put activity_manager data_sync_fgs_timeout_duration 40000; fi
   if [ "$CASE" = refused ]; then sh cmd appops set "$PKG" RUN_ANY_IN_BACKGROUND ignore; fi
@@ -234,7 +255,7 @@ begin() { # servers, a fresh install, and the restore up to its first file
   "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b events -c
   sh am start -n "$ACT" >/dev/null
   for _ in $(seq 1 240); do app | grep -qE "coming back|FAIL" && break; sleep 1; done
-  if [ "$CASE" = decoy ]; then typed ''; fi # there is one; typed when the case says so
+  case "$CASE" in decoy|duress|stopcode) typed '' ;; esac # there is one; typed when the case says so
   PID="$(sh pidof "$PKG")"; APPUID="$(sh pm list packages -U "$PKG" | sed -n 's/.*uid://p' | head -n 1)"
   echo "      $(said)"
   app | grep -q "coming back" || return 1
@@ -248,7 +269,8 @@ finish() {
   left "afterwards" nothing
   # The app must only ever be started by its launcher icon.
   echo "      started by Android itself, for a service: $(by_android) times"
-  [ "$(by_android)" = 0 ] || bad "Android started the app by itself"
+  # (Or, where the vault has an upload queue, for that queue's own job.)
+  [ "$(by_android)" = 0 ] || [ "$CASE" = stopcode ] || bad "Android started the app by itself"
   echo "      Android's events:"; events | sed 's/^ */        /' | cut -c1-140
   fresh_log
   grep "EXCEPTION CAUGHT\|Unhandled Exception\|FATAL EXCEPTION" "$L.logcat.txt" >/dev/null && bad "an exception in the app's log ($L.logcat.txt)"
@@ -303,6 +325,42 @@ for CASE in "$@"; do
       until_said "typed" 40
       gone_after 30; sleep 1; picture ended; until_said "started again" 40; picture again; until_said "reopened|FAIL" 60; recorded restart 25
       app | grep -q "reopened files=0 of" || bad "the decoy PIN did not open the empty decoy" ;;
+    duress)
+      SIZE="$(size)"; SALT="$(salt)"
+      sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 3; look; typed duress; open_again
+      until_said "typed duress" 40; T0="$(said_at "typed duress")"
+      # Ten seconds for a check and ten for an erase, at the very most.
+      gone_after 25 "$T0"
+      echo "      from the PIN: the vault closes after $(between "$T0" "$(said_at "the vault closes")"); the erase soon after the end: step $(erasing)"
+      left "after the end" nothing
+      # On screen the app starts again by itself, and that start finishes the erase.
+      until_said "erased|reopened|FAIL" 90
+      app | grep "erased .*the entrance opens nothing" >/dev/null || bad "not the cover with nothing behind it: $(said)"
+      for _ in $(seq 1 240); do [ "$(erasing)" = no ] && break; sleep 0.5; done
+      [ "$(erasing)" = no ] || bad "the erase is not finished two minutes later: step $(erasing)"
+      echo "      from the PIN: seen finished after $(between "$T0" "$(now)")"; picture erased
+      [ -n "$SIZE" ] && [ "$(size)" = "$SIZE" ] || bad "the vault's file: $(size) bytes, was $SIZE"
+      [ -n "$SALT" ] && [ "$(salt)" != "$SALT" ] || bad "the vault's file was not overwritten"
+      LEFT_FILES="$(sh "run-as $PKG find files no_backup shared_prefs -type f" 2>/dev/null | tr '\n' ' ')"
+      echo "      files left: $LEFT_FILES"
+      grep -q "thumbnails.idx\|no_backup/rc/\|FlutterSecure" <<< "$LEFT_FILES" && bad "something of the vault is left"
+      typed check; until_said "PINs tried|FAIL" 60
+      app | grep "PINs tried: 0 of 2 known" >/dev/null || bad "a PIN still means something" ;;
+    stopcode)
+      [ "$(queue)" = there ] || bad "there is no upload queue to stop"
+      sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 3; look; typed stopcode; open_again
+      until_said "typed stop-code" 40; T0="$(said_at "typed stop-code")"
+      for _ in $(seq 1 60); do [ "$(queue)" = gone ] && break; sleep 0.25; done
+      if [ "$(queue)" = gone ]; then echo "      the upload queue: seen gone $(between "$T0" "$(now)") after the code"; else bad "the upload queue is still there"; fi
+      # Anybody looking on has seen a wrong PIN, and the restore goes on.
+      looks 16 5
+      app | tail -n 1 | grep -q "open=true covered=true" || bad "not a covered, open vault: $(said)"
+      typed own; until_said "typed new-phone" 40; looks 16 5
+      app | tail -n 1 | grep -q "covered=false" || bad "the PIN did not take the cover away"
+      [ "$(queue)" = gone ] || bad "the upload queue is there again"
+      typed resume; shake 30; until_said "started again" 40; reopened
+      app | grep "reopened.*upload queue=false" >/dev/null || bad "the vault has an upload queue again"
+      to_the_end 400 ;;
     notice)
       sh input keyevent KEYCODE_HOME; echo "      Home"; sleep 12
       sh dumpsys notification --noredact | grep -A 60 "pkg=$PKG" | grep -E "importance=|vis=|android.title=|android.text=|channel=|flags=|mImportance|lockscreenVis" | sed 's/^ */        /' | cut -c1-200 | head -n 12
