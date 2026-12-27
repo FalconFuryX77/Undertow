@@ -206,22 +206,6 @@ void main() {
 
   // ─── Android ───────────────────────────────────────────────
 
-  /// The app comes to the screen, [away] after it was left. The first thing
-  /// it hears of it.
-  void androidSays(WidgetTester t, Duration away) => unawaited(t.binding.defaultBinaryMessenger.handlePlatformMessage(
-        'app.media/window',
-        const StandardMethodCodec().encodeMethodCall(MethodCall('away', away.inMilliseconds)),
-        (_) {},
-      ));
-
-  /// A frame that nobody in the app asked for: Android has given the app its
-  /// surface back, and the engine wants a picture for it, whatever state the
-  /// app is in.
-  void engineFrame(WidgetTester t) {
-    t.binding.handleBeginFrame(null);
-    t.binding.handleDrawFrame();
-  }
-
   /// What of the vault is there: its screens, and any dialog or message.
   /// [drawn]: only what is not under the cover.
   Set<Type> ofTheVault({bool drawn = false}) => {
@@ -231,38 +215,8 @@ void main() {
 
   /// Back in the app, [away] after it was left. Returns what of the vault
   /// was in each frame, from the message on.
-  Future<List<Set<Type>>> comeBack(WidgetTester t, Duration away, {bool drawn = false, void Function()? answers}) async {
-    final frames = <Set<Type>>[];
-    var watching = true;
-    void look(Duration _) {
-      if (!watching) return;
-      frames.add(ofTheVault(drawn: drawn));
-      t.binding.addPostFrameCallback(look);
-    }
-
-    t.binding.addPostFrameCallback(look);
-    androidSays(t, away);
-    // A picker's answer comes next, before a frame: what the message took
-    // off the screen is still mounted then.
-    answers?.call();
-    await t.idle();
-    engineFrame(t);
-    await t.pump();
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    await t.pump();
-    final before = frames.length;
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    await t.pump();
-    expect(frames.length, before + 1, reason: 'a frame before the app is resumed');
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    for (var i = 0; i < 20; i++) {
-      await t.pump(const Duration(milliseconds: 20));
-    }
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
-    await t.pump();
-    watching = false;
-    return frames;
-  }
+  Future<List<Set<Type>>> comeBack(WidgetTester t, Duration away, {bool drawn = false, void Function()? answers}) =>
+      framesComingBack(t, away, () => ofTheVault(drawn: drawn), answers: answers);
 
   // ─── The app ───────────────────────────────────────────────
 

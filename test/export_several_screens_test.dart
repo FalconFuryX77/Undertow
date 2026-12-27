@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/screens/export_dialog.dart';
@@ -53,6 +54,9 @@ void main() {
   late VaultService vault;
   late UnlockProvider unlock;
   late int picked;
+
+  /// Every vibration the lock asks for.
+  final felt = <String>[];
   final defaultPick = pickExportFolder;
   final defaultFetch = fetchOriginal;
   final defaultPlace = pickExportDestination;
@@ -81,6 +85,7 @@ void main() {
       authService: AuthService(),
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
       afterLock: () async {},
+      vibrate: (pattern) => felt.add('$pattern'),
     );
   });
 
@@ -442,6 +447,56 @@ void main() {
         await done(t);
       });
 
+      testWidgets("with the switch on, a decoy's PIN, the duress PIN and the stop code are refused like any wrong PIN", (t) async {
+        await home(t, pin: true);
+        await t.runAsync(() => giveOtherPins(vault.session!));
+        final setOff = SetOff(vault);
+        final seen = <String, Object>{};
+        for (final MapEntry(key: whose, value: pin) in otherPins.entries) {
+          await export(t);
+          felt.clear();
+          await ownPin(t, pin);
+          await until(t, () => find.text('Not recognised.').evaluate().isNotEmpty, '$whose is refused');
+          await until(t, () => pinAsked.evaluate().isEmpty, 'the question has gone');
+          await settle(t);
+          seen[whose] = [textsOnScreen(), '$felt'];
+          expect(unlock.failedAttempts, seen.length, reason: '$whose counts');
+          await t.pump(const Duration(seconds: 5)); // the message goes
+          await settle(t);
+          if (way != 'one, from the list') await t.binding.handlePopRoute(); // still selected, or open
+          await settle(t);
+        }
+        for (final whose in seen.keys) {
+          expect(seen[whose], seen.values.first, reason: whose);
+        }
+        nothing();
+        expect((setOff.erased, setOff.queueAsked), (0, 0));
+        expect(vault.isUnlocked, isTrue);
+        await done(t);
+      });
+
+      testWidgets('with the switch on, the fifth refused PIN, wherever the others were typed, locks the vault', (t) async {
+        await home(t, pin: true);
+        for (var i = 0; i < 4; i++) {
+          await t.runAsync(unlock.registerRefusedPin);
+        }
+        expect(vault.isUnlocked, isTrue);
+        await export(t);
+        await ownPin(t, '11112222');
+        await until(t, () => !vault.isUnlocked, 'it locks');
+        await settle(t);
+        expectOnlyTheCover();
+        expect(unlock.state, AccessState.lockout);
+        expect(await t.runAsync(AuthService().getLockoutEndTime), isNotNull, reason: 'kept, for the next process');
+        expect(picked, 0, reason: 'no place is asked for');
+        expect(folder.files, isEmpty);
+        VaultSession? again;
+        unawaited(vault.unlockWithPin(pb(realPin)).then((s) => again = s));
+        await until(t, () => again != null, 'the vault opens again');
+        nothing();
+        await done(t);
+      });
+
       testWidgets('with the switch on, Cancel ends it', (t) async {
         await home(t, pin: true);
         await export(t);
@@ -498,6 +553,38 @@ void main() {
       await until(t, () => !on(t), 'off');
       expect(pinAsked, findsNothing);
       expect(ExportPin.asks(vault.session!), isFalse);
+      await done(t);
+    });
+
+    testWidgets("a PIN typed for an export is not the visit's, nor the visit's an export's, and each export asks", (t) async {
+      await home(t, pin: true);
+      await settings(t);
+      var exported = 0;
+      // Over Settings, which stays open under it.
+      Future<void> export() async {
+        await ways['one, from the viewer']!(t);
+        expect(pinAsked, findsOneWidget);
+        expect(picked, exported);
+        await ownPin(t);
+        await until(t, () => listed().length == exported + 1, 'it is exported');
+        exported++;
+        await t.pump(const Duration(seconds: 5)); // the message goes
+        await settle(t);
+        Navigator.pop(t.element(find.byType(FileViewerScreen)));
+        await settle(t);
+      }
+
+      await export();
+      await t.tap(toggle);
+      await settle(t);
+      expect(pinAsked, findsOneWidget, reason: 'the visit has heard of none');
+      await ownPin(t);
+      await until(t, () => !on(t) && pinAsked.evaluate().isEmpty, 'off');
+      await t.tap(toggle);
+      await until(t, () => on(t), 'on, and not asked again on this visit');
+      expect(pinAsked, findsNothing);
+      await export();
+      await export();
       await done(t);
     });
 

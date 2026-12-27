@@ -17,6 +17,7 @@ import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
+import 'package:gesture_unlock/screens/camera_panel.dart';
 import 'package:gesture_unlock/screens/camera_screen.dart';
 import 'package:gesture_unlock/screens/recorder_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
@@ -76,6 +77,9 @@ void main() {
   late Recorder rec;
   late List<MethodCall> calls;
 
+  /// While set, the camera closes, and a video ends, only once it completes.
+  Completer<void>? cameraBusy;
+
   /// How often a lock has asked for the end of the process.
   late int processEnds;
 
@@ -98,10 +102,12 @@ void main() {
     rec = Recorder();
     calls = [];
     processEnds = 0;
+    cameraBusy = null;
     VaultRecorder.debugAvailable = true;
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'), (call) async {
       calls.add(call);
+      if (call.method == 'close' || call.method == 'stopVideo') await cameraBusy?.future;
       return switch (call.method) {
         'open' => {
             'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': false, //
@@ -112,6 +118,8 @@ void main() {
         'firstPicture' => true,
         'startVideo' => {'id': 'v1', 'audio': true, 'photo': null},
         'videoStatus' => {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': 1000000, 'part': 1},
+        'early' => {'on': (call.arguments as Map)['on'], 'keepsMs': 5000, 'sound': true},
+        'earlyStatus' => {'on': true, 'keepsMs': 5000, 'sound': true},
         _ => null,
       };
     });
@@ -224,6 +232,28 @@ void main() {
     await until(t, () => !service.isUnlocked, 'left for longer');
   }
 
+  /// The PIN again, in a process that would be a new one, with what the
+  /// phone's side of the camera leaves of a video that a lock has ended: the
+  /// file, cut off where the app ended, sealed to the key that the camera's
+  /// screen gave it.
+  Future<void> expectFilmedIsThereAtTheNextUnlock(WidgetTester t) async {
+    final key = (calls.singleWhere((c) => c.method == 'startVideo').arguments as Map)['key'] as Uint8List;
+    final filmed = noise(200000, 1);
+    rec.staged['v1'] = Staged(key, filmed, {'complete': false});
+    final later = VaultProvider(vaultService: service);
+    expect(await by(t, () => unlock.verifyPin(pb(_pin)), 'the PIN was looked at'), isTrue);
+    await later.loadVault(); // as the vault's own screen does at an unlock
+    await until(t, () => rec.staged.isEmpty, 'it moved in');
+    final entry = service.session!.entries.singleWhere((e) => e.item.category == ItemKind.video);
+    expect(entry.item.fileSizeBytes, filmed.length);
+    expect(entry.item.title, contains('(cut short)'));
+    expect(await by(t, () => service.session!.readAll(entry), 'it was read'), filmed);
+    unlock.lockVault();
+    await by(t, service.lock, 'the vault locked');
+    later.dispose();
+    await t.pump(const Duration(seconds: 1));
+  }
+
   Future<void> end(WidgetTester t) async {
     returnToApp(t);
     await t.pump();
@@ -241,24 +271,224 @@ void main() {
     expect(count('close'), 1);
     // Until then no PIN opens anything.
     await until(t, () => processEnds == 1, 'the vault has closed, and the process ends');
-
-    // What the phone's side leaves: the file, cut off where the app ended,
-    // sealed to the key that the camera's screen gave it.
-    final key = (calls.singleWhere((c) => c.method == 'startVideo').arguments as Map)['key'] as Uint8List;
-    final filmed = noise(200000, 1);
-    rec.staged['v1'] = Staged(key, filmed, {'complete': false});
-    final later = VaultProvider(vaultService: service);
-    expect(await by(t, () => unlock.verifyPin(pb(_pin)), 'the PIN was looked at'), isTrue);
-    await later.loadVault(); // as the vault's own screen does at an unlock
-    await until(t, () => rec.staged.isEmpty, 'it moved in');
-    final entry = service.session!.entries.single;
-    expect((entry.item.category, entry.item.fileSizeBytes), (ItemKind.video, filmed.length));
-    expect(await by(t, () => service.session!.readAll(entry), 'it was read'), filmed);
-    unlock.lockVault();
-    await by(t, service.lock, 'the vault locked');
-    later.dispose();
-    await t.pump(const Duration(seconds: 1));
+    await expectFilmedIsThereAtTheNextUnlock(t);
   });
+
+  // ─── A lock during a video ─────────────────────────────────
+  //
+  // However it comes, it waits for the vault to close and not for the camera,
+  // which may take seconds to finish a file (docs/CAMERA_DESIGN.md, "A lock
+  // doesn't wait for any of that").
+
+  const idleTime = Duration(seconds: 30);
+  final locks = <String, Future<void> Function(WidgetTester t)>{
+    'a hard shake': (t) async => unlock.triggerPanicLock(),
+    'the app is left, and locks then': (t) async {
+      await AuthService().setAutoLockOnSwitch(true);
+      await unlock.reloadSettings();
+      leaveApp(t);
+    },
+    'left, asleep, and back after the idle time': (t) async {
+      leaveApp(t);
+      expect(service.isUnlocked, isTrue);
+      await framesComingBack(t, idleTime, () => null);
+    },
+    'the idle time, with Stop pressed and the video still being finished': (t) async {
+      await t.tap(find.byKey(const Key('camera-stop')));
+      await t.pump();
+      expect(count('stopVideo'), 1);
+      await pass(t, idleTime.inSeconds - 2);
+      expect(service.isUnlocked, isTrue);
+      await pass(t, 4);
+    },
+  };
+  for (final MapEntry(key: how, value: lock) in locks.entries) {
+    testWidgets('a lock during a video ($how): the process ends once the vault has closed, whatever the camera still does; '
+        'what was filmed is there at the next unlock', (t) async {
+      await film(t);
+      await pass(t, 1);
+      final session = service.session!;
+      final lastWrite = Completer<Uint8List>(), day = DateTime(2026, 12, 27);
+      var writing = false;
+      session.importStream(
+        3,
+        VaultItem(id: 'x', title: 'x.pdf', category: ItemKind.document, mimeType: 'application/pdf', fileSizeBytes: 3, createdAt: day, updatedAt: day),
+        (_) {
+          writing = true;
+          return lastWrite.future;
+        },
+      ).ignore();
+      await until(t, () => writing, 'it is being written');
+      final camera = cameraBusy = Completer<void>();
+      await lock(t);
+      expect(service.isUnlocked, isFalse, reason: 'locked at once');
+      await pass(t, 5);
+      expect((session.isOpen, processEnds), (true, 0), reason: 'the vault is still closing');
+      lastWrite.complete(Uint8List(3));
+      await until(t, () => processEnds > 0, 'the end of the process');
+      expect(session.isOpen, isFalse);
+      expect(camera.isCompleted, isFalse, reason: 'the camera has not finished');
+      await pass(t, 60);
+      camera.complete();
+      await pass(t, 5);
+      if (t.binding.lifecycleState != AppLifecycleState.resumed) returnToApp(t);
+      await pass(t, 1);
+      expectOnlyTheCover();
+      expect((processEnds, count('close'), count('startVideo')), (1, 1, 1));
+      await expectFilmedIsThereAtTheNextUnlock(t);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
+  // ─── Left, and the phone asleep ────────────────────────────
+
+  /// What of the vault is there, seen or not.
+  Set<Type> ofTheVault() => {
+        for (final type in [CameraScreen, CameraPanel, RecorderScreen, Dialog, SnackBar])
+          if (find.byType(type, skipOffstage: false).evaluate().isNotEmpty) type,
+      };
+
+  Future<void> tap(WidgetTester t, String key) async {
+    await t.ensureVisible(find.byKey(Key(key)));
+    await t.pump();
+    await t.tap(find.byKey(Key(key)));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+  }
+
+  Future<void> openCamera(WidgetTester t) async {
+    await show(t, const CameraScreen());
+    await until(t, () => there('camera-video') && find.byType(Texture).evaluate().isNotEmpty, 'the camera opened');
+    await t.pump(const Duration(milliseconds: 500));
+  }
+
+  /// What is open as the app is left; whether something of the vault goes on
+  /// by itself then; and what of it is there.
+  final doing = <String, (Future<void> Function(WidgetTester t), bool, Set<Type>)>{
+    'a video is filmed': (film, true, {CameraScreen}),
+    'a video is filmed in the dark': (
+      (t) async {
+        await film(t);
+        await tap(t, 'camera-dark');
+        expect(there('camera-darkness'), isTrue);
+      },
+      true,
+      {CameraScreen},
+    ),
+    "the camera's settings are open": (
+      (t) async {
+        await openCamera(t);
+        await tap(t, 'camera-settings');
+      },
+      false,
+      {CameraScreen, CameraPanel},
+    ),
+    'the seconds before a video are kept': (
+      (t) async {
+        await openCamera(t);
+        await tap(t, 'camera-settings');
+        await tap(t, 'camera-before');
+        await until(t, () => there('camera-before-on'), 'they are kept');
+        await tap(t, 'camera-panel-done');
+      },
+      false,
+      {CameraScreen},
+    ),
+    'sound is recorded': (
+      (t) async {
+        await show(t, const RecorderScreen());
+        rec.recordingKey = await by(t, () => RecordingKeys.id(service.session!), 'the key is known');
+        await until(t, () => find.text('REC').evaluate().isNotEmpty, 'it records');
+      },
+      true,
+      {RecorderScreen},
+    ),
+  };
+  for (final MapEntry(key: what, value: (open, goesOn, screens)) in doing.entries) {
+    /// Asked of the camera from call [n] on, but for how the video is doing.
+    List<String> askedSince(int n) => [for (final c in calls.skip(n)) if (c.method != 'videoStatus') c.method];
+
+    testWidgets('$what: left, asleep, back after the idle time: locked, and in no frame', (t) async {
+      await open(t);
+      leaveApp(t);
+      await t.idle();
+      expect(service.isUnlocked, isTrue, reason: 'left open');
+      final left = calls.length;
+      final frames = await framesComingBack(t, idleTime, ofTheVault);
+      expect(frames, isNotEmpty);
+      expect(frames, everyElement(isEmpty), reason: 'nothing of the vault in any frame');
+      expectOnlyTheCover();
+      expect(service.isUnlocked, isFalse);
+      await until(t, () => processEnds > 0, 'the process ends');
+      await pass(t, 5);
+      expect(processEnds, 1);
+      expect(askedSince(left), screens.contains(CameraScreen) ? ['close'] : isEmpty, reason: 'it closes, and nothing is opened or begun');
+      expect(rec.asked, isNot(contains('stop')), reason: 'the recorder has a process of its own, and goes on');
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('$what: back just in time: it is as it was, and the idle time counts from there', (t) async {
+      await open(t);
+      await pass(t, idleTime.inSeconds - 5); // nearly used up
+      final begun = count('startVideo');
+      leaveApp(t);
+      await t.idle();
+      expect(await framesComingBack(t, idleTime - const Duration(milliseconds: 1), ofTheVault), everyElement(screens));
+      expect((count('startVideo'), count('stopVideo'), count('close')), (begun, 0, 0));
+      if (goesOn) {
+        await pass(t, 3 * idleTime.inSeconds);
+        expect(service.isUnlocked, isTrue, reason: 'in front it is in use');
+        leaveApp(t);
+        await pass(t, idleTime.inSeconds - 2);
+      } else {
+        // 400 ms have gone by since.
+        await t.pump(idleTime - const Duration(milliseconds: 401));
+      }
+      expect((service.isUnlocked, processEnds), (true, 0));
+      await (goesOn ? pass(t, 2) : t.pump(const Duration(milliseconds: 1)));
+      expect(service.isUnlocked, isFalse);
+      await until(t, () => processEnds > 0, 'the process ends');
+      await end(t);
+      expect(processEnds, 1);
+    });
+
+    if (!goesOn) continue;
+
+    testWidgets('$what: on the way back, before the app is in front, that is no use of the vault', (t) async {
+      await open(t);
+      await pass(t, 2 * idleTime.inSeconds);
+      leaveApp(t);
+      await pass(t, 5);
+      // On screen, but not in front: under the phone's lock screen, say.
+      androidSays(t, const Duration(seconds: 5));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pass(t, idleTime.inSeconds - 5 - 2);
+      expect(service.isUnlocked, isTrue);
+      expect(ofTheVault(), screens);
+      await pass(t, 2);
+      expect(service.isUnlocked, isFalse, reason: 'the idle time counts from when it was left');
+      await until(t, () => processEnds > 0, 'the process ends');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pass(t, 1);
+      expectOnlyTheCover();
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('$what: nor if it wakes before Android says how long the app was away', (t) async {
+      await open(t);
+      leaveApp(t);
+      await pass(t, 2); // the phone wakes: what was due while it slept comes first
+      androidSays(t, idleTime);
+      expect(service.isUnlocked, isFalse, reason: 'at once');
+      await pass(t, 2);
+      await until(t, () => processEnds > 0, 'the process ends');
+      await end(t);
+      expect(processEnds, 1);
+    });
+  }
 
   testWidgets('sound that is recorded, too; the recording itself goes on', (t) async {
     await show(t, const RecorderScreen());

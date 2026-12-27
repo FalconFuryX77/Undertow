@@ -6,6 +6,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/cover_layer.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
@@ -96,6 +97,57 @@ void returnToApp(WidgetTester t) {
   for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
     t.binding.handleAppLifecycleStateChanged(s);
   }
+}
+
+/// The app comes to the screen, [away] after it was left. The first thing it
+/// hears of it (MainActivity.onStart). "Asleep": no test time has gone by.
+void androidSays(WidgetTester t, Duration away) => unawaited(t.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'app.media/window',
+      const StandardMethodCodec().encodeMethodCall(MethodCall('away', away.inMilliseconds)),
+      (_) {},
+    ));
+
+/// A frame that nobody in the app asked for: Android has given the app its
+/// surface back, and the engine wants a picture for it, whatever state the
+/// app is in.
+void engineFrame(WidgetTester t) {
+  t.binding.handleBeginFrame(null);
+  t.binding.handleDrawFrame();
+}
+
+/// Back in the app, [away] after it was left. Returns what [look] found in
+/// each frame, from Android's message on; 400 ms go by from "resumed" on.
+Future<List<T>> framesComingBack<T>(WidgetTester t, Duration away, T Function() look, {void Function()? answers}) async {
+  final frames = <T>[];
+  var watching = true;
+  void watch(Duration _) {
+    if (!watching) return;
+    frames.add(look());
+    t.binding.addPostFrameCallback(watch);
+  }
+
+  t.binding.addPostFrameCallback(watch);
+  androidSays(t, away);
+  // A picker's answer comes next, before a frame: what the message took
+  // off the screen is still mounted then.
+  answers?.call();
+  await t.idle();
+  engineFrame(t);
+  await t.pump();
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+  await t.pump();
+  final before = frames.length;
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+  await t.pump();
+  expect(frames.length, before + 1, reason: 'a frame before the app is resumed');
+  t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  for (var i = 0; i < 20; i++) {
+    await t.pump(const Duration(milliseconds: 20));
+  }
+  await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+  await t.pump();
+  watching = false;
+  return frames;
 }
 
 /// The cover, not closed too, and nothing of the vault over it.

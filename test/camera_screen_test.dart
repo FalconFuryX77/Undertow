@@ -12,6 +12,7 @@ import 'package:gesture_unlock/camera/camera_choices.dart';
 import 'package:gesture_unlock/camera/camera_quality.dart';
 import 'package:gesture_unlock/camera/picture_touch.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/navigation/vault_routes.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
@@ -162,6 +163,9 @@ void main() {
   /// What was asked of the phone's own bars: which are there, and how the
   /// navigation bar looks.
   late List<MethodCall> bars, looks;
+
+  /// The phone's own short ticks.
+  late int ticks;
   const microphone = 7, place = 5;
 
   int count(String method) => calls.where((c) => c.method == method).length;
@@ -200,9 +204,11 @@ void main() {
     buzzes = [];
     bars = [];
     looks = [];
+    ticks = 0;
     messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
       if (call.method.startsWith('SystemChrome.setEnabledSystemUI')) bars.add(call);
       if (call.method == 'SystemChrome.setSystemUIOverlayStyle') looks.add(call);
+      if (call.method == 'HapticFeedback.vibrate') ticks++;
       return null;
     });
     Map<String, Object?> level(int w, int h, int fps, int rate) =>
@@ -1417,6 +1423,78 @@ void main() {
       expect(there('camera-overwrite-on'), isFalse);
       await done(t);
     });
+
+    for (final on in [true, false]) {
+      final which = 'switching it ${on ? 'on' : 'off'}';
+
+      /// The switch is tapped, up to the question for the PIN, and [pin] typed.
+      Future<void> change(WidgetTester t, String pin) async {
+        await choose(t, 'camera-overwrite');
+        if (on) {
+          await t.ensureVisible(key('overwrite-hold'));
+          await t.pumpAndSettle();
+          final g = await t.startGesture(t.getCenter(key('overwrite-hold')));
+          await t.pump(const Duration(milliseconds: 150)); // on a sheet that can be dragged, a press counts after 100 ms
+          await t.pump(const Duration(milliseconds: 1200));
+          await g.up();
+        }
+        await until(t, () => there('confirm-pin'), 'the PIN is asked for');
+        await settle(t);
+        await typePin(t, pin);
+        buzzes.clear();
+        ticks = 0;
+        await t.tap(key('confirm-pin-ok'));
+      }
+
+      testWidgets("$which: a decoy's PIN, the duress PIN and the stop code are refused like any wrong PIN", (t) async {
+        await (on ? show(t) : showOn(t));
+        await t.runAsync(() => giveOtherPins(service.session!));
+        final setOff = SetOff(service);
+        await settings(t);
+        final seen = <String, Object>{};
+        for (final MapEntry(key: whose, value: pin) in otherPins.entries) {
+          await change(t, pin);
+          await until(t, () => find.text('Not recognised.').evaluate().isNotEmpty, '$whose is refused');
+          await until(t, () => !there('confirm-pin'), 'the question has gone');
+          await settle(t);
+          seen[whose] = [textsOnScreen(), '$buzzes', ticks];
+          expect(unlock.failedAttempts, seen.length, reason: '$whose counts');
+          expect(Overwrite.isOn(service.session!), !on, reason: 'as it was');
+          await t.pump(const Duration(seconds: 5)); // the message goes
+          await settle(t);
+        }
+        for (final whose in seen.keys) {
+          expect(seen[whose], seen.values.first, reason: whose);
+        }
+        expect((setOff.erased, setOff.queueAsked), (0, 0));
+        expect(service.isUnlocked, isTrue);
+        expect(count('close'), 0, reason: 'the camera stays open');
+        await done(t);
+      });
+
+      testWidgets('$which: the fifth refused PIN, wherever the others were typed, locks the vault, and the camera closes', (t) async {
+        await (on ? show(t) : showOn(t));
+        for (var i = 0; i < 4; i++) {
+          await t.runAsync(unlock.registerRefusedPin);
+        }
+        expect(service.isUnlocked, isTrue);
+        await settings(t);
+        final before = calls.length;
+        await change(t, '11112222');
+        await until(t, () => !service.isUnlocked, 'it locks');
+        await settle(t);
+        expectOnlyTheCover();
+        expect(unlock.state, AccessState.lockout);
+        expect(await t.runAsync(AuthService().getLockoutEndTime), isNotNull, reason: 'kept, for the next process');
+        expect([for (final c in calls.skip(before)) c.method], ['close']);
+        VaultSession? again;
+        unawaited(service.unlockWithPin(pb('12345678')).then((s) => again = s));
+        await until(t, () => again != null, 'the vault opens again');
+        expect(Overwrite.isOn(again!), !on, reason: 'as it was');
+        await done(t);
+        await t.pump(const Duration(minutes: 1)); // the lockout's own timer
+      });
+    }
 
     testWidgets('a video goes on when the phone is full, and what is finished of it moves in', (t) async {
       await showOn(t);

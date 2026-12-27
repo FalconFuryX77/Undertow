@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/cover/cover_settings.dart';
@@ -158,6 +159,9 @@ void main() {
   late VaultService vault;
   late UnlockProvider unlock;
 
+  /// Every vibration the lock asks for.
+  final felt = <String>[];
+
   setUp(() async {
     FlutterSecureStorage.setMockInitialValues({});
     CoverSettings.instance = CoverSettings(MemoryCoverStore());
@@ -172,6 +176,7 @@ void main() {
       authService: AuthService(),
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
       afterLock: () async {},
+      vibrate: (pattern) => felt.add('$pattern'),
     );
   });
 
@@ -531,6 +536,69 @@ void main() {
     expect(await locksOnLeaving(t), isFalse);
     await done(t);
   });
+
+  testWidgets("a decoy's PIN, the duress PIN and the stop code do nothing here: each is refused like any wrong PIN", (t) async {
+    await show(t, before: giveOtherPins);
+    final setOff = SetOff(vault);
+    final seen = <String, Object>{};
+    for (final MapEntry(key: whose, value: pin) in otherPins.entries) {
+      await t.tap(_leave);
+      await t.pumpAndSettle();
+      felt.clear();
+      await answer(t, pin);
+      expect(find.text('Not recognised.'), findsOneWidget, reason: whose);
+      seen[whose] = [textsOnScreen(), '$felt'];
+      expect(await t.runAsync(AuthService().getFailedAttempts), seen.length, reason: '$whose counts');
+      await t.pump(const Duration(seconds: 5)); // the message goes
+      await t.pumpAndSettle();
+    }
+    for (final whose in seen.keys) {
+      expect(seen[whose], seen.values.first, reason: whose);
+    }
+    expect((setOff.erased, setOff.queueAsked), (0, 0));
+    expect(vault.isUnlocked, isTrue);
+    expect(await locksOnLeaving(t), isTrue, reason: 'as it was');
+    await done(t);
+  });
+
+  for (final exports in [false, true]) {
+    testWidgets('moving the whole vault out asks for the PIN once, and every time, also with it typed for a setting before; '
+        'exports ask ${exports ? 'too' : 'for none'}', (t) async {
+      const copy = MethodChannel('app.media/copy');
+      var places = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(copy, (c) async {
+        if (c.method == 'create') places++;
+        return null; // none was chosen
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(copy, null));
+      final go = find.byKey(const Key('move-out-go'));
+      await show(t, before: (s) => ExportPin.setAsks(s, exports));
+      await t.tap(_leave);
+      await t.pumpAndSettle();
+      await answer(t, realPin);
+      await t.tap(_leave);
+      await settle(t);
+      expect(question, findsNothing, reason: 'the visit knows it');
+      for (final pin in ['11112222', realPin, realPin]) {
+        final before = places;
+        await t.tap(find.text('Move to another phone or app'));
+        await t.pumpAndSettle();
+        expect(question, findsOneWidget);
+        expect(go, findsNothing);
+        await answer(t, pin);
+        expect(question, findsNothing);
+        if (pin != realPin) {
+          expect(go, findsNothing);
+          continue;
+        }
+        await t.tap(go);
+        await settle(t);
+        expect(question, findsNothing, reason: 'not once more');
+        expect(places, before + 1);
+      }
+      await done(t);
+    });
+  }
 
   testWidgets('looking asks nothing', (t) async {
     await show(t);
