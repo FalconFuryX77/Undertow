@@ -220,7 +220,9 @@ The new screen:
   something, the largest first, or add storage pieces.
 - **A video no longer ends because nobody touches the phone.** Before, the
   vault locked after ten minutes without a touch at the latest, and that ended
-  the video (it was kept); and the phone's screen could go dark during it.
+  the video (it was kept); and the phone's screen could go dark during it. The
+  vault does not lock for that reason either while a stopped video is still
+  being finished, for a minute at most.
 - Where photos were taken is asked for after the first one instead of before
   the camera opens, so that the question is not in the way. The first photo
   after installing the app therefore has no place.

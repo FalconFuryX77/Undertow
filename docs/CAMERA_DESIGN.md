@@ -195,6 +195,12 @@ One screen for photos and videos, without modes.
   when I leave the app" switched off, after the idle time, which counts again
   as soon as the app is no longer in front, and while the phone sleeps. The
   video ends there, and what was stored of it is kept.
+  After Stop the vault stays open in the same way until the video is finished,
+  but for a minute at most (`CameraScreen.finishing`), so that a camera that
+  hangs can't hold it open. That is a little over what the phone's side allows
+  itself for it: 1.5 seconds for a last photo, 40 for the file, and 10 until
+  the camera shows its picture again. A camera that hangs may be tried several
+  times for that; the minute doesn't wait for it, the video is finished by then.
   What that means for a phone put down while it films:
   [THREAT_MODEL.md](THREAT_MODEL.md), "A phone put down while it films".
 

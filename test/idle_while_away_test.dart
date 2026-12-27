@@ -80,6 +80,9 @@ void main() {
   /// While set, the camera closes, and a video ends, only once it completes.
   Completer<void>? cameraBusy;
 
+  /// A video that is stopped ends with an error of the camera.
+  var stopFails = false;
+
   /// How often a lock has asked for the end of the process.
   late int processEnds;
 
@@ -103,11 +106,13 @@ void main() {
     calls = [];
     processEnds = 0;
     cameraBusy = null;
+    stopFails = false;
     VaultRecorder.debugAvailable = true;
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), rec.handle);
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'), (call) async {
       calls.add(call);
       if (call.method == 'close' || call.method == 'stopVideo') await cameraBusy?.future;
+      if (call.method == 'stopVideo' && stopFails) throw PlatformException(code: 'camera');
       return switch (call.method) {
         'open' => {
             'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': false, //
@@ -293,11 +298,11 @@ void main() {
       expect(service.isUnlocked, isTrue);
       await framesComingBack(t, idleTime, () => null);
     },
-    'the idle time, with Stop pressed and the video still being finished': (t) async {
+    'the idle time, with Stop pressed and the video still being finished, longer than that counts as use': (t) async {
       await t.tap(find.byKey(const Key('camera-stop')));
       await t.pump();
       expect(count('stopVideo'), 1);
-      await pass(t, idleTime.inSeconds - 2);
+      await pass(t, CameraScreen.finishing.inSeconds + idleTime.inSeconds - 2);
       expect(service.isUnlocked, isTrue);
       await pass(t, 4);
     },
@@ -339,6 +344,83 @@ void main() {
       await t.pumpWidget(const SizedBox());
     });
   }
+
+  // ─── A stopped video, still being finished ─────────────────
+
+  Future<void> filmAndStop(WidgetTester t) async {
+    await film(t);
+    await pass(t, 1);
+    cameraBusy = Completer();
+    await t.tap(find.byKey(const Key('camera-stop')));
+    await t.pump();
+    expect(count('stopVideo'), 1);
+    await t.pump(const Duration(seconds: 1)); // the button has let go
+  }
+
+  /// Nobody touches the phone from now on.
+  Future<void> expectLocksAfterTheIdleTime(WidgetTester t) async {
+    await pass(t, idleTime.inSeconds - 2);
+    expect(service.isUnlocked, isTrue);
+    await pass(t, 4);
+    expect(service.isUnlocked, isFalse);
+    await until(t, () => processEnds > 0, 'the process ends');
+  }
+
+  for (final fails in [false, true]) {
+    testWidgets('a stopped video that takes longer than the idle time to be finished keeps the vault open; '
+        'then the idle time counts from there${fails ? ', also if that fails' : ''}', (t) async {
+      await filmAndStop(t);
+      stopFails = fails;
+      await pass(t, 6); // what was said as the video began goes
+      var drawn = 0;
+      final was = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (e, _) {
+        if (e.widget is CameraScreen) drawn++;
+      };
+      await pass(t, CameraScreen.finishing.inSeconds - 10);
+      debugOnRebuildDirtyWidget = was;
+      expect(service.isUnlocked, isTrue);
+      expect(drawn, 0, reason: 'the time shown stands still');
+      cameraBusy!.complete();
+      await until(t, () => there('camera-video'), 'it has ended');
+      await expectLocksAfterTheIdleTime(t);
+      await end(t);
+    });
+  }
+
+  testWidgets('but not once the app is left', (t) async {
+    await filmAndStop(t);
+    await pass(t, 5);
+    leaveApp(t);
+    await expectLocksAfterTheIdleTime(t);
+    cameraBusy!.complete();
+    await end(t);
+  });
+
+  testWidgets('nor once the camera was closed', (t) async {
+    await filmAndStop(t);
+    await pass(t, 5);
+    await t.tap(find.byKey(const Key('camera-close')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CameraScreen), findsNothing);
+    await expectLocksAfterTheIdleTime(t);
+    cameraBusy!.complete();
+    await end(t);
+  });
+
+  test('that lasts longer than the phone allows itself for it', () {
+    int number(String file, String pattern) {
+      final code = File('android/app/src/main/kotlin/com/videotrimmer/local/$file.kt').readAsStringSync();
+      return int.parse(RegExp(pattern).allMatches(code).single.group(1)!.replaceAll('_', ''));
+    }
+
+    final lastPhoto = number('VaultCamera', r'const val LAST_SHOT_MS = ([\d_]+)L');
+    final encoders = number('SoundFeed', r'const val ALL_MS = ([\d_]+)L');
+    final storage = number('VideoRecorder', r'join\(EndLimit\.ALL_MS \+ ([\d_]+)\)');
+    final picture = 1000 * number('VaultCamera', r'''await\((\d+), TimeUnit\.SECONDS\)\) \{ "the camera session didn't start" \}''');
+    expect(CameraScreen.finishing.inMilliseconds, greaterThan(lastPhoto + encoders + storage + picture));
+  });
 
   // ─── Left, and the phone asleep ────────────────────────────
 

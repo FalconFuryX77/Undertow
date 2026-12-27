@@ -52,6 +52,15 @@ enum _Shot { photo, video }
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key});
 
+  /// A video that was stopped is still use of the vault while it is being
+  /// finished, but no longer than this: a camera that hangs can't hold the
+  /// vault open. A little over what the phone's side allows itself: 1.5 s for
+  /// a last photo (LAST_SHOT_MS, VaultCamera.kt), 15 + 25 s for the file
+  /// (VideoRecorder.stop) and 10 s until the camera shows its picture again
+  /// (VaultCamera.startSession). A camera that hangs may be tried several
+  /// times there; that isn't waited for, the file is finished by then.
+  static const finishing = Duration(seconds: 60);
+
   @override
   State<CameraScreen> createState() => _CameraScreenState();
 }
@@ -662,6 +671,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     if (!_recording || _stopping) return;
     setState(() => _stopping = true);
     _tick?.cancel();
+    // (Nothing is drawn anew: the time shown stands still.)
+    _tick = Timer.periodic(const Duration(seconds: 1), (t) {
+      _unlock.onOngoingUse();
+      if (t.tick >= CameraScreen.finishing.inSeconds) t.cancel();
+    });
     final replacing = _goesOn && _wasFull ? _overwriting : null;
     final ({String id, List<String> ids, Duration duration, Duration stalled, Duration soundMissing, String? error})? r;
     try {
@@ -670,6 +684,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       _say(Tx.theVideoWasnTMovedIn, error: true);
       return;
     } finally {
+      _tick?.cancel();
       unawaited(SecurityChannelService.setKeepScreenOn(false));
       _buzz(const [0, 60, 120, 60]);
       if (mounted) {
