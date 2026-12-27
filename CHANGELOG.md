@@ -206,7 +206,8 @@ The new screen:
 - Can be switched on: a video begins five seconds before it was started (two
   at the best level). **security** The camera and the microphone then run from
   the moment the camera opens; those seconds are kept in memory only, and
-  thrown away unless a video is started.
+  thrown away unless a video is started. When the app is left they are no
+  longer kept until it is back, also if that is during a video.
 - A buzz when a video starts and ends, which can be switched off.
 - Can be switched on, and off again, with the vault's PIN: when the vault and
   the phone are both full, a recording goes on and replaces the oldest ones

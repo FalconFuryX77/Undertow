@@ -146,7 +146,20 @@ void main() {
   Completer<void>? photoComes;
   late List<Map<Object?, Object?>> kept;
   late int keysMade;
-  var early = false;
+
+  /// The seconds before a video, as on the phone's side (VaultCamera.kt):
+  /// whether it keeps them ([early]), how often it began to, and what it was
+  /// told last. By that it goes after a video too, by itself. It does one
+  /// thing at a time: what it is told meanwhile waits.
+  var early = false, wanted = false, filming = false, begun = 0;
+  Future<void>? busy;
+
+  /// Holds back what it answers about them, until it is completed.
+  Completer<void>? says;
+
+  /// Android has taken the camera away. And why no video begins, or ends.
+  var taken = false;
+  Object? startFails, stopFails;
   Map<String, Object?> status = const {};
 
   /// What else is said of the video that ends next, and its files.
@@ -193,7 +206,11 @@ void main() {
     photoComes = null;
     kept = [];
     keysMade = 0;
-    early = false;
+    early = wanted = filming = taken = false;
+    begun = 0;
+    busy = null;
+    says = null;
+    startFails = stopFails = null;
     status = const {};
     videoIds = const ['v1'];
     ends = const {};
@@ -225,12 +242,18 @@ void main() {
         'standard': level(1920, 1080, 30, _mb),
       },
     };
+    void keepThem() {
+      if (wanted && !early && !taken) begun++;
+      early = wanted && !taken;
+    }
+
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/camera'), (call) async {
       calls.add(call);
       switch (call.method) {
         case 'open':
           final a = call.arguments as Map;
           await opening?.future;
+          early = wanted = false;
           return {
             'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': a['front'], //
             ...offers,
@@ -244,21 +267,32 @@ void main() {
         case 'videoPhoto':
           return photoDuring;
         case 'startVideo':
-          await starting?.future;
+          await (busy = starting?.future);
+          final before = early;
+          early = false;
+          if (startFails case final why?) throw PlatformException(code: 'camera', message: '$why');
+          filming = true;
           return {
             'id': 'v1', 'audio': (call.arguments as Map)['audio'], 'photo': photoDuring, //
-            if (early) 'beforeMs': 5300,
+            if (before) 'beforeMs': 5300,
           };
         case 'early':
-          early = (call.arguments as Map)['on'] == true;
+          await busy;
+          wanted = (call.arguments as Map)['on'] == true;
+          if (!filming) keepThem();
           continue status;
         status:
         case 'earlyStatus':
-          return {'on': early && earlyOff == null, 'keepsMs': 5000, 'sound': true, 'off': earlyOff};
+          final now = {'on': early && earlyOff == null, 'keepsMs': 5000, 'sound': true, 'off': earlyOff};
+          await says?.future;
+          return now;
         case 'videoStatus':
           return {'recording': true, 'secondsLeft': 36000, 'bytes': 0, 'rate': _mb, 'part': 1, ...status};
         case 'stopVideo':
-          await stopping?.future;
+          await (busy = stopping?.future);
+          filming = false;
+          if (stopFails case final why?) throw PlatformException(code: 'camera', message: '$why');
+          keepThem();
           return {'id': videoIds.first, 'ids': videoIds, 'durationMs': 5000, ...ends};
         case 'flash':
           return (call.arguments as Map)['mode'];
@@ -1191,6 +1225,232 @@ void main() {
       expect(early, isTrue);
       await done(t);
     });
+
+    /// What was asked about them from call [n] on.
+    List<String> askedSince(int n) => [
+          for (final c in calls.skip(n))
+            if (c.method.startsWith('early')) c.method == 'early' ? 'early ${(c.arguments as Map)['on']}' : c.method,
+        ];
+
+    /// How a video ends: with Stop, or by itself; and what comes of it.
+    final waysToEnd = <String, ({bool stop, void Function() how})>{
+      'Stop': (stop: true, how: () {}),
+      'Stop, with something gone wrong': (stop: true, how: () => ends = const {'error': 'the encoder stopped'}),
+      'Stop, and the camera fails': (stop: true, how: () => stopFails = 'no answer'),
+      'the phone is full': (
+        stop: false,
+        how: () {
+          status = const {'ended': 'storage almost full'};
+          ends = const {'error': 'storage almost full'};
+        },
+      ),
+      'the camera was taken away': (
+        stop: false,
+        how: () {
+          taken = true;
+          status = const {'ended': 'the camera was taken away'};
+          ends = const {'error': 'the camera was taken away'};
+        },
+      ),
+    };
+    for (final MapEntry(key: what, value: (:stop, :how)) in waysToEnd.entries) {
+      Future<void> pressStop(WidgetTester t) async {
+        await t.pump(CameraButton.afterStart);
+        stopping = Completer();
+        await t.tap(key('camera-stop'));
+        await t.pump();
+        expect(count('stopVideo'), 1);
+      }
+
+      testWidgets('a video ends with the app left ($what): they are not kept again until it is back', (t) async {
+        await show(t, choices: before);
+        await record(t);
+        if (stop) await pressStop(t);
+        final n = calls.length, b = begun;
+        leaveApp(t);
+        await settle(t);
+        how();
+        stop ? stopping!.complete() : await t.pump(const Duration(seconds: 1));
+        await settle(t);
+        expect((count('stopVideo'), filming), (1, false));
+        await t.pump(const Duration(seconds: 10));
+        await settle(t);
+        expect(askedSince(n), ['early false'], reason: 'said as the app was left, and nothing after it');
+        expect((wanted, early), (false, false));
+        if (!stop) expect(begun, b, reason: 'not for a moment either');
+        returnToApp(t);
+        await settle(t);
+        expect(askedSince(n), ['early false', 'early true']);
+        expect(early, !taken);
+        await done(t);
+      });
+
+      testWidgets('a video ends with the app in front ($what): they are kept as before, and nobody is told to', (t) async {
+        await show(t, choices: before);
+        await record(t);
+        if (stop) await pressStop(t);
+        final n = calls.length;
+        how();
+        stop ? stopping!.complete() : await t.pump(const Duration(seconds: 1));
+        await settle(t);
+        expect((count('stopVideo'), filming), (1, false));
+        expect(askedSince(n), ['earlyStatus']);
+        expect(wanted, isTrue);
+        expect(early, !taken && stopFails == null);
+        expect(there('camera-before-on'), early);
+        await done(t);
+      });
+    }
+
+    testWidgets('left during a video and back before it ends: they are kept after it', (t) async {
+      await show(t, choices: before);
+      await record(t);
+      final n = calls.length;
+      leaveApp(t);
+      await settle(t);
+      returnToApp(t);
+      await settle(t);
+      expect(there('camera-before-on'), isFalse, reason: 'it records');
+      expect(filming, isTrue);
+      await stop(t);
+      expect(askedSince(n), ['early false', 'early true', 'earlyStatus']);
+      expect((early, there('camera-before-on')), (true, true));
+      await done(t);
+    });
+
+    // The phone's answer that it keeps them comes only when the app has been
+    // left since it was asked for.
+    final lateAnswers = <String, Future<void> Function(WidgetTester t)>{
+      'the camera has opened': (t) async {
+        says = Completer();
+        await show(t, choices: before);
+      },
+      'the app came back': (t) async {
+        await show(t, choices: before);
+        leaveApp(t);
+        await settle(t);
+        says = Completer();
+        returnToApp(t);
+      },
+      'a video has ended': (t) async {
+        await show(t, choices: before);
+        await record(t);
+        says = Completer();
+        await stop(t);
+      },
+    };
+    for (final MapEntry(key: what, value: ask) in lateAnswers.entries) {
+      testWidgets('$what, and the app is left before the phone says that it keeps them: it does not', (t) async {
+        await ask(t);
+        await settle(t);
+        expect((early, there('camera-before-on')), (true, false), reason: 'it does, and has not said so');
+        final n = calls.length;
+        leaveApp(t);
+        await settle(t);
+        says!.complete();
+        says = null;
+        await settle(t);
+        await t.pump(const Duration(seconds: 10));
+        await settle(t);
+        expect(askedSince(n), ['early false']);
+        expect(early, isFalse);
+        returnToApp(t);
+        await settle(t);
+        expect((early, there('camera-before-on')), (true, true));
+        await done(t);
+      });
+    }
+
+    testWidgets('no video begins for want of storage, the app left meanwhile: they are not kept', (t) async {
+      await show(t, choices: before);
+      vault
+        ..looks = 0
+        ..looking = Completer();
+      await t.tap(key('camera-video'));
+      await until(t, () => vault.looks > 0, 'it is being looked at');
+      final n = calls.length;
+      leaveApp(t);
+      await settle(t);
+      vault
+        ..phone = 0
+        ..looking!.complete();
+      await settle(t);
+      expect(count('startVideo'), 0);
+      expect(askedSince(n), ['early false']);
+      expect(early, isFalse);
+      returnToApp(t);
+      await settle(t);
+      expect(early, isTrue);
+      await done(t);
+    });
+
+    testWidgets('the camera begins no video, the app left meanwhile: they are not kept', (t) async {
+      await show(t, choices: before);
+      starting = Completer();
+      startFails = 'no answer';
+      await t.tap(key('camera-video'));
+      await until(t, () => count('startVideo') == 1, 'it is asked to');
+      final n = calls.length;
+      leaveApp(t);
+      await settle(t);
+      starting!.complete();
+      await settle(t);
+      expect(askedSince(n), ['early false']);
+      expect((filming, wanted, early), (false, false, false));
+      returnToApp(t);
+      await settle(t);
+      expect(early, isTrue);
+      await done(t);
+    });
+
+    testWidgets('switched off just as a video begins: they are not kept after it', (t) async {
+      await show(t, choices: before);
+      await settings(t);
+      await t.ensureVisible(key('camera-before'));
+      await t.pump();
+      await t.tap(key('camera-before')); // still being saved as the video begins
+      await t.pump();
+      await t.tap(key('camera-panel-done'));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(wanted, isTrue);
+      await t.tap(key('camera-video'));
+      await until(t, () => there('camera-timer'), 'it records');
+      await stop(t);
+      expect(CameraChoices.of(service.session!).secondsBefore, isFalse);
+      expect((wanted, early), (false, false));
+      await done(t);
+    });
+
+    for (final anew in [false, true]) {
+      testWidgets('a video pressed for before the camera was ready${anew ? ', opened anew' : ''}: they are kept after it', (t) async {
+        if (anew) {
+          await show(t, choices: before);
+          await settings(t);
+        } else {
+          await unlocked(t);
+          await t.runAsync(() => before.save(service.session!));
+          await app(t);
+        }
+        opening = Completer();
+        final n = count('open');
+        if (anew) {
+          await choose(t, 'camera-video-high');
+          await choose(t, 'camera-panel-done');
+        } else {
+          unawaited(pushVaultScreen(const CameraScreen()));
+        }
+        await until(t, () => count('open') == n + 1, 'it is opening');
+        await t.pump(const Duration(milliseconds: 500));
+        await t.tap(key('camera-video'));
+        opening!.complete();
+        await until(t, () => there('camera-timer'), 'it records');
+        expect(there('camera-before-on'), isFalse);
+        await stop(t);
+        expect((early, there('camera-before-on')), (true, true));
+        await done(t);
+      });
+    }
   });
 
   // A lock takes the vault's screens off the navigator at once, but this one

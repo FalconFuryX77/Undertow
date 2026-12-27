@@ -132,6 +132,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   SecondsBefore _before = const SecondsBefore();
   Timer? _beforeCheck;
 
+  /// What the phone's side was last told about them. It goes by that,
+  /// whatever it still answers to earlier questions: after a video, or a
+  /// photo, it begins to keep them again by itself. A new opening of the
+  /// camera forgets it.
+  bool _beforeTold = false;
+
   bool _panel = false;
   bool _dark = false;
   bool _darkHint = false;
@@ -260,6 +266,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     var ready = false, atOnce = false;
     pressed = null;
     final openedIn = _session;
+    _beforeTold = false;
     setState(() {
       _held = _focused = null;
       _light = false;
@@ -345,11 +352,14 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   // ─── The seconds before ──────────────────────────────────────────
 
   /// Keeps them if the vault's owner wants it, the vault is open and the app
-  /// is in front. Otherwise they are switched off, also after a lock.
+  /// is in front. Otherwise they are switched off, also after a lock. Said at
+  /// once, also while a video begins, runs or is being finished: it is for
+  /// what comes after it, and the app may not run any more by then.
   Future<void> _keepBefore() async {
-    if (_camera == null || _opening != null || _recording || _starting || !mounted) return;
+    if (_camera == null || _opening != null || !mounted) return;
     final want = _choices.secondsBefore && _unlocked && WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
-    if (want == _before.on && _before.off == null) return;
+    if (want == _beforeTold && (_recording || _starting || want == _before.on && _before.off == null)) return;
+    _beforeTold = want;
     await _askBefore(() => VaultCamera.secondsBefore(want));
   }
 
@@ -669,8 +679,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           _left = null;
         });
         unawaited(_showRoom());
-        // The camera has begun to keep the next ones by itself.
-        if (_choices.secondsBefore) unawaited(_askBefore(VaultCamera.secondsBeforeStatus));
+        // The camera has begun to keep the next ones by itself, if it was
+        // last told to.
+        if (_beforeTold) unawaited(_askBefore(VaultCamera.secondsBeforeStatus));
       }
     }
     // The next one can begin while this one moves in.

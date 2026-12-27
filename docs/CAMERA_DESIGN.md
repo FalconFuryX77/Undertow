@@ -387,6 +387,8 @@ started, two at Best.
 - What is encoded is only in memory, and so is sound that waits for its
   encoder. What is older is overwritten with zeros and let go of; all of it is
   when the camera closes or the app is no longer in front. No file exists before a video is started.
+- After a video the camera keeps the next ones by itself. If the app is left
+  before the video has ended, the camera is told at once not to.
 - Encoded pictures depend on the ones before them, so what is kept begins at
   one that stands on its own. They come every second: up to a second more is
   kept than said.
