@@ -12,6 +12,7 @@ import '../vault/vault_container.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
 import 'fetch_dialog.dart';
+import 'pin_dialogs.dart';
 
 /// Picks where an export goes (Android's "save as"); null if cancelled.
 /// Replaced in device tests, which can't drive the system picker.
@@ -65,6 +66,8 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
     ),
   );
   if (ok != true || !context.mounted) return;
+  final leave = await mayExport(context);
+  if (leave == null || !context.mounted) return;
   final provider = context.read<VaultProvider>();
   // How it went is for this vault's eyes: after a lock, the cover is on the
   // screen, or by then another vault.
@@ -78,7 +81,7 @@ Future<void> exportWithConfirmation(BuildContext context, VaultItem item) async 
       );
   if (location == null) return;
   try {
-    if (await provider.exportFile(item, exportSinkFor(location), location: location)) {
+    if (await provider.exportFile(item, exportSinkFor(location), leave, location: location)) {
       say(const SnackBar(
         key: Key('export-done'),
         content: Text('Exported. Settings, What I exported, lists it.'),

@@ -21,6 +21,8 @@ const onceAVisit = {
   'attachShells', 'setPieceFill', // where the vault lies on the phone
   'dismissAlarm', // that something is wrong with the backup
   'rollbackSeen', // that an older copy of the vault was put back
+  'setAsks', // whether an export asks for the PIN
+  'setReplacing', // whether a recording may take the place of the oldest
 };
 
 /// Asked for every time, however lately it was typed.
@@ -45,10 +47,18 @@ const notAsked = {
   'getAutoLockOnSwitch', 'getInactivityTimeout', 'findTor', 'pickDestination', 'progress', 'icon', 'state', //
   'read', 'eraseSettings', 'eraseOptionX', //
   'dispose', 'wipe', 'clear', // the screen's own things
+  'take', // the leave for one export: nothing is changed
+};
+
+/// Not asked for on the camera's screen, which has settings of its own.
+const notAskedByTheCamera = {
+  'setCameraQuality', 'save', // how it films: nothing that is there is lost by it
+  'onOngoingUse', 'setKeepScreenOn', 'setPreferredOrientations', 'removeObserver', // no settings
+  'open', 'close', // the camera, not the vault
 };
 
 /// The screens the settings are on.
-const settingsScreens = ['settings', 'backup', 'cover_choices', 'storage'];
+const settingsScreens = ['settings', 'backup', 'cover_choices', 'storage', 'camera'];
 
 /// Where a setting may change without the PIN, and why.
 const elsewhere = {
@@ -60,10 +70,12 @@ const keepers = [
   'lib/sync/vault_sync.dart',
   'lib/sync/auto_backup.dart',
   'lib/services/auth_service.dart',
+  'lib/services/export_pin.dart',
   'lib/services/vault_service.dart',
   'lib/services/vault_mover.dart',
   'lib/services/security_channel_service.dart',
   'lib/providers/unlock_provider.dart',
+  'lib/recorder/overwrite.dart',
   'lib/cover/cover_settings.dart',
   'lib/cover/skins.dart',
   'lib/vault/vault_container.dart',
@@ -181,6 +193,7 @@ void main() {
       for (final m in calls.allMatches(read('lib/screens/${name}_screen.dart'))) {
         final n = m[1]!;
         if (!kept.contains(n) && !changes.hasMatch(n)) continue;
+        if (name == 'camera' && notAskedByTheCamera.contains(n)) continue;
         if (!{...onceAVisit, ...everyTime, ...notAsked}.contains(n)) undecided.add('$name: $n');
       }
     }

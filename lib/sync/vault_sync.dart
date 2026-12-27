@@ -10,9 +10,12 @@ import 'package:sync_core/sync_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/vault_item.dart';
+import '../recorder/overwrite.dart';
 import '../services/export_store.dart';
+import '../vault/crypto_primitives.dart' show TamperedDataException;
 import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
+import 'auto_backup.dart';
 import 'keep_less.dart';
 import 'outbox.dart';
 import 'previews.dart';
@@ -395,6 +398,8 @@ class BackupAlarm {
   /// when Tor was turned on.
   /// `unserved`: the server said it held a piece of a file as this phone
   /// sealed it, and then did not hand it over as that.
+  /// `gave-way`: the same, of an item that left the phone on the server's
+  /// word when everything was full ([Overwrite]).
   /// `changed`: a file whose original was released from this phone was
   /// changed or deleted in the backup by another phone.
   /// `revoked`, `restricted` (Stage 4d): the backup account no longer lets
@@ -413,6 +418,7 @@ class BackupAlarm {
             'kept trying, and sends only to the real server.',
         final k when k == Tx.orbot => orbotMessage,
         'unserved' => Tx.theBackupServerSaidItHeld(count, count == 1 ? 'piece' : 'pieces', count == 1 ? 'it' : 'them', count == 1 ? 'it' : 'them'),
+        'gave-way' => Tx.theBackupDidNotKeep(count, count == 1 ? 'recording' : 'recordings', count == 1 ? 'it' : 'them', count == 1 ? 'It is' : 'They are'),
         'revoked' => revokedMessage,
         'restricted' => restrictedMessage,
         'order-refused' => Tx.theBackupServerHandedThisPhone,
@@ -517,7 +523,7 @@ class _NoTorClient extends http.BaseClient {
 /// The account, device key and progress journal live inside the vault's
 /// encrypted index, so they exist only while that vault is unlocked, and a
 /// decoy vault knows nothing about the real vault's backup.
-class VaultSync {
+class VaultSync implements BackupOfItems {
   static const String _configKey = 'sync.config';
   static const String _lastKey = 'sync.last';
   static const String _previewsKey = 'sync.previews';
@@ -657,7 +663,7 @@ class VaultSync {
 
   /// The alarms that say something about what the server holds or shows:
   /// each sets the hold, and while one stands nothing is released.
-  static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed'};
+  static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed', 'gave-way'};
 
   /// Whether a release may go ahead now, checked before every item.
   bool _mayRelease(VaultSession s) =>
@@ -718,7 +724,12 @@ class VaultSync {
           case MetaOnlyRefusal.moved:
             changed.add(e.item.id); // another phone replaced or deleted it
           case MetaOnlyRefusal.piecesMissing:
-            await _raise(s, 'unserved', 1); // the server lost what it held
+            // the server lost what it held
+            if (Overwrite.there(s, e.item.id) == null) {
+              await _raise(s, 'unserved', 1);
+            } else if (await Overwrite.notWhole(s, e.item.id, DateTime.now())) {
+              await _raise(s, 'gave-way', 1);
+            }
           case MetaOnlyRefusal.notCommitted:
             break; // nothing to build on yet: a later backup
         }
@@ -750,8 +761,14 @@ class VaultSync {
     // 3.
     for (final e in s.entries.where((e) => e.isReleased && e.item.isFavorite && !sealedIds.contains(e.item.id)).toList()) {
       if (!s.isOpen) break;
-      await _fetchBackWith(s, engine, keys, e.item.id);
-      fetched++;
+      final there = Overwrite.there(s, e.item.id);
+      if (there?.failed != null) continue; // only when asked for again
+      try {
+        await _fetchBackWith(s, engine, keys, e.item.id);
+        fetched++;
+      } catch (x) {
+        if (there == null || !s.isOpen || !_notHandedOver(x)) rethrow;
+      }
     }
     // 4.
     var released = 0, bytes = 0;
@@ -833,7 +850,9 @@ class VaultSync {
   /// [withPreview], for media), and its title, tags and thumbnail cleared
   /// in the vault and in the sync journal (which keeps every item's
   /// details otherwise). A refused release changes nothing.
-  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys, {required bool withPreview}) async {
+  /// [extras]: see [VaultSession.release].
+  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys,
+      {required bool withPreview, Map<String, Object?> Function()? extras}) async {
     final id = e.item.id;
     Preview? p;
     if (withPreview && previews.wants(e)) {
@@ -863,6 +882,7 @@ class VaultSync {
           ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
           macKey: keys.id,
           preview: kept,
+          extras: extras,
         );
       } on ReleaseRefusedException {
         return;
@@ -890,6 +910,198 @@ class VaultSync {
       if (job is Map) job['meta'] = {Tx.sealed2: true};
     }
     await journal.save(j);
+  }
+
+  // ─── When everything is full (recorder/overwrite.dart) ────────
+
+  /// How long the server is waited for in all, each time something has to
+  /// give way: a video may be running that needs the room.
+  Duration askFor = const Duration(seconds: 10);
+  Duration _asked = Duration.zero;
+
+  @override
+  Future<Elsewhere Function(IndexEntry e)> look(VaultSession s) {
+    _asked = Duration.zero;
+    return _noted(s);
+  }
+
+  /// By this phone's own notes. Only what the backup had whole, as it is
+  /// now; what is half sent, renamed since, still in the queue or of a
+  /// backup that isn't trusted just now can't be told.
+  Future<Elsewhere Function(IndexEntry e)> _noted(VaultSession s) async {
+    if (!status(s).isConnected) return (_) => Elsewhere.never;
+    final j = await VaultJournalStore(s).load();
+    final jobs = (j['jobs'] as Map?) ?? const {};
+    final settling = {...((j['qpieces'] as Map?) ?? const {}).keys, ...((j['qdel'] as Map?) ?? const {}).keys};
+    final keep = keepSettings(s);
+    // The hold after an alarm ends when "Keep on this phone" is chosen
+    // again: with nothing chosen there, the alarm alone counts.
+    final trusted = !(keep.hold && keep.mode != KeepMode.everything) &&
+        !SealedSettings.needsStartOver(s) &&
+        !startOverPending(s) &&
+        !_refused(s) &&
+        !alarms(s).any((a) => holdKinds.contains(a.kind));
+    return (e) {
+      final job = jobs[e.item.id];
+      if (job is! Map) return Elsewhere.never;
+      final whole = trusted &&
+          job['state'] == 'committed' &&
+          job['queued'] != true &&
+          job['manifest'] is String &&
+          DateTime.tryParse('${job['at']}') != null &&
+          !settling.contains(e.item.id) &&
+          jsonEncode(job['meta']) == jsonEncode(_metaFor(e));
+      return whole ? Elsewhere.had : Elsewhere.unsure;
+    };
+  }
+
+  /// Whether the backup account lets this phone in no longer, or only to
+  /// finish sending (Stage 4d): it could fetch nothing back from there. The
+  /// phone hears of it once, and that stays true after the alarm was read.
+  static bool _refused(VaultSession s) {
+    final c = _locked(s), all = alarms(s);
+    return _refusedKinds.any((k) => c['seen.$k'] == true || all.any((a) => a.kind == k));
+  }
+
+  static const Set<String> _refusedKinds = {'revoked', 'restricted'};
+
+  /// Another account, or none, says nothing of that one. True if there was
+  /// something to forget.
+  static bool _forgetRefused(Map<String, dynamic> c) {
+    final had = c.length;
+    c.removeWhere((k, _) => _refusedKinds.any((r) => k == 'seen.$r'));
+    return c.length < had;
+  }
+
+  @override
+  Future<There> ask(VaultSession s, IndexEntry e) async {
+    final (proof, sent) = await _provenBy(s, e);
+    return switch (await _hasNow(s, e.item.id, proof)) {
+      true => There(DateTime.now(), asked: true),
+      null => There(sent, asked: false),
+      false => throw StateError('no longer there'),
+    };
+  }
+
+  /// What the phone noted when the backup had all of [e], and when.
+  Future<(ReleaseProof, DateTime)> _provenBy(VaultSession s, IndexEntry e) async {
+    if ((await _noted(s))(e) != Elsewhere.had) throw StateError('not whole there');
+    final job = ((await VaultJournalStore(s).load())['jobs'] as Map)[e.item.id] as Map;
+    return (
+      ReleaseProof(job['manifest'] as String, job['version'] as String, job['mac'] as String, (job['size'] as num).toInt()),
+      DateTime.parse(job['at'] as String).toLocal(),
+    );
+  }
+
+  @override
+  Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note) async {
+    final id = e.item.id;
+    final (proof, _) = await _provenBy(s, e);
+    final keys = await _identity(s).keys();
+    if (SealedSettings.isOn(s)) {
+      // It changes the journal, which a running backup is writing.
+      if ((_operations[s] ?? 0) > 0) throw StateError('busy');
+      await _releaseSealed(s, e, proof, keys, withPreview: false, extras: () => note(SealedSettings.placeholderTitle));
+      if (s.entryById(id)?.isReleased != true) throw StateError('not released');
+      return;
+    }
+    // A small copy of a photo is made at once. One of a video takes the
+    // phone's encoder, which may be at work for the new one: none is kept.
+    Preview? p;
+    if (e.item.mimeType.startsWith('image/') && previews.wants(e)) {
+      try {
+        p = await previews.make(s, e);
+      } catch (_) {
+        if (!s.isOpen) rethrow;
+      }
+    }
+    try {
+      KeptCopy? kept;
+      if (p case final p?) {
+        var at = 0;
+        kept = KeptCopy(p.length, p.mime, (max) async {
+          final n = max < p.length - at ? max : p.length - at;
+          if (n <= 0) return Uint8List(0);
+          final b = await p.source.readRange(at, n);
+          at += b.length;
+          return b;
+        });
+      }
+      Future<void> leave(KeptCopy? copy) => s.release(
+            id,
+            ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
+            macKey: keys.id,
+            preview: copy,
+            extras: () => note(e.item.title),
+          );
+      try {
+        await leave(kept);
+      } catch (e) {
+        if (kept == null || !s.isOpen || (e is! NeedsMoreShellsException && !phoneIsFull(e))) rethrow;
+        // Not even the small copy fits. Without one, rather than that
+        // something the backup hasn't got is lost in its stead.
+        await leave(null);
+      }
+    } finally {
+      await p?.close();
+    }
+  }
+
+  /// Whether the backup has all of [proof], asked now: its history is
+  /// checked, that version is the only current one, its manifest says the
+  /// same, and the server says it holds every piece. (Less than
+  /// [SyncEngine.verifyForRelease], which reads the whole file again: so
+  /// nowhere is this called checked, see [There].)
+  /// Null: it couldn't be asked, for want of a connection or of time, or
+  /// because another backup operation is running; nor is it asked if the
+  /// vault is only backed up by hand.
+  Future<bool?> _hasNow(VaultSession s, String id, ReleaseProof proof) async {
+    final left = askFor - _asked;
+    if (left <= Duration.zero || !AutoBackup.isEnabled(s) || (_operations[s] ?? 0) > 0) return null;
+    final clock = Stopwatch()..start();
+    final api = _api(_server(s), tor: usesTor(s), timeout: left);
+    try {
+      return await _untilLocked(s, api, () => _exclusive(s, () async {
+            await _prepareTor(s);
+            final engine = await _engine(api, _identity(s), s);
+            final now = await engine.currentReleaseProof(id, proof);
+            if (now == null || now.version != proof.version) return false;
+            final m = await engine.manifestOf(proof.manifestId);
+            if (m.size != proof.size || m.mac != proof.mac) return false;
+            return (await api.missing([for (final p in m.pieces) p.$1])).isEmpty;
+          })).timeout(left);
+    } catch (e) {
+      if (!s.isOpen) rethrow;
+      // No connection: then what it had when last heard from counts. With
+      // anything else (it refuses this phone, its history doesn't fit, its
+      // certificate is another one) nothing is left to it.
+      return e is TimeoutException || isTransient(e) ? null : false;
+    } finally {
+      api.close();
+      _asked += clock.elapsed;
+    }
+  }
+
+  /// Versions before this one didn't note an item's manifest, without which
+  /// it can't be left in the backup ([look]). Filled in by the first backup
+  /// with a connection after the vault was set to replacing.
+  Future<void> _noteManifests(VaultSession s, SyncEngine engine, VaultJournalStore journal) async {
+    if (!Overwrite.isOn(s)) return;
+    bool lacks(Object? job) => job is Map && job['state'] == 'committed' && job['manifest'] is! String;
+    if (!(((await journal.load())['jobs'] as Map?) ?? const {}).values.any(lacks)) return;
+    final history = await engine.history();
+    final j = await journal.load();
+    var found = false;
+    ((j['jobs'] as Map?) ?? const {}).forEach((id, job) {
+      if (!lacks(job)) return;
+      for (final v in history[id] ?? const <BackupVersion>[]) {
+        if (v.version != (job as Map)['version']) continue;
+        job['manifest'] = v.manifestId;
+        job['at'] = DateTime.now().toUtc().toIso8601String();
+        found = true;
+      }
+    });
+    if (found) await journal.save(j);
   }
 
   /// Brings released item [id]'s original back from the backup into the
@@ -928,14 +1140,17 @@ class VaultSync {
     } on ApiClosedException {
       throw const FetchCancelled();
     } on IntegrityException catch (e) {
+      if (_gaveWay(session, id)) throw SyncSetupException(Tx.thereNotHandedOver, e); // noted where it was found
       await _raise(session, 'unserved', 1);
       throw SyncSetupException(BackupAlarm('unserved', 1, DateTime.now()).message, e);
     } catch (e) {
+      if (_notHandedOver(e) && _gaveWay(session, id)) throw SyncSetupException(Tx.thereNotHandedOver, e);
       if (e is PinMismatchException) await _raise(session, 'pin', 1);
       final cert = _certificateProblem(e);
       if (cert != null) throw cert;
       if (_isNetworkError(e) || (e is ApiException && isTransient(e))) {
-        throw SyncSetupException(Tx.onlyThePreviewIsOnThis, e);
+        final nothingHere = session.isOpen && session.entryById(id)?.released?.previewKey == null;
+        throw SyncSetupException(nothingHere ? Tx.thereNotReached : Tx.onlyThePreviewIsOnThis, e);
       }
       rethrow;
     } finally {
@@ -955,6 +1170,11 @@ class VaultSync {
     onProgress?.call(ids.length, ids.length);
     return ids.length;
   }
+
+  /// A piece that isn't there, or isn't what was sent.
+  static bool _notHandedOver(Object e) =>
+      e is IntegrityException || e is TamperedDataException || (e is ApiException && e.status == 404);
+  static bool _gaveWay(VaultSession s, String id) => s.isOpen && Overwrite.there(s, id) != null;
 
   Future<void> _fetchBackWith(
     VaultSession s,
@@ -981,6 +1201,11 @@ class VaultSync {
 
     try {
       await s.rematerialize(id, length: rl.size, read: read, macKey: keys.id, onProgress: onProgress);
+    } catch (e) {
+      // It gave way on the backup's word alone: then the item says that the
+      // backup didn't keep it, and so does an alarm.
+      if (s.isOpen && _notHandedOver(e) && await Overwrite.notWhole(s, id, DateTime.now())) await _raise(s, 'gave-way', 1);
+      rethrow;
     } finally {
       await it.cancel();
     }
@@ -988,7 +1213,10 @@ class VaultSync {
     final now = DateTime.now();
     fetchedAt.removeWhere((_, v) => now.difference(DateTime.tryParse(v as String? ?? '') ?? now) > const Duration(days: KeepSettings.fetchedDays));
     fetchedAt[id] = now.toIso8601String();
-    await s.putExtra(KeepSettings.fetchedKey, fetchedAt);
+    await s.changeExtras(() => {
+          KeepSettings.fetchedKey: fetchedAt,
+          if (s.extras.containsKey(Overwrite.thereKey)) Overwrite.thereKey: Overwrite.withThere(s, id, null),
+        });
   }
 
   // ── Alarms ──
@@ -1227,8 +1455,15 @@ class VaultSync {
     final previous = _queue[s] ?? Future<void>.value();
     final done = Completer<void>();
     _queue[s] = done.future;
-    return previous.then((_) => op()).whenComplete(done.complete);
+    _operations[s] = (_operations[s] ?? 0) + 1;
+    return previous.then((_) => op()).whenComplete(() {
+      _operations[s] = _operations[s]! - 1;
+      done.complete();
+    });
   }
+
+  /// How many of them run or wait.
+  static final Expando<int> _operations = Expando();
 
   /// Runs [op], which brings something from the server into the vault. The
   /// vault can't finish closing while a write of its own waits for the
@@ -2237,6 +2472,7 @@ class VaultSync {
         c
           ..remove('arm')
           ..remove('revoke');
+        _forgetRefused(c);
         await session.putExtra(_lockedKey, c.isEmpty ? null : c);
         // The new account needs the server's invite code, if it asks for
         // one: the one given, or the one kept when this vault connected.
@@ -2416,8 +2652,8 @@ class VaultSync {
         ..remove('listenUntil')
         ..remove('listenUnsupported')
         ..remove('upload');
-      await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     }
+    if (_forgetRefused(c) || hadQueue) await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     await session.putExtra(VaultJournalStore.key, null);
     await session.putExtra(_lastKey, null);
     await session.putExtra(_configKey, null);
@@ -2507,6 +2743,7 @@ class VaultSync {
         if (!isTransient(e)) rethrow; // tried again at the next backup
       }
       final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
+      await _noteManifests(session, engine, journal);
       ({int released, int bytes, int fetched}) kept = (released: 0, bytes: 0, fetched: 0);
       try {
         kept = await _untilLocked(session, api, () => _keepLess(session, engine, keys));
@@ -2590,8 +2827,11 @@ class VaultSync {
     // Items that were backed up before but are gone from the vault now.
     // Done first: when the account is full, uploads fail, and a deletion
     // should still get through.
+    // But not what gave way to new recordings when everything was full
+    // ([Overwrite]): its owner didn't delete it, and what the backup has of
+    // it stays there.
     final current = {
-      for (final e in entries) ...[e.item.id, previewId(e.item.id)],
+      for (final id in [for (final e in entries) e.item.id, ...Overwrite.gone(session)]) ...[id, previewId(id)],
     };
     final j = await journal.load();
     final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();

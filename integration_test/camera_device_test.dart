@@ -109,16 +109,16 @@ void main() {
       return f.evaluate().isEmpty ? '' : (t.widget<Text>(f).data ?? '');
     }
 
-    /// Video mode, once its camera is open. Until then the screen still shows
-    /// the preview for photos: what tells them apart is its shape, 4:3 for
-    /// photos.
-    Future<void> videoMode() async {
-      double shape() => t
-          .widget<AspectRatio>(find.ancestor(of: find.byType(Texture), matching: find.byType(AspectRatio)).first)
-          .aspectRatio;
-      final photos = shape();
-      await t.tap(find.byKey(const Key('camera-mode-video')));
-      await waitFor(() => find.byType(Texture).evaluate().isNotEmpty && shape() != photos, 'the video preview');
+    Finder key(String k) => find.byKey(Key(k));
+    bool there(String k) => key(k).evaluate().isNotEmpty;
+
+    /// The other camera, in the settings; they are left open.
+    Future<void> otherCamera() async {
+      await t.tap(key('camera-settings'));
+      await waitFor(() => there('camera-switch'), 'the settings');
+      await t.ensureVisible(key('camera-switch'));
+      await hold(1);
+      await t.tap(key('camera-switch'));
     }
 
     List<VaultItem> items(ItemKind c) => svc.session!.entries.map((e) => e.item).where((i) => i.category == c).toList();
@@ -133,8 +133,23 @@ void main() {
     // ── 1. A photo ──
     await t.pumpWidget(app(const CameraScreen()));
     await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the preview');
-    await shot('back-photo');
-    await t.tap(find.byKey(const Key('camera-shutter')));
+    await shot('ready');
+    await t.tap(key('camera-settings'));
+    await waitFor(() => there('camera-panel'), 'the settings');
+    await waitFor(() => there('camera-video-standard-photo'), 'the size of a photo during a video');
+    await shot('settings-top');
+    await t.drag(key('camera-panel'), const Offset(0, -420));
+    await shot('settings-middle');
+    await t.drag(key('camera-panel'), const Offset(0, -1500));
+    await shot('settings-end');
+    await t.tap(key('camera-panel-done'));
+    await hold(1);
+    if (there('camera-zoom-slider')) {
+      await t.drag(key('camera-zoom-slider'), const Offset(0, -90));
+      await shot('zoom');
+      await t.drag(key('camera-zoom-slider'), const Offset(0, 400));
+    }
+    await t.tap(key('camera-photo'));
     await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the photo');
     expect(status(), contains('Photo saved'));
     final photo = items(ItemKind.image).single;
@@ -196,16 +211,32 @@ void main() {
     await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the preview after the viewer');
 
     // ── 2. A video ──
-    await videoMode();
-    await shot('back-video');
+    // Begun by a tap on the picture; a photo is taken during it.
+    final photosBefore = items(ItemKind.image).length;
     final recorded = Stopwatch()..start();
-    await t.tap(find.byKey(const Key('camera-shutter')));
+    await t.tapAt(t.getCenter(key('camera-picture')) - const Offset(60, 0));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'recording to start');
     expect(staging.listSync().map((e) => e.path).toSet().difference(stagedBefore), hasLength(1),
         reason: 'the video is staged (encrypted) while it records');
     expect(await VaultRecorder.pending(), isEmpty, reason: 'a video being written is never offered for import');
-    await hold(5);
-    await t.tap(find.byKey(const Key('camera-shutter')));
+    await hold(2);
+    if (there('camera-photo')) {
+      await t.tapAt(t.getCenter(key('camera-picture')) - const Offset(60, 0));
+      await waitFor(() => items(ItemKind.image).length > photosBefore || status().contains("wasn't"), 'the photo during the video');
+      // ignore: avoid_print
+      print('[cam] a photo during the video: ${items(ItemKind.image).length - photosBefore}, "${status()}"');
+      expect(there('camera-timer'), isTrue, reason: 'the video goes on');
+    } else {
+      // ignore: avoid_print
+      print('[cam] this camera takes no photos during a video: not tested');
+    }
+    await shot('recording');
+    await t.tap(key('camera-dark'));
+    await shot('dark');
+    await t.tap(key('camera-darkness'));
+    await hold(1);
+    expect(there('camera-timer'), isTrue, reason: 'the tap only brought the picture back');
+    await t.tap(key('camera-stop'));
     await waitFor(() => status().contains('Video saved') || status().contains("wasn't"), 'the video to move in', seconds: 90);
     recorded.stop();
     expect(status(), contains('Video saved'));
@@ -250,26 +281,36 @@ void main() {
     // ── 3. The front camera ──
     await t.pumpWidget(app(const CameraScreen()));
     await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the preview again');
-    if (find.byKey(const Key('camera-switch')).evaluate().isNotEmpty) {
-      await t.tap(find.byKey(const Key('camera-switch')));
-      await hold(2);
+    await hold(1);
+    await t.tap(key('camera-settings'));
+    await waitFor(() => there('camera-panel'), 'the settings');
+    final canSwitch = there('camera-switch');
+    await t.tap(key('camera-panel-done'));
+    await hold(1);
+    if (canSwitch) {
+      final had = items(ItemKind.image).length;
+      await otherCamera();
+      await hold(3);
+      await t.tap(key('camera-panel-done'));
       await waitFor(() => find.byType(Texture).evaluate().isNotEmpty, 'the front preview');
       await shot('front-photo');
-      await t.tap(find.byKey(const Key('camera-shutter')));
+      await t.tap(key('camera-photo'));
       await waitFor(() => status().contains('Photo saved') || status().contains("wasn't"), 'the front photo');
-      expect(items(ItemKind.image), hasLength(2));
+      expect(items(ItemKind.image), hasLength(had + 1));
 
       // Pressed again and again while the other camera is still opening: one
       // photo, once it is ready and its exposure has settled.
-      await t.tap(find.byKey(const Key('camera-switch')));
+      await otherCamera();
       final pressed = Stopwatch()..start();
-      await t.tap(find.byKey(const Key('camera-shutter')));
-      await t.tap(find.byKey(const Key('camera-shutter')));
-      await waitFor(() => items(ItemKind.image).length > 2 || status().contains("wasn't"), 'the photo of an early press');
+      await t.tap(key('camera-panel-done'));
+      await t.pump();
+      await t.tap(key('camera-photo'));
+      await t.tap(key('camera-photo'));
+      await waitFor(() => items(ItemKind.image).length > had + 1 || status().contains("wasn't"), 'the photo of an early press');
       // ignore: avoid_print
       print('[cam] early press: a photo after ${pressed.elapsedMilliseconds} ms');
       await hold(3);
-      expect(items(ItemKind.image), hasLength(3), reason: 'one press counts');
+      expect(items(ItemKind.image), hasLength(had + 2), reason: 'one press counts');
       // What this camera says about its exposure; an emulator may never say
       // that it has settled, and the photo above was then taken at the limit.
       for (var i = 0; i < 4; i++) {
@@ -280,11 +321,8 @@ void main() {
       }
     }
 
-    // ── 4. A video cut off by a lock moves in at the next unlock. The
-    // shutter is pressed while the camera is still changing to video: the
-    // press counts once it is ready. ──
-    await t.tap(find.byKey(const Key('camera-mode-video')));
-    await t.tap(find.byKey(const Key('camera-shutter')));
+    // ── 4. A video cut off by a lock moves in at the next unlock. ──
+    await t.tap(key('camera-video'));
     await waitFor(() => find.byKey(const Key('camera-timer')).evaluate().isNotEmpty, 'the second recording');
     await hold(3);
     // What a lock does: the vault closes and the camera screen goes away.

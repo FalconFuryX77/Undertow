@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
+import '../services/export_pin.dart';
 import '../services/vault_service.dart';
 import '../theme/app_fonts.dart';
 import '../theme/pin_pad.dart';
@@ -35,10 +36,10 @@ Future<Uint8List?> askNewPin(
 
 /// Asks for the PIN of the vault that is open; whether it was typed. An open
 /// vault proves only that someone, or an app driving the screen, has it
-/// open; changing the PIN, the decoy or the duress PIN, copying the whole
-/// vault out or exporting much of it needs the person who knows it. Any
-/// other PIN is refused like a wrong one at the lock screen, and counts
-/// towards a lockout the same way.
+/// open; changing the PIN, the decoy or the duress PIN and copying the whole
+/// vault out need the person who knows it, and exporting files too if the
+/// vault is set to that ([mayExport]). Any other PIN is refused like a wrong
+/// one at the lock screen, and counts towards a lockout the same way.
 Future<bool> typedOwnPin(BuildContext context) async {
   final session = context.read<VaultService>().session;
   if (session == null) return false;
@@ -64,6 +65,17 @@ Future<bool> typedOwnPin(BuildContext context) async {
     }
   }
   return ok;
+}
+
+/// Leave to export files out of the open vault, once the user has said yes
+/// to an export and before the place is picked: asks for the PIN if the
+/// vault is set to ([ExportPin]). Null if there is none; then nothing may be
+/// picked, written or listed.
+Future<ExportLeave?> mayExport(BuildContext context) async {
+  final session = context.read<VaultService>().session;
+  if (session == null) return null;
+  final leave = await ExportPin.leave(session, () => typedOwnPin(context));
+  return context.mounted ? leave : null;
 }
 
 class _CurrentPinDialog extends StatefulWidget {

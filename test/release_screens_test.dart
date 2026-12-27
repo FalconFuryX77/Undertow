@@ -15,9 +15,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
+import 'package:gesture_unlock/recorder/overwrite.dart';
 import 'package:gesture_unlock/screens/backup_screen.dart';
 import 'package:gesture_unlock/screens/fetch_dialog.dart';
 import 'package:gesture_unlock/screens/file_viewer_screen.dart';
+import 'package:gesture_unlock/screens/make_room.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
@@ -44,6 +46,19 @@ Uint8List noise(int n, int seed) {
 Future<String> macOf(Uint8List data) async {
   final m = await Hmac.sha256().calculateMac(data, secretKey: SecretKeyData(macKey));
   return m.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+}
+
+/// With something that waits for room, and what would go for it.
+class _Waits extends VaultProvider {
+  _Waits(this.would, {required super.vaultService}) {
+    waitingForRoom.value = const WaitingForRoom(3, 5000000);
+  }
+  List<WouldGo>? would;
+  final List<List<String>> replacedFor = [];
+  @override
+  Future<List<WouldGo>?> wouldGoForWaiting() async => would;
+  @override
+  Future<void> replaceForWaiting(List<WouldGo> items) async => replacedFor.add([for (final x in items) x.item.id]);
 }
 
 /// Lets work started inside the app (by a dialog opening) finish: the
@@ -98,11 +113,11 @@ void main() {
 
   /// With [locks]: the app's own navigator, cleared when that vault locks,
   /// as main.dart does.
-  Widget app(Widget home, {VaultService? locks}) => MultiProvider(
+  Widget app(Widget home, {VaultService? locks, VaultProvider? items}) => MultiProvider(
         providers: [
           Provider<VaultService>.value(value: vault),
           ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
-          ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
+          ChangeNotifierProvider<VaultProvider>(create: (_) => items ?? VaultProvider(vaultService: vault)),
           Provider<AutoBackup>.value(value: auto),
         ],
         child: locks == null ? MaterialApp(home: home) : RootedApp(vault: locks, home: home),
@@ -174,6 +189,157 @@ void main() {
     expect(find.byKey(const Key('released-mark-p')), findsOneWidget);
     expect(find.byKey(const Key('released-mark-q')), findsNothing);
     expect(find.text('Full size is in the backup'), findsOneWidget);
+    await done(t);
+  });
+
+  // What gave way when everything was full never looks as if its copy in the
+  // backup had been read back.
+  final on = DateTime(2026, 12, 3, 11);
+  for (final (name, there, says) in [
+    ('asked', There(on, asked: true), 'The backup says it has all of it (asked on 2026-12-03).'),
+    ('not asked', There(on, asked: false), 'In the backup when last seen on 2026-12-03.'),
+    ('not handed over', There(on, asked: true, failed: DateTime(2026, 12, 9)), 'The backup did not hand it over whole on 2026-12-09.'),
+  ]) {
+    testWidgets('an item that gave way has its own words and mark: $name', (t) async {
+      phone(t);
+      await t.runAsync(() async {
+        final s = await released();
+        await s.putExtra(Overwrite.thereKey, Overwrite.withThere(s, 'p', there));
+      });
+      await t.pumpWidget(app(const VaultHomeScreen()));
+      await settle(t, rounds: 10);
+      expect(find.text(says), findsOneWidget);
+      expect(find.textContaining('Full size is in the backup'), findsNothing);
+      expect(find.byIcon(Icons.cloud_done_outlined), findsNothing);
+      await t.pumpWidget(app(FileViewerScreen(item: photoItem())));
+      await settle(t, rounds: 10);
+      expect(find.text('This is a smaller copy. $says'), findsOneWidget);
+      expect(find.textContaining('Full size is in the backup'), findsNothing);
+      expect(find.byIcon(Icons.cloud_done_outlined), findsNothing);
+      await done(t);
+    });
+  }
+
+  testWidgets('what gave way is listed, from when and where it is now, until it has been looked at', (t) async {
+    phone(t);
+    await t.runAsync(() async {
+      final s = await released();
+      await s.putExtra(Overwrite.logKey, [
+        for (final r in [
+          Replaced('Video a.mp4', DateTime(2026, 11, 2), 3000000, Kept.gone),
+          Replaced('Video b.mp4', DateTime(2026, 11, 3), 4000000, Kept.elsewhere, on),
+          Replaced('Video c.mp4', DateTime(2026, 11, 4), 5000000, Kept.elsewhereUnchecked, on),
+        ])
+          r.toJson(),
+      ]);
+    });
+    await t.pumpWidget(app(const VaultHomeScreen()));
+    await settle(t, rounds: 10);
+    expect(t.widget<Text>(find.byKey(const Key('home-replaced'))).data, '3 older recordings were replaced');
+    await t.tap(find.byKey(const Key('home-replaced-show')));
+    await settle(t);
+    for (final (title, day, became) in [
+      ('Video a.mp4', '2026-11-02', 'Gone for good'),
+      ('Video b.mp4', '2026-11-03', 'The backup says it has all of it (asked on 2026-12-03).'),
+      ('Video c.mp4', '2026-11-04', 'In the backup when last seen on 2026-12-03.'),
+    ]) {
+      expect(find.text(title), findsOneWidget);
+      final detail = t.widget<Text>(find.textContaining(day)).data!;
+      expect(detail, endsWith(became));
+    }
+    await t.tap(find.byKey(const Key('replaced-seen')));
+    await settle(t);
+    expect(find.byKey(const Key('replaced-list')), findsNothing);
+    expect(find.byKey(const Key('home-replaced')), findsNothing);
+    expect(Overwrite.log(vault.session!), isEmpty);
+    await done(t);
+  });
+
+  testWidgets('what came in while locked replaces nothing unasked: which would go is shown, and held to confirm', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), stays: false)], vaultService: vault);
+    await t.pumpWidget(app(const VaultHomeScreen(), items: items));
+    await settle(t, rounds: 10);
+    expect(t.widget<Text>(find.byKey(const Key('home-waiting'))).data, allOf(contains('3 recordings wait for room'), endsWith('Replace the oldest?')));
+    // Something else would go by now: that is what is shown, and agreed to.
+    items.would = [
+      (item: photoItem().copyWith(id: 'older', title: 'Video older.mp4'), stays: false),
+      (item: photoItem().copyWith(id: 'kept', title: 'Video kept.mp4'), stays: true),
+    ];
+    await t.tap(find.byKey(const Key('home-replace')));
+    await settle(t);
+    expect(find.text('Video older.mp4'), findsOneWidget);
+    expect(find.text('Video old.mp4'), findsNothing);
+    // What becomes of each stands with it.
+    String detail(String title) => t
+        .widget<Text>(find.descendant(
+            of: find.ancestor(of: find.text(title), matching: find.byType(Column)).first, matching: find.textContaining(' · ')))
+        .data!;
+    expect(detail('Video older.mp4'), endsWith('· Gone for good'));
+    expect(detail('Video kept.mp4'), endsWith('· Stays in the backup'));
+    await t.tap(find.byKey(const Key('replace-hold')));
+    await settle(t);
+    expect(items.replacedFor, isEmpty, reason: 'a tap is not a hold');
+    final g = await t.startGesture(t.getCenter(find.byKey(const Key('replace-hold'))));
+    await t.pump(const Duration(milliseconds: 150)); // the sheet can be dragged: until then it isn't a hold
+    await t.pump(const Duration(milliseconds: 1200));
+    await g.up();
+    await settle(t);
+    expect(items.replacedFor, [
+      ['older', 'kept'],
+    ]);
+    expect(find.byKey(const Key('replace-waiting')), findsNothing);
+    await done(t);
+  });
+
+  testWidgets('or room is made another way; and if nothing may go, only that is offered', (t) async {
+    phone(t);
+    await t.runAsync(released);
+    final items = _Waits([(item: photoItem().copyWith(id: 'old', title: 'Video old.mp4'), stays: false)], vaultService: vault);
+    await t.pumpWidget(app(const VaultHomeScreen(), items: items));
+    await settle(t, rounds: 10);
+    await t.tap(find.byKey(const Key('home-replace')));
+    await settle(t);
+    await t.tap(find.byKey(const Key('replace-another')));
+    await settle(t);
+    expect(find.byKey(const Key('replace-waiting')), findsNothing);
+    expect(find.byType(MakeRoomSheet), findsOneWidget);
+    expect(items.replacedFor, isEmpty);
+    Navigator.of(t.element(find.byType(MakeRoomSheet))).pop();
+    await settle(t);
+    items.would = null;
+    items.waitingForRoom.value = const WaitingForRoom(2, 4000000);
+    await settle(t, rounds: 10);
+    expect(find.byKey(const Key('home-replace')), findsNothing);
+    expect(find.byKey(const Key('home-make-room')), findsOneWidget);
+    expect(find.textContaining('Replace the oldest?'), findsNothing);
+    await done(t);
+  });
+
+  testWidgets('a video with nothing on the phone says, in the list and opened, that it has to be fetched first', (t) async {
+    phone(t);
+    final video = photoItem().copyWith(id: 'v', title: 'v.mp4', category: ItemKind.video, mimeType: 'video/mp4');
+    await t.runAsync(() async {
+      final s = await released();
+      await s.importBytes(photo, video);
+      await s.release(
+        'v',
+        ReleasedRecord(manifestId: 'm', version: 'v', mac: await macOf(photo), size: photo.length),
+        macKey: macKey,
+        preview: null,
+      );
+      await s.putExtra(Overwrite.thereKey, Overwrite.withThere(s, 'v', There(on, asked: true)));
+    });
+    const first = 'Not on this phone: it has to be fetched back before it can be played.';
+    await t.pumpWidget(app(const VaultHomeScreen()));
+    await settle(t, rounds: 10);
+    expect(find.text(first), findsOneWidget);
+    await t.pumpWidget(app(FileViewerScreen(item: video)));
+    await settle(t, rounds: 10);
+    expect(find.text(first), findsOneWidget);
+    expect(find.text('The backup says it has all of it (asked on 2026-12-03).'), findsOneWidget);
+    expect(find.byKey(const Key('fetch-full')), findsOneWidget);
     await done(t);
   });
 

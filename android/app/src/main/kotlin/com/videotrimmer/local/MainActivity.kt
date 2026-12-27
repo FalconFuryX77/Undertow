@@ -120,7 +120,7 @@ class MainActivity : FlutterActivity() {
     private var copiedSensitive = false
 
     /** Videos being streamed into the vault, by handle. */
-    private val exports = HashMap<Int, Mp4Exporter>()
+    private val exports = HashMap<Int, StagedExport>()
     private var nextExport = 1
 
     // ─── Ending the process on lock ─────────────────────────────────
@@ -481,7 +481,8 @@ class MainActivity : FlutterActivity() {
                             val fs = StatFs(Environment.getDataDirectory().path)
                             fs.totalBytes to fs.availableBytes
                         }
-                        result.success(mapOf("total" to totals.first, "free" to totals.second))
+                        val usable = PhoneStorage.free(filesDir) { RecorderService.stagingDir(this) }
+                        result.success(mapOf("total" to totals.first, "free" to totals.second, "usable" to usable))
                     } catch (e: Exception) {
                         result.error("storage", e.message, null)
                     }
@@ -723,7 +724,8 @@ class MainActivity : FlutterActivity() {
                             .putExtra(RecorderService.EXTRA_BUTTON, call.argument<Int>("button") ?: -1)
                             .putExtra(RecorderService.EXTRA_PRESSES, call.argument<Int>("presses") ?: 3)
                             .putExtra(RecorderService.EXTRA_ASSIST, call.argument<Boolean>("assist") ?: false)
-                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false),
+                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false)
+                            .let { Quality.from(call).putInto(it) },
                     )
                     result.success(true)
                 }
@@ -787,8 +789,8 @@ class MainActivity : FlutterActivity() {
                         } else {
                             null
                         }
-                        if (kind == RecordingReader.Kind.VIDEO) {
-                            mapOf("video" to true)
+                        if (kind == RecordingReader.Kind.VIDEO || kind == RecordingReader.Kind.RAW) {
+                            mapOf("video" to true) // too large for memory: "videoOpen"
                         } else if (kind == RecordingReader.Kind.PHOTO) {
                             // Not whole (the phone died as it was written): nothing to keep.
                             val photo = RecordingReader.openPhoto(file, pub, key)
@@ -810,6 +812,7 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to rec.startedAtMs,
                                 "durationMs" to rec.durationMs,
                                 "complete" to rec.complete,
+                                "soundMissingMs" to rec.missingUs / 1000,
                             )
                         }
                     } finally {
@@ -832,12 +835,42 @@ class MainActivity : FlutterActivity() {
                     if (f.exists() && !isActive(f)) RecordingFormat.shred(f)
                     true
                 }
+                "keepPhoto" -> inBackground(result) {
+                    // The vault has no room for it: it waits, as the capture keys' photos do.
+                    val file = RecordingFormat.newFile(RecorderService.stagingDir(this))
+                    val writing = VaultCamera.inUse.writer()
+                    writing(listOf(file))
+                    try {
+                        StagedPhoto.write(
+                            file,
+                            call.argument<ByteArray>("key")!!,
+                            call.argument<ByteArray>("jpeg")!!,
+                            call.argument<Number>("at")!!.toLong(),
+                        )
+                    } finally {
+                        writing(emptyList())
+                    }
+                    file.name
+                }
                 "videoOpen" -> inBackground(result) {
                     val file = stagedFile(call.argument<String>("id")!!)
                     val key = call.argument<ByteArray>("key")!!
                     val pub = call.argument<ByteArray>("pub")
                     try {
-                        val ex = if (file.exists() && !isActive(file)) Mp4Exporter.open(file, pub, key) else null
+                        val usable = file.exists() && !isActive(file)
+                        if (usable && RecordingReader.probe(file, pub, key) == RecordingReader.Kind.RAW) {
+                            // Not whole (the phone died as it was written): nothing to keep.
+                            val raw = RawExporter.open(file, pub, key) ?: return@inBackground mapOf("empty" to true)
+                            return@inBackground mapOf(
+                                "handle" to synchronized(exports) { (nextExport++).also { exports[it] = raw } },
+                                "length" to raw.length,
+                                "startedAt" to raw.takenAtMs,
+                                "durationMs" to 0L,
+                                "complete" to true,
+                                "raw" to true,
+                            )
+                        }
+                        val ex = if (usable) Mp4Exporter.open(file, pub, key) else null
                         if (ex == null) {
                             null
                         } else if (ex.scan.count == 0) {
@@ -852,6 +885,8 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to ex.scan.startedAtMs,
                                 "durationMs" to ex.scan.durationMs,
                                 "complete" to ex.scan.complete,
+                                "soundMissingMs" to ex.scan.missingUs / 1000,
+                                "part" to ex.scan.part,
                                 "width" to (v?.a ?: 0),
                                 "height" to (v?.b ?: 0),
                                 "rotation" to (v?.rotation ?: 0),
@@ -890,7 +925,7 @@ class MainActivity : FlutterActivity() {
      * process) and the hidden recorder's (its own process).
      */
     private fun activePaths(): Set<String> =
-        RecorderState.activePaths(RecorderState.query(this)) + setOfNotNull(VaultCamera.activeFile?.absolutePath)
+        RecorderState.activePaths(RecorderState.query(this)) + VaultCamera.inUse.files.map { it.absolutePath }
 
     private fun isActive(f: File) = f.absolutePath in activePaths()
 
@@ -926,6 +961,8 @@ class MainActivity : FlutterActivity() {
                     "durationUs" to (if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) f.getLong(android.media.MediaFormat.KEY_DURATION) else -1L),
                     "width" to (if (f.containsKey(android.media.MediaFormat.KEY_WIDTH)) f.getInteger(android.media.MediaFormat.KEY_WIDTH) else 0),
                     "height" to (if (f.containsKey(android.media.MediaFormat.KEY_HEIGHT)) f.getInteger(android.media.MediaFormat.KEY_HEIGHT) else 0),
+                    "channels" to (if (f.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) else 0),
+                    "rate" to (if (f.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) else 0),
                 )
             }
             var samples = 0

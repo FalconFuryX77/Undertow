@@ -58,8 +58,9 @@ class _RecorderScreenState extends State<RecorderScreen> {
   Future<void> _refresh() async {
     final s = await VaultRecorder.status();
     if (!mounted) return;
-    // Only this vault's own recording keeps it from auto-locking.
-    if (s.recording && s.recordingKey == _myKey) context.read<UnlockProvider>().onUserActivity();
+    // Only this vault's own recording keeps it from auto-locking, and only
+    // while the app is in front. The recording goes on after a lock.
+    if (s.recording && s.recordingKey == _myKey) context.read<UnlockProvider>().onOngoingUse();
     setState(() => _status = s);
   }
 
@@ -108,7 +109,9 @@ class _RecorderScreenState extends State<RecorderScreen> {
       if (!mounted) return;
       final vault = context.read<VaultProvider>();
       final moved = await vault.importRecordings(startedHere: true);
-      _say(moved > 0 ? Tx.savedToTheVault : Tx.stoppedTheRecordingWillAppearIn);
+      final text = moved > 0 ? Tx.savedToTheVault : Tx.stoppedTheRecordingWillAppearIn;
+      final silent = secondsMissing(vault.soundMissing);
+      _say(silent == null ? text : '$text ${Tx.soundMissingX(silent)}', error: silent != null);
     } catch (e) {
       _say('Could not save the recording: $e', error: true);
     } finally {
@@ -117,7 +120,8 @@ class _RecorderScreenState extends State<RecorderScreen> {
   }
 
   Future<void> _waitFor(bool Function(RecorderStatus) ok) async {
-    final end = DateTime.now().add(const Duration(seconds: 15));
+    // On a very busy phone the end alone may take 15 seconds.
+    final end = DateTime.now().add(const Duration(seconds: 20));
     while (DateTime.now().isBefore(end)) {
       await _refresh();
       if (ok(_status)) return;

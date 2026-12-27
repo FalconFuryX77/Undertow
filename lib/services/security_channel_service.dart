@@ -220,10 +220,21 @@ class SecurityChannelService {
   /// screen goes off the app is backgrounded, the vault locks and playback
   /// stops, which is the point.
   /// Free space on the phone's internal storage, in bytes; null if unknown.
+  /// Android counts in what it would delete of other apps' caches.
   static Future<int?> freeBytes() async {
     try {
       final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
       return (m?['free'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// What this app can write there right now, in bytes; null if unknown.
+  static Future<int?> usableBytes() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
+      return (m?['usable'] as num?)?.toInt();
     } catch (_) {
       return null;
     }

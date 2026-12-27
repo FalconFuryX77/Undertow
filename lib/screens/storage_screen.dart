@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../navigation/vault_routes.dart';
+import '../providers/vault_provider.dart';
 import '../services/vault_service.dart';
 import '../theme/ui.dart';
 import '../util/format.dart';
@@ -108,6 +109,7 @@ class _StorageScreenState extends State<StorageScreen> {
   Future<void> _add() => _run(() async {
         if (!await mayChangeSetting(context) || !mounted) return;
         final s = _s;
+        final provider = context.read<VaultProvider?>();
         if (s == null || !await _mayInstall()) return;
         final want = s.hasShells ? (_needed > 0 ? _needed : 1) : 3;
         final installed = (await s.installedShells()).toSet();
@@ -119,6 +121,7 @@ class _StorageScreenState extends State<StorageScreen> {
         free = [...free, ...await _install(toInstall)];
         if (free.length < want) return;
         await s.attachShells(free.take(want).toList());
+        provider?.roomMade();
         _say('Storage added.');
       });
 

@@ -826,6 +826,13 @@ class UnlockProvider extends ChangeNotifier {
     }
   }
 
+  /// Something of the vault goes on by itself: a video is being filmed,
+  /// sound recorded. That is use of the vault only while the app is in front.
+  /// Once it is left, or the screen is off, the idle time counts as ever.
+  void onOngoingUse() {
+    if (!_backgrounded) onUserActivity();
+  }
+
   /// Don't cut off an import, an export, or the user copying a recovery code
   /// onto paper. A restore goes on under the cover.
   bool get _inactivityHeldOff {

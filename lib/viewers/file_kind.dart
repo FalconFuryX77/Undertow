@@ -5,6 +5,7 @@ const Map<String, String> _mimeByExt = {
   // images
   'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'gif': 'image/gif',
   'webp': 'image/webp', 'bmp': 'image/bmp', 'heic': 'image/heic', 'heif': 'image/heif',
+  'dng': 'image/x-adobe-dng',
   // video
   'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mov': 'video/quicktime', 'mkv': 'video/x-matroska',
   'webm': 'video/webm', '3gp': 'video/3gpp', 'ts': 'video/mp2t', 'avi': 'video/x-msvideo',

@@ -14,6 +14,7 @@ import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/settings_visit.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/auto_backup.dart';
@@ -84,6 +85,7 @@ Setting toggle(String name, Finder at, FutureOr<Object?> Function(VaultSession) 
         screen: screen, before: before, shown: (t) => t.widget<Switch>(switchAt(at)).value);
 
 final Finder _leave = find.widgetWithText(UiRow, 'Lock when I leave the app');
+final Finder _exports = find.byKey(const Key('settings-export-pin'));
 
 Future<void> _connected(VaultSession s) => s.putExtra('sync.config', {
       'server': 'https://backup.example.org/',
@@ -95,6 +97,8 @@ Future<void> _offered(VaultSession s) => s.putExtra(
 
 final List<Setting> settings = [
   toggle('lock when I leave', _leave, (_) => AuthService().getAutoLockOnSwitch()),
+  toggle('exports ask for the PIN: on', _exports, ExportPin.asks),
+  toggle('exports ask for the PIN: off', _exports, ExportPin.asks, before: (s) => ExportPin.setAsks(s, true)),
   Setting('lock when idle', (t) async {
     await tapKeys(['idle-timeout'])(t);
     await tapOn(find.text('2m').hitTestable().last)(t);

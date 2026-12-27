@@ -29,6 +29,7 @@ import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/storage_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/auto_backup.dart';
@@ -91,7 +92,7 @@ class _HeldExports extends VaultProvider {
   final Completer<void> hold;
   _HeldExports(this.hold, {required super.vaultService});
   @override
-  Future<bool> exportFile(VaultItem item, ExportSink sink, {String? location}) async {
+  Future<bool> exportFile(VaultItem item, ExportSink sink, ExportLeave leave, {String? location}) async {
     await hold.future;
     return true;
   }

@@ -14,6 +14,7 @@ import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
 import 'support/pins.dart';
 
@@ -388,7 +389,7 @@ void main() {
       expect(await vp.readDecryptedBytes(item), await src.readAsBytes());
 
       final out = File('${tmp.path}/out.bin');
-      expect(await vp.exportFile(item, FileExportSink(out), location: out.uri.toString()), isTrue);
+      expect(await vp.exportFile(item, FileExportSink(out), (await ExportPin.leave(vault.session!, () async => false))!, location: out.uri.toString()), isTrue);
       expect(await out.readAsBytes(), await src.readAsBytes());
       // Listed in the vault, so it can be deleted from there later.
       final listed = ExportLog.records(vault.session!).single;

@@ -24,6 +24,14 @@ Security-relevant changes are marked **security**.
   idle". With the switch off, an import, an export, a backup, or a recovery
   code being copied down (for ten minutes at most) still holds the lock off.
   A restore still gets the cover instead of a lock.
+- **security** With the switch off, sound that was being recorded kept the
+  vault open while the recorder's screen was open, also after the app was
+  left or the screen went off, for as long as the recording ran. **In
+  released versions too: v2.1.0 to v3.2.1.** Now that counts only while the
+  app is in front. Once it is left the vault locks after its idle time, as
+  above, and the recording goes on. The same holds for a video in the
+  vault's camera, which ends at the lock; what was stored of it by then is
+  kept.
 - **security** A PIN takes about a second to check. If the app was left, or
   the phone fell asleep, in that second, and the app was back before the
   check had ended, the vault opened, however long that was. Now it opens
@@ -50,6 +58,210 @@ Security-relevant changes are marked **security**.
   after Android had frozen the app. An emulator doesn't really sleep; a
   phone that has is not tried yet.
 
+## The vault's camera (unreleased)
+
+Recording and storage:
+
+- A long video is cut into parts of 2 GB at most, at a picture that stands
+  on its own, without stopping: no picture is lost between them. Each part
+  is an item of its own, "(part 2)" in its name. Before, one file grew
+  without a limit.
+- A recording stops by itself, and is kept, while there is still room to
+  move its largest part into the vault.
+- If Android takes the camera away during a video (another app, too hot),
+  the video is finished and kept. Before, the vault's camera did not notice.
+- Encrypting and writing have a thread of their own, with up to 64 MB
+  waiting in memory, so that one slow moment of the storage costs no
+  pictures.
+- A video whose last bytes take long to write is no longer offered for the
+  move into the vault before it is complete.
+- **Sound is no longer thrown away when the phone is busy.** Videos of the
+  vault's camera lost what the encoder had no room for, mostly because the
+  app took too little at a time of what the encoder had finished. Now it takes
+  more, in turns with the pictures; the microphone is read by a thread of its
+  own, and up to 10 seconds of sound wait in memory for the encoder, and up to
+  4 more in the microphone's own buffer if the phone allows that. What waits in
+  the app is wiped once it is used, and however the recording ends. The videos
+  of the capture keys, which no release has yet, are made the same way.
+  **In released versions too: v3.0.0 to v3.2.1.** Measured only on an emulator,
+  in videos of about a minute: before, 10 to 15 seconds of sound were missing
+  from each of three; now nothing from three. The worst case is an emulator
+  that makes about 6 pictures a second instead of 29. Before, on a night when
+  it was that slow by itself, 24 to 25 seconds were missing from each of three;
+  now, kept busy on purpose, up to 3 seconds from four of twelve. Recordings
+  there that ended by themselves, because the storage was full, lacked more: 1
+  to 18 seconds at the end, each of five. A phone that is as slow as that can
+  still lose sound, above all at the end. A real phone was not tried, neither
+  before nor after.
+- **The end of the sound is no longer cut off.** When a video or a sound
+  recording is stopped, the app waits for the last sound from the microphone, a
+  second at most, and lets the encoder finish what waits as long as it gets on
+  with it, 15 seconds at most; before, it had 5 seconds, or 3 in the sound
+  recorder. On the emulator Stop takes no longer than before. Locking the vault
+  waits for none of it.
+- The same for the sound recorder, on its screen and with the volume keys.
+  **The code that throws sound away is in v2.1.0 to v3.2.1.** It was not seen to
+  happen: on the emulator nothing was missing from two recordings of a minute,
+  neither before nor after.
+- If sound is missing all the same, the app says so, with the seconds: at the
+  end, like lost pictures, and always in the name in the vault, "(3.2 s of
+  sound missing)". No notification says it. Less than a tenth of a second is
+  not told, nor is up to 0.3 seconds at the very end.
+- Pictures without sound at the end count as well. On a very slow phone the
+  encoder goes on taking pictures after Stop, or after a recording that ends by
+  itself, until the camera has really stopped. Measured on the emulator, kept
+  busy on purpose: up to 0.3 seconds after Stop, up to 3.8 seconds when it
+  ended by itself. These pictures stay in the video, but have no sound. In a
+  video of several parts the seconds are in the name of the part in which the
+  app noticed them; the part before may lack sound, too, and not say so.
+- **Sound no longer runs ahead of the picture after a gap.** Where sound was
+  missing, what came after was moved up to fill the gap, and so was heard too
+  early until the end of the video. Now the gap stays where it was, and the
+  sound after it is with its picture again, to within 35 milliseconds as far as
+  the times that Android gives are right. That also holds for the seconds that
+  were still in the microphone's own buffer when it ran over: they stay before
+  the gap. A video without such a gap is the same file as before, byte for
+  byte. **In released versions too: v3.0.0 to v3.2.1.** Videos that are already
+  in the vault stay as they are, and what was not recorded stays missing; one
+  that still waits, encrypted, is put right when it moves in.
+- What the vault has no room for waits, encrypted, and now moves in by itself
+  as soon as there is room: something was deleted, or storage was added.
+  Before, only the next unlock tried again.
+- Its key is kept as long as it waits. Before, a recording that waited for
+  more than about a week could never be opened again.
+- A photo that finds no room waits in the same way. Before, it was lost, with
+  an error message. In the released versions (3.0.0 to 3.2.1) a vault is
+  never full by itself, but a photo was lost, with the same message, when the
+  phone had too little storage for the vault to grow (256 MB at a time).
+- The vault no longer begins to grow when the phone has too little storage
+  for it. Before, it filled up the phone first and then failed. Where there is
+  too little for a whole step of 256 MB, it grows by 128, 64, 32 or 16 MB. A
+  photo that still finds no room waits, encrypted, as long as the phone has
+  room for the photo itself.
+- A photo is no longer lost if the vault locks before it is stored, for
+  example when the app is left right after pressing. It is kept, encrypted,
+  and moves in at the next unlock. (Not if the camera is still busy with it
+  when the app's process ends, which follows a lock at once if the app has
+  been left. By the code, not tried.) **By their code, released versions lose
+  it, without a word: v3.0.0 to v3.2.1.**
+- When neither the vault nor the phone can hold a photo, none is taken, and
+  the camera says that the storage is full. Before, it was taken and lost,
+  with an error message. The same holds during a video, and for the capture
+  keys.
+- With the capture keys, a photo that failed or was refused has a buzz of its
+  own, a short rattle. Before, it felt like one that was taken. With vibration
+  off it still isn't noticed until the vault is opened.
+- Stop pressed while a photo is still on its way: the video runs until the
+  photo is there, 1.5 seconds at most, its pictures and its sound alike.
+- The late picture of a photo that had failed can no longer be taken for the
+  next photo. (By the code; never seen.)
+- When something waits because the phone, and not the vault, is full, the
+  camera says so, and no longer suggests adding storage pieces.
+- The camera says how long a video can still be, before and during it, as an
+  estimate ("Room for about 3 min"): until the phone's storage is full, or
+  until the vault can't take all of it, whichever comes first. Once the vault
+  is full it says that what is recorded waits. It warns that storage is
+  almost full under 10 minutes before a video, under 5 minutes during it, and
+  in red under one minute. With less than 10 seconds of storage on the phone a
+  video is not begun. Nothing is deleted or overwritten to make room, unless
+  that was switched on (below).
+- A video that ends by itself (the phone's storage is full, the camera was
+  taken away) is moved in at once, and the screen says why it ended. Before,
+  the screen went on counting.
+- Something that came while the vault was locked, and found no room then,
+  keeps "(while locked)" in its name when it moves in later.
+- A video recorded while others were still moving in is moved in right after
+  them, not only at the next unlock.
+
+The new screen:
+
+- Photos and videos on one screen, without modes: large buttons for both, and
+  a tap on the picture starts a video. In the camera's settings the tap can
+  take a photo instead, or only focus. During a video it takes a photo; only
+  Stop, or leaving the camera, ends a video.
+- Photos can be taken during a video, in the size chosen for photos if the
+  phone can do that, else smaller. The settings say how large for each video
+  level. A photo that fails does not end the video.
+- Four video levels, from 720p up to 4K at 60 pictures a second with H.265 and
+  stereo sound, with what each takes per minute and how long it can be. Three
+  photo sizes up to the camera's largest, raw photos (DNG, encrypted as they
+  are made), 10 bits a colour, less noise reduction and sharpening, flash for
+  photos, brightness. Only what the phone says it has is offered. The levels
+  hold for the capture keys too.
+- Zoom over the phone's whole range, with two fingers, a slider for one thumb,
+  or a button that goes from lens to lens. Hold on the picture to focus there
+  and keep it.
+- The place of a photo taken on the move is the newest one. Before, a more
+  exact one could be kept that was up to a minute old: in a car that can be a
+  kilometre. The place is asked for every ten seconds instead of every second,
+  except at first and while the phone moves faster than on foot.
+- On Android 10 and older the app could end while the vault's camera was open
+  with the place allowed: Android calls there what the app did not have. **In
+  the released v3.2.1 too.** Found in the code; not tried on such a phone.
+- Dark: the picture goes black and the recording goes on. The phone's status
+  bar is hidden with it, and dark navigation buttons are asked for. Android's
+  own green dot for a camera in use, and the thin line that gestures have
+  instead of buttons, stay visible.
+- Can be switched on: recording as soon as the camera opens.
+- Can be switched on: a video begins five seconds before it was started (two
+  at the best level). **security** The camera and the microphone then run from
+  the moment the camera opens; those seconds are kept in memory only, and
+  thrown away unless a video is started.
+- A buzz when a video starts and ends, which can be switched off.
+- Can be switched on, and off again, with the vault's PIN: when the vault and
+  the phone are both full, a recording goes on and replaces the oldest ones
+  made with this app. **It deletes recordings that are not in the backup for
+  good.** Never favourites, notes or imported files, never while the vault is
+  locked or for a video that began by itself, and never in the backup. The
+  vault then lists what was replaced. At the best
+  level a video may still end by itself; a sound recording always does.
+- "Make room", on the camera and in the vault, while something waits: delete
+  something, the largest first, or add storage pieces.
+- **A video no longer ends because nobody touches the phone.** Before, the
+  vault locked after ten minutes without a touch at the latest, and that ended
+  the video (it was kept); and the phone's screen could go dark during it.
+- Where photos were taken is asked for after the first one instead of before
+  the camera opens, so that the question is not in the way. The first photo
+  after installing the app therefore has no place.
+- The camera's settings are kept inside the vault, for each vault its own. They
+  are not part of the backup.
+
+Not tried on a real phone yet: 4K, 60 pictures a second, H.265 in hardware,
+10 bits, several lenses, a real flash, and photos in full size during a video.
+The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
+
+## After a full-screen video (unreleased)
+
+- On Android 9 and older the phone's status bar and navigation bar stayed
+  hidden after a vault video had filled the screen, on the cover too. They now
+  come back as they were when the app started, also if the vault locks
+  meanwhile. **In released versions too, up to v3.2.1.** Found in the code; not
+  tried on such a phone.
+
+## Exporting several items (unreleased)
+
+- Several items can be exported at once: long-press an item in the vault
+  (or its menu, Select), pick others, and export them into one folder chosen
+  in Android's own folder picker, with progress and Cancel. Each copy is
+  byte for byte what the vault holds, whatever its size.
+- Settings, "Ask for the PIN when exporting": off at first, so an export asks
+  for no PIN, one file or several. Switched on, both ask for it before the
+  place is chosen, and a wrong one counts towards the lockout. Switching it
+  on or off needs the PIN, as other settings do (below). Each vault has its
+  own switch, kept inside it; it is not part of the backup. Moving the whole
+  vault out always asks. "Copy to phone" in a note never does.
+- Each copy is read back when it is complete. One whose size or SHA-256
+  differs is deleted, and the report names it.
+- Nothing is overwritten: a name that is taken gets " (2)" and so on.
+- Each copy is listed under "What I exported" before it is written. A lock
+  or Cancel stops at once and deletes the copy being written; the finished
+  ones stay and are listed.
+- Items whose full size is only in the backup are left out unless you
+  choose to fetch them first. Notes are left out. Both are said beforehand.
+- Checked on an emulator with Android 16, through its folder picker
+  (`tool/export_several_test.sh`). Not tried: an SD card, or a folder that
+  a cloud app offers.
+
 ## Settings ask for the PIN (unreleased)
 
 - **security** Changing a setting about getting into the vault, locking it,
@@ -62,7 +274,8 @@ Security-relevant changes are marked **security**.
   while locked, previews first, full size only on Wi-Fi, Tor, what this
   phone keeps, how long old versions are kept, the stop code, sealed mode,
   and revoking a phone; remote erase; adding storage pieces and their
-  size.
+  size; "Ask for the PIN when exporting"; and, in the camera's settings,
+  replacing the oldest recordings.
 - **security** The fifth PIN refused inside an open vault now locks it. That
   is a wrong one where the app asks for the PIN, or a new PIN that is
   already taken. They count together with the wrong ones at the lock

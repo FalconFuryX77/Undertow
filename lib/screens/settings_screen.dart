@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/unlock_provider.dart';
 import '../services/auth_service.dart';
+import '../services/export_pin.dart';
 import '../services/vault_mover.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
@@ -103,6 +104,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// typed again (see [typedOwnPin]).
   Future<void> _guarded(Future<void> Function() action) async {
     if (await _visit.askNow(context) && mounted) await action();
+  }
+
+  Widget _exportPinRow(VaultSession session) {
+    return UiSwitchRow(
+      switchKey: const Key('settings-export-pin'),
+      icon: Icons.ios_share_rounded,
+      title: Tx.askForThePinWhenExporting,
+      detail: Tx.askForThePinWhenExportingDetail,
+      value: ExportPin.asks(session),
+      onChanged: (on) => _change(() async {
+        try {
+          await ExportPin.setAsks(session, on);
+        } catch (e) {
+          _toast('$e', error: true);
+        }
+        if (mounted) setState(() {});
+      }),
+    );
   }
 
   /// Asks for a new PIN twice (as bytes; wiped by the caller). Returns null
@@ -557,6 +576,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               detail: Tx.thePinThatOpensThisVault,
               onTap: () => _guarded(() => _runPinChange(decoy: false)),
             ),
+            if (session != null) _exportPinRow(session),
           ]),
           UiGroup(label: Tx.decoyVault, children: [
             if (!hasDecoy)
