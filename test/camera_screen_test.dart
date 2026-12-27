@@ -135,10 +135,16 @@ void main() {
   Object? photoFails;
   Completer<void>? starting, stopping;
 
+  /// Hold back, until they are completed: the camera's opening, the answer to
+  /// a question for a permission, whether the place is allowed, and a new key
+  /// for recordings.
+  Completer<void>? opening, answering, placeKnown, newKey;
+
   /// Holds the photo back until it is completed; and the photos that were
   /// kept outside the vault, as the phone was asked to.
   Completer<void>? photoComes;
   late List<Map<Object?, Object?>> kept;
+  late int keysMade;
   var early = false;
   Map<String, Object?> status = const {};
 
@@ -179,8 +185,10 @@ void main() {
     photoDuring = [4000, 3000];
     photoFails = null;
     starting = stopping = null;
+    opening = answering = placeKnown = newKey = null;
     photoComes = null;
     kept = [];
+    keysMade = 0;
     early = false;
     status = const {};
     videoIds = const ['v1'];
@@ -216,6 +224,7 @@ void main() {
       switch (call.method) {
         case 'open':
           final a = call.arguments as Map;
+          await opening?.future;
           return {
             'textureId': 1, 'width': 640, 'height': 480, 'handlesRotation': true, 'front': a['front'], //
             ...offers,
@@ -255,14 +264,22 @@ void main() {
       return null;
     });
     messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'), (call) async {
-      if (call.method == 'checkPermissionStatus') return missing.contains(call.arguments) ? 0 : 1;
+      if (call.method == 'checkPermissionStatus') {
+        if (call.arguments == place) await placeKnown?.future;
+        return missing.contains(call.arguments) ? 0 : 1;
+      }
       final wanted = (call.arguments as List).cast<int>();
       asked.addAll(wanted);
+      await answering?.future;
       missing.removeAll(wanted);
       return {for (final p in wanted) p: 1};
     });
     messenger.setMockMethodCallHandler(const MethodChannel('app.media/rec'), (call) async {
-      if (call.method == 'keyPair') return {'pub': Uint8List(65)..[0] = 4, 'priv': Uint8List(67)};
+      if (call.method == 'keyPair') {
+        keysMade++;
+        await newKey?.future;
+        return {'pub': Uint8List(65)..[0] = 4, 'priv': Uint8List(67)};
+      }
       if (call.method == 'keepPhoto') {
         kept.add(call.arguments as Map);
         return 'p${kept.length}';
@@ -1168,6 +1185,158 @@ void main() {
       expect(early, isTrue);
       await done(t);
     });
+  });
+
+  // A lock takes the vault's screens off the navigator at once, but this one
+  // is still there until the next frame. What it has been waiting for reaches
+  // it until then, and so does the app's coming back, which is told before a
+  // frame is drawn.
+  group('after a lock, until the next frame takes the screen away:', () {
+    const camera = 1;
+
+    /// Leaves the app and locks; then [comes] what the screen was waiting for,
+    /// and then the app is back. From the leaving on the camera is asked for
+    /// [asks], and nobody for a permission.
+    Future<void> lockedMeanwhile(WidgetTester t, {void Function()? comes, List<String> asks = const ['close']}) async {
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      final before = calls.length, questions = asked.length;
+      await lockInBackground(t, unlock);
+      comes?.call();
+      await settle(t);
+      expect(find.byType(CameraScreen, skipOffstage: false), findsOneWidget, reason: 'it is still there');
+      returnToApp(t);
+      await settle(t);
+      expect([
+        for (final c in calls.skip(before)) c.method == 'early' ? 'early ${(c.arguments as Map)['on']}' : c.method,
+      ], asks);
+      expect(asked.skip(questions), isEmpty, reason: 'and nobody is asked for a permission');
+      expectOnlyTheCover();
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 1));
+    }
+
+    testWidgets('the camera is allowed only now: it is not opened', (t) async {
+      answering = Completer();
+      await unlocked(t);
+      await app(t);
+      unawaited(pushVaultScreen(const CameraScreen()));
+      await until(t, () => asked.contains(camera), 'the permission is asked for');
+      await lockedMeanwhile(t, comes: () => answering!.complete());
+    });
+
+    testWidgets('it has opened only now, and was to be opened anew after that: it is not, nor is anything else asked of it', (t) async {
+      await show(t);
+      await settings(t);
+      opening = Completer();
+      await choose(t, 'camera-video-high');
+      await choose(t, 'camera-video-best');
+      expect(count('open'), 2, reason: 'the last choice waits for the opening before it');
+      await lockedMeanwhile(t, comes: () => opening!.complete());
+    });
+
+    testWidgets('the app is back: the seconds before a video are not kept again', (t) async {
+      await show(t, choices: const CameraChoices(secondsBefore: true));
+      expect(early, isTrue);
+      await lockedMeanwhile(t, asks: const ['early false', 'close']);
+    });
+
+    testWidgets('but they are still switched off', (t) async {
+      await show(t, choices: const CameraChoices(secondsBefore: true));
+      addTearDown(() => t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      unlock.lockVault(); // as leaving the app does, before "paused" (main.dart)
+      expect((service.isUnlocked, early), (false, true));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await settle(t);
+      expect(find.byType(CameraScreen, skipOffstage: false), findsOneWidget, reason: 'it is still there');
+      expect(early, isFalse);
+      returnToApp(t);
+      await settle(t);
+      expect(early, isFalse);
+      await done(t);
+    });
+
+    testWidgets('the seconds before were just switched on: the microphone is not asked for', (t) async {
+      await show(t);
+      await settings(t);
+      await t.ensureVisible(key('camera-before'));
+      await t.pump();
+      await t.tap(key('camera-before')); // still being saved as the vault locks
+      await lockedMeanwhile(t);
+    });
+
+    testWidgets('the microphone is allowed for them only now: they are not kept', (t) async {
+      await show(t);
+      await settings(t);
+      answering = Completer();
+      await choose(t, 'camera-before');
+      expect(asked.last, microphone);
+      await lockedMeanwhile(t, comes: () => answering!.complete());
+    });
+
+    testWidgets("the phone's storage was looked at for a video: the microphone is not asked for, and none begins", (t) async {
+      await show(t);
+      vault
+        ..looks = 0
+        ..looking = Completer();
+      await t.tap(key('camera-video'));
+      await until(t, () => vault.looks > 0, 'it is being looked at');
+      await lockedMeanwhile(t, comes: () => vault.looking!.complete());
+    });
+
+    testWidgets('the microphone is allowed for a video only now: none begins', (t) async {
+      await show(t);
+      final s = service.session!;
+      await t.runAsync(() => RecordingKeys.publicKey(s));
+      // The vault is still closing: its key for recordings can be read.
+      final lastWrite = Completer<Uint8List>();
+      var writing = false;
+      final day = DateTime(2026, 12, 27);
+      s.importStream(
+        3,
+        VaultItem(id: 'x', title: 'x.pdf', category: ItemKind.document, mimeType: 'application/pdf', fileSizeBytes: 3, createdAt: day, updatedAt: day),
+        (_) {
+          writing = true;
+          return lastWrite.future;
+        },
+      ).ignore();
+      await until(t, () => writing, 'it is being written');
+      answering = Completer();
+      await t.tap(key('camera-video'));
+      await until(t, () => asked.contains(microphone), 'the permission is asked for');
+      await lockedMeanwhile(t, comes: () => answering!.complete());
+      expect(s.isOpen, isTrue, reason: 'it was closing all the time');
+      lastWrite.complete(Uint8List(3));
+      await until(t, () => !s.isOpen, 'it has closed');
+    });
+
+    testWidgets('the key for a raw photo is there only now: none is taken', (t) async {
+      offers['rawOn'] = true;
+      await show(t);
+      newKey = Completer();
+      await t.tap(key('camera-photo'));
+      await until(t, () => keysMade == 1, 'the key is being made');
+      await lockedMeanwhile(t, comes: () => newKey!.complete());
+      expect(kept, isEmpty);
+    });
+
+    for (final known in [false, true]) {
+      testWidgets(known ? 'the place is allowed only now: it is not looked for' : 'whether the place is allowed is known only now: it is not asked for', (t) async {
+        missing = {place};
+        await show(t);
+        await t.tap(key('camera-photo'));
+        await until(t, () => service.session!.entries.isNotEmpty, 'the first shot');
+        await settle(t);
+        final held = Completer<void>();
+        known ? answering = held : placeKnown = held;
+        await t.pump(const Duration(seconds: 5)); // a quiet moment
+        await settle(t);
+        expect(asked.contains(place), known);
+        await lockedMeanwhile(t, comes: held.complete);
+      });
+    }
   });
 
   group('replacing the oldest when everything is full', () {

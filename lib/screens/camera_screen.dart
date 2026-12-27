@@ -170,6 +170,12 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   VaultSession? get _session => context.read<VaultService>().session;
 
+  /// Asked again after everything that is waited for. A lock takes this
+  /// screen away only with the next frame. Until then answers still reach it,
+  /// and so does the app's coming back: nothing may be opened, filmed,
+  /// listened to or asked for then.
+  bool get _unlocked => mounted && _session != null;
+
   @override
   void initState() {
     super.initState();
@@ -248,6 +254,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
   /// Opens the camera with what is set now; [zoom] as far, else as before.
   /// [pressed]: what counts already, once it is ready.
   Future<void> _open({double? zoom, ({VaultSession vault, _Shot shot})? pressed}) async {
+    if (!_unlocked) return;
     final opening = _opening = Object();
     _pressedEarly = pressed;
     var ready = false, atOnce = false;
@@ -260,7 +267,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     });
     try {
       final c = await VaultCamera.open(front: _front, both: true, quality: _quality, lens: _lens);
-      if (!mounted || _opening != opening) return;
+      if (!_unlocked || _opening != opening) return;
       final z = CameraZoom(c.offers), at = z.clamp(zoom ?? _zoom ?? c.offers.zoomBase);
       setState(() {
         _camera = c;
@@ -337,10 +344,11 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
 
   // ─── The seconds before ──────────────────────────────────────────
 
-  /// Keeps them if the vault's owner wants it and the app is in front.
+  /// Keeps them if the vault's owner wants it, the vault is open and the app
+  /// is in front. Otherwise they are switched off, also after a lock.
   Future<void> _keepBefore() async {
     if (_camera == null || _opening != null || _recording || _starting || !mounted) return;
-    final want = _choices.secondsBefore && WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
+    final want = _choices.secondsBefore && _unlocked && WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
     if (want == _before.on && _before.off == null) return;
     await _askBefore(() => VaultCamera.secondsBefore(want));
   }
@@ -540,7 +548,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     final ({Uint8List data, int width, int height, bool located, String? raw, String? rawError}) p;
     try {
       final raw = !during && (_camera?.raw ?? false);
-      p = await VaultCamera.photo(publicKey: raw ? await key : null);
+      final sealTo = raw ? await key : null;
+      if (!mounted || !identical(_session, session)) return; // locked since
+      p = await VaultCamera.photo(publicKey: sealTo);
     } catch (e) {
       _say(during ? Tx.photoNotTakenVideoGoesOn(_why(e)) : "The photo wasn't taken: ${_why(e)}", error: true);
       return;
@@ -594,10 +604,10 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
           return;
         }
       }
-      if (!mounted) return;
+      if (!mounted || !identical(_session, session)) return;
       final mic = await ensurePermission(context, Permission.microphone);
       final pub = await RecordingKeys.publicKey(session);
-      if (!mounted) return;
+      if (!mounted || !identical(_session, session)) return;
       final started = await VaultCamera.startVideo(pub, audio: mic, goOnWhenFull: goOn);
       if (!mounted) return;
       setState(() {
@@ -712,9 +722,9 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
     _quiet = Timer(const Duration(seconds: 4), () async {
       if (!mounted || _recording || _starting || _shooting || _panel || _dark || !_isOn(_session)) return;
       _placeAsked = true;
-      if (await Permission.locationWhenInUse.isGranted || !mounted) return;
+      if (await Permission.locationWhenInUse.isGranted || !mounted || !_unlocked) return;
       // Optional: without it, photos and videos just don't record where.
-      if (await ensurePermission(context, Permission.locationWhenInUse)) await VaultCamera.locate();
+      if (await ensurePermission(context, Permission.locationWhenInUse) && _unlocked) await VaultCamera.locate();
     });
   }
 
@@ -827,7 +837,7 @@ class _CameraScreenState extends State<CameraScreen> with WidgetsBindingObserver
       if (s != null) await c.save(s);
       if (before && mounted) {
         // Asked for here, where it is switched on, and not at the first video.
-        if (c.secondsBefore) await ensurePermission(context, Permission.microphone);
+        if (c.secondsBefore && _unlocked) await ensurePermission(context, Permission.microphone);
         await _keepBefore();
       }
     } catch (e) {
