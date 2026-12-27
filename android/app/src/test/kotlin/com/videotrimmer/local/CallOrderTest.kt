@@ -10,11 +10,13 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
- * The calls from Dart, as Outbox.handle asks for them: a stop code is not
- * kept waiting by a check-in that hangs, and a queue that was about to be set
- * up when it was typed is not there afterwards.
+ * The calls from Dart, as Outbox.handle asks for them: a stop, by the code or
+ * by "Clear cache", is not kept waiting by a check-in that hangs, and a queue
+ * that was about to be set up then is not there afterwards. Nor is it after
+ * an erase.
  */
 class CallOrderTest {
     private val lock = Any()
@@ -57,12 +59,22 @@ class CallOrderTest {
         matches
     }
 
+    private fun clear() = ask("stop") {
+        calls.stop { queue = null }
+        null
+    }
+
     private fun status() = ask("status") { queue }
 
-    private fun stopsDuring(call: String) {
+    private fun refused(arm: CompletableFuture<Any?>) {
+        val e = assertThrows(ExecutionException::class.java) { arm.answer() }
+        assertEquals("not armed", e.cause?.message)
+    }
+
+    private fun stopsDuring(call: String, stop: () -> CompletableFuture<Any?>) {
         arm("code").answer()
         val hanging = hang(call)
-        assertEquals(true, type("code").answer())
+        stop().answer()
         assertNull(synchronized(lock) { queue })
         assertFalse("the other call is still waiting", hanging.isDone)
         answered.countDown()
@@ -70,10 +82,16 @@ class CallOrderTest {
     }
 
     @Test
-    fun aStopCodeDoesNotWaitForACheckIn() = stopsDuring("checkin")
+    fun aStopCodeDoesNotWaitForACheckIn() = stopsDuring("checkin") { type("code") }
 
     @Test
-    fun aStopCodeDoesNotWaitForOrbot() = stopsDuring(Tx.orbot)
+    fun aStopCodeDoesNotWaitForOrbot() = stopsDuring(Tx.orbot) { type("code") }
+
+    @Test
+    fun aStopDoesNotWaitForACheckIn() = stopsDuring("checkin") { clear() }
+
+    @Test
+    fun aStopDoesNotWaitForOrbot() = stopsDuring(Tx.orbot) { clear() }
 
     @Test
     fun aQueueAskedForBeforeAStopCodeIsNotSetUpAfterIt() {
@@ -82,9 +100,30 @@ class CallOrderTest {
         val again = arm("code")
         assertEquals(true, type("code").answer())
         answered.countDown()
-        val e = assertThrows(ExecutionException::class.java) { again.answer() }
-        assertEquals("not armed", e.cause?.message)
+        refused(again)
         assertNull(status().answer())
+    }
+
+    @Test
+    fun aQueueAskedForBeforeAStopIsNotSetUpAfterIt() {
+        hang("checkin")
+        val waiting = arm("code")
+        clear().answer()
+        answered.countDown()
+        refused(waiting)
+        assertNull(status().answer())
+    }
+
+    /** Unlike a code that matched nothing: the second stop would come before this queue, and count. */
+    @Test
+    fun aStopIsNotTriedASecondTime() {
+        arm("code").answer()
+        hang("checkin")
+        clear().answer()
+        val next = arm("next")
+        answered.countDown()
+        next.answer()
+        assertEquals("next", status().answer())
     }
 
     @Test
@@ -93,8 +132,35 @@ class CallOrderTest {
         val waiting = arm("code")
         calls.stop { queue = null }
         answered.countDown()
-        assertThrows(ExecutionException::class.java) { waiting.answer() }
+        refused(waiting)
         assertNull(status().answer())
+    }
+
+    @Test
+    fun aQueueAskedForBeforeAnEraseIsNotSetUpAfterIt() {
+        hang("checkin")
+        val waiting = arm("code")
+        calls.countStop()
+        val next = arm("next")
+        answered.countDown()
+        refused(waiting)
+        next.answer()
+        assertEquals("one asked for after it is", "next", status().answer())
+    }
+
+    @Test
+    fun neitherAnEraseNorWhoAsksWaitsForTheQueue() {
+        val inside = hang("status")
+        val asked = CompletableFuture<CompletableFuture<Any?>>()
+        thread(isDaemon = true) {
+            val waiting = arm("code")
+            calls.countStop()
+            asked.complete(waiting)
+        }
+        val waiting = asked.get(10, TimeUnit.SECONDS)
+        assertFalse("the lock is still held", inside.isDone)
+        answered.countDown()
+        refused(waiting)
     }
 
     @Test
@@ -168,8 +234,10 @@ class CallOrderTest {
     @Test
     fun theTwoThreadsAreNeverInTheQueueTogether() {
         for (call in listOf("status", "arm")) {
-            keepsOut(call, "stopIfMatches")
-            keepsOut("stopIfMatches", call)
+            for (stop in listOf("stopIfMatches", "stop")) {
+                keepsOut(call, stop)
+                keepsOut(stop, call)
+            }
         }
     }
 }

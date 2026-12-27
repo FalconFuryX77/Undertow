@@ -173,6 +173,14 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
         val noBackup: File
         /** Every folder the app can write to, with what each keeps. */
         val roots: List<Root>
+
+        /**
+         * Before the first step, each time an erase starts or goes on: the
+         * upload queue hears of it, so that what is still waiting to set it
+         * up in this process does not do so after the erase. It is no step,
+         * and must neither throw nor wait for anything.
+         */
+        fun begins() {}
         fun stopOtherProcesses()
 
         /** Every key the app holds but [PENDING_KEY]. */
@@ -444,6 +452,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
 
     /** Runs every step not yet done; from the start if none is. */
     fun run() = synchronized(running) {
+        t.begins()
         val done = if (flag.exists()) lastDone() else -1
         for (step in Step.values()) {
             if (step.ordinal <= done) continue
@@ -456,6 +465,7 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
 
     /** The steps up to and including [Step.KEYS]: quick, and after them nothing can be read. */
     fun runThroughKeys() = synchronized(running) {
+        t.begins()
         val done = if (flag.exists()) lastDone() else -1
         for (step in Step.values()) {
             if (step.ordinal > Step.KEYS.ordinal) break
@@ -519,6 +529,8 @@ class Eraser(private val t: Target, private val after: (Step) -> Unit = {}) {
                 ctx.externalCacheDirs.filterNotNull().forEach { out += Root(it) }
                 return out
             }
+
+        override fun begins() = Outbox.eraseBegins()
 
         override fun stopOtherProcesses() {
             // The recorder first, the polite way (it ends its current file,
