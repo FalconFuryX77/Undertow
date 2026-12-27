@@ -70,18 +70,29 @@ class RealServer {
   }
 }
 
+/// One request to a front. Once that is [stopped], which cuts whatever is
+/// going on there, nothing that becomes of a request is a test's fault.
+Future<void> _answer(bool Function() stopped, Future<void> Function() answer) async {
+  try {
+    await answer();
+  } catch (_) {
+    if (!stopped()) rethrow;
+  }
+}
+
 /// Stands in front of [target] as a server older than Stage 4d: no
 /// "restrict", check-in, orders or order-only logins (404), and no device
 /// states in the list.
 class OldServerFront {
   final HttpServer _server;
   final HttpClient _client = HttpClient();
+  bool _stopped = false;
   OldServerFront._(this._server);
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
   static Future<OldServerFront> start(Uri target) async {
     final s = OldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
-    s._server.listen((req) async {
+    s._server.listen((req) => _answer(() => s._stopped, () async {
       final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
       final path = req.uri.path;
       if (path.endsWith('/restrict') || path == '/v1/checkin' || path.endsWith('/order-token') || path.endsWith('/order') ||
@@ -106,11 +117,12 @@ class OldServerFront {
       req.response.headers.contentType = ContentType.json;
       req.response.write(text);
       await req.response.close();
-    });
+    }));
     return s;
   }
 
   Future<void> stop() async {
+    _stopped = true;
     _client.close(force: true);
     await _server.close(force: true);
   }
@@ -122,6 +134,7 @@ class OldServerFront {
 class HeldServerFront {
   final HttpServer _server;
   final HttpClient _client = HttpClient();
+  bool _stopped = false;
   HeldServerFront._(this._server);
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
   Completer<void>? hold;
@@ -131,18 +144,18 @@ class HeldServerFront {
 
   static Future<HeldServerFront> start(Uri target) async {
     final s = HeldServerFront._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
-    s._server.listen((req) async {
-      final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
-      final hold = s.hold;
-      if (hold != null && !hold.isCompleted && s.holds(req)) {
-        s.waiting++;
-        await hold.future;
-      }
-      if (!s.answers) {
-        (await req.response.detachSocket(writeHeaders: false)).destroy();
-        return;
-      }
+    s._server.listen((req) => _answer(() => s._stopped, () async {
       try {
+        final body = await req.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        final hold = s.hold;
+        if (hold != null && !hold.isCompleted && s.holds(req)) {
+          s.waiting++;
+          await hold.future;
+        }
+        if (!s.answers) {
+          (await req.response.detachSocket(writeHeaders: false)).destroy();
+          return;
+        }
         final out = await s._client.openUrl(req.method, target.resolve(req.uri.toString()));
         req.headers.forEach((k, v) {
           if (k != 'host') out.headers.set(k, v);
@@ -154,14 +167,14 @@ class HeldServerFront {
         await req.response.addStream(res);
         await req.response.close();
       } on IOException {
-        // The app has hung up (a lock ends what it was fetching), or the
-        // test is over ([stop]).
+        // The app has hung up (a lock ends what it was fetching or sending).
       }
-    });
+    }));
     return s;
   }
 
   Future<void> stop() async {
+    _stopped = true;
     _client.close(force: true);
     await _server.close(force: true);
   }
