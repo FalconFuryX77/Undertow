@@ -39,8 +39,10 @@ import 'support/pins.dart';
 
 const pins = {'own': '24681357', 'duress': '97531864', 'stopcode': '86420753', 'wrong': '11223344'};
 
-/// How long before a PIN goes in the script is told when it will.
-const notice = Duration(milliseconds: 2500);
+/// How long before a PIN goes in the script is told when it will. The script
+/// presses the button up to 7.5 s before: a slow emulator took six from the
+/// button to the lock.
+const notice = Duration(seconds: 9);
 
 Future<String> asked() async => ('${(await Process.run('getprop', ['debug.pinpower'])).stdout}').trim();
 

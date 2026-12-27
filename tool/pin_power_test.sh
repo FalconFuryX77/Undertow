@@ -173,7 +173,7 @@ start() { # start setup|again: the app afresh, at its cover
 }
 # On the emulator, by its own clock, so that adb's time does not count: waits
 # until <ms since 1970>, presses, and watches until the phone is locked and
-# the process gone (or about 20 s). Its shell counts in 32 bits: so the last
+# the process gone (or about 40 s). Its shell counts in 32 bits: so the last
 # nine digits, with a 1 before them.
 press() { # press <time> <yes: the phone is going to lock>
   sh "
@@ -181,7 +181,7 @@ press() { # press <time> <yes: the phone is going to lock>
     if [ \$d -gt 0 ]; then sleep \$((d / 1000)).\$(printf %03d \$((d % 1000))); else log -t pinpower 'too late by' \$((-d)); fi
     log -t pinpower 'power pressed'; input keyevent KEYCODE_POWER; log -t pinpower 'power sent'
     locked=; gone=; i=0; [ '$2' = yes ] || locked=never
-    while [ \$i -lt 100 ]; do
+    while [ \$i -lt 200 ]; do
       if [ -z \"\$locked\" ] && dumpsys trust | grep -q deviceLocked=1; then locked=yes; log -t pinpower 'phone locked'; fi
       if [ -z \"\$gone\" ] && [ ! -d /proc/$PID ]; then gone=yes; log -t pinpower 'process gone'; fi
       [ -n \"\$locked\" ] && [ -n \"\$gone\" ] && break
@@ -311,7 +311,7 @@ try() { # try <free|calm|try> <screen lock set: yes|no> <power: yes|no> [<per ce
   local name="$1" lock="$2" power="$3" delay=0 at said state l g f
   N=$((N + 1)); VERDICT="?"; WORK="?"
   if [ "$power" = yes ]; then
-    delay=$((LEN * $4 / 100 - LAG)); [ "$delay" -ge -1000 ] || delay=-1000
+    delay=$((LEN * $4 / 100 - LAG)); [ "$delay" -ge -7500 ] || delay=-7500
     echo "   $N, $name: power $delay ms after the PIN, for $4 % of a check of $LEN ms"
   else echo "   $N, $name: no power button"; fi
   unlock || return 1

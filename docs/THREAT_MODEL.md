@@ -290,11 +290,14 @@ after forcing an unlock of the phone itself, with time and tools.
   check takes on a slow phone has not been measured. An erase that has begun
   is finished at the next start.
   **Cases are left where a PIN just typed does nothing**, the duress PIN and
-  the stop code included (by the code, not tried): the app is swiped out of
+  the stop code included. By the code, not tried: the app is swiped out of
   the recent apps in that second; Android ends the app by itself; the check
-  takes longer than the ten seconds; or, on Android 15 and later, the phone
-  itself locks in that second: the hardware key works only while the phone is
-  unlocked, so the check fails.
+  takes longer than the ten seconds. Tried on the emulator (Android 16): the
+  phone itself locks in that second, with the power button, say. From Android
+  15 on the hardware key works only while the phone is unlocked, so the check
+  fails: in twelve tries of twelve the duress PIN erased nothing, the stop
+  code stopped nothing, a wrong PIN was not counted and the right one opened
+  nothing. It has to be typed again.
   Tested on a computer, where the test plays Android's part, and on an
   emulator (Android 16), also with the app frozen by Android; what is said
   here of a PIN being checked, on the computer only. Not tried: a phone that
