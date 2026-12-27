@@ -8,8 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 Uint8List pb(String pin) => Uint8List.fromList(utf8.encode(pin));
 
 /// Types [pin] on the app's keypad (PinPad), switching between its digit,
-/// letter and symbol layouts as needed.
-Future<void> typePin(WidgetTester t, String pin) async {
+/// letter and symbol layouts as needed. ([t] need not be a test's:
+/// shells_device_main.dart has none.)
+Future<void> typePin(WidgetController t, String pin) async {
   Finder k(String id) => find.byKey(Key(id));
   // On a small screen the keypad may be partly below the fold.
   Future<void> press(Finder f) async {

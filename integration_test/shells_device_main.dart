@@ -3,7 +3,9 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
+import 'package:gesture_unlock/providers/unlock_provider.dart';
 import 'package:gesture_unlock/vault/eraser.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/shells/android_shells.dart';
@@ -14,6 +16,8 @@ import 'package:gesture_unlock/services/vault_mover.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
+
+import 'support/pins.dart';
 
 /// Stage 4e device check, driven by tool/shells_test.sh (not `flutter
 /// test`: that uninstalls the app between runs, and these phases need the
@@ -214,20 +218,35 @@ Future<String> run(String phase, File c, Directory dir) async {
       return 'moved in $count parts $sizes (needed $needed pieces); verified $n items; before $before; after $after; left $left';
     case 'screen':
       // Settings > Storage pieces on screen; the script taps "Add storage
-      // pieces" and Android's Install three times.
+      // pieces" and Android's Install three times. In between the app asks
+      // for the PIN, typed from here: nothing outside sees the keypad's keys.
       if (await c.exists()) await c.delete();
       final v = VaultService(crypto: crypto, storageDir: () async => dir);
       await v.create(pin: Uint8List.fromList(pin.codeUnits), initialChunks: 2);
-      runApp(Provider<VaultService>.value(value: v, child: const MaterialApp(home: StorageScreen())));
+      runApp(MultiProvider(
+        providers: [
+          Provider<VaultService>.value(value: v),
+          ChangeNotifierProvider(create: (_) => UnlockProvider(vaultService: v)), // hears of a refused PIN
+        ],
+        child: const MaterialApp(home: StorageScreen()),
+      ));
+      final screen = LiveWidgetController(WidgetsBinding.instance);
+      var asked = false;
       for (var i = 0; i < 360 && !(v.session?.hasShells ?? false); i++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (asked || find.byKey(const Key('confirm-pin')).evaluate().isEmpty) continue;
+        asked = true; // typed once: a refused one is a failure
+        await screen.pump(const Duration(milliseconds: 500)); // the question has stopped moving
+        await typePin(screen, pin);
+        await screen.tap(find.byKey(const Key('confirm-pin-ok')));
       }
       final s = v.session!;
-      if (!s.hasShells) throw StateError('no shells taken in from the screen');
+      if (!s.hasShells) throw StateError('no shells taken in from the screen; the PIN ${asked ? 'asked for and typed' : 'never asked for'}');
+      if (!asked) throw StateError('shells taken in from the screen without asking for the PIN');
       await add(s, 'g0', 500, 3 * mb);
       final d = describe(s);
       await v.lock();
-      return 'the screen added storage; $d';
+      return 'the PIN asked for and typed; the screen added storage; $d';
     case 'opensNothing':
       try {
         final s = await VaultContainer(c, crypto).unlockWithPin(Uint8List.fromList(pin.codeUnits));
