@@ -29,30 +29,38 @@ Recording and storage:
   the app is wiped once it is used, and however the recording ends. The videos
   of the capture keys, which no release has yet, are made the same way.
   **In released versions too: v3.0.0 to v3.2.1.** Measured only on an emulator,
-  while it was very slow, in videos of about a minute: before, 24 to 25 seconds
-  of sound were missing from each of three; after, nothing from five of six,
-  and the last 2.5 seconds from one, which the app said. In another test there
-  the last 5 seconds were missing once: a phone that is as slow as that can
-  still lose sound, above all at the end. A real phone was not tried, neither
-  before nor after.
+  in videos of about a minute: before, 10 to 15 seconds of sound were missing
+  from each of three; now nothing from three. The worst case is an emulator
+  that makes about 6 pictures a second instead of 29. Before, on a night when
+  it was that slow by itself, 24 to 25 seconds were missing from each of three;
+  now, kept busy on purpose, nothing from four of six, and the last 0.9 and 2.5
+  seconds from two, whose names say so. A phone that is as slow as that can
+  still lose sound at the end. A real phone was not tried, neither before nor
+  after.
+- **The end of the sound is no longer cut off.** When a video or a sound
+  recording is stopped, the app waits for the last sound from the microphone, a
+  second at most, and lets the encoder finish what waits as long as it gets on
+  with it, 15 seconds at most; before, it had 5 seconds, or 3 in the sound
+  recorder. On the emulator Stop takes no longer than before. Locking the vault
+  waits for none of it.
 - The same for the sound recorder, on its screen and with the volume keys.
   **The code that throws sound away is in v2.1.0 to v3.2.1.** It was not seen to
   happen: on the emulator nothing was missing from two recordings of a minute,
   neither before nor after.
 - If sound is missing all the same, the app says so, with the seconds: at the
-  end, like lost pictures; and of what was recorded while the vault was locked,
-  in its name in the vault, "(3.2 s of sound missing)". No notification says
-  it. Less than a tenth of a second is not told, nor is up to 0.3 seconds at
-  the very end.
+  end, like lost pictures, and always in the name in the vault, "(3.2 s of
+  sound missing)". No notification says it. Less than a tenth of a second is
+  not told, nor is up to 0.3 seconds at the very end.
 - **Sound no longer runs ahead of the picture after a gap.** Where sound was
   missing, what came after was moved up to fill the gap, and so was heard too
   early until the end of the video. Now the gap stays where it was, and the
   sound after it is with its picture again, to within 35 milliseconds as far as
-  the times that Android gives are right. A video without such a gap is the
-  same file as before, byte for byte. **In released versions too: v3.0.0 to
-  v3.2.1.** Videos that are already in the vault stay as they are, and what was
-  not recorded stays missing; one that still waits, encrypted, is put right
-  when it moves in.
+  the times that Android gives are right. That also holds for the seconds that
+  were still in the microphone's own buffer when it ran over: they stay before
+  the gap. A video without such a gap is the same file as before, byte for
+  byte. **In released versions too: v3.0.0 to v3.2.1.** Videos that are already
+  in the vault stay as they are, and what was not recorded stays missing; one
+  that still waits, encrypted, is put right when it moves in.
 - What the vault has no room for waits, encrypted, and now moves in by itself
   as soon as there is room: something was deleted, or storage was added.
   Before, only the next unlock tried again.

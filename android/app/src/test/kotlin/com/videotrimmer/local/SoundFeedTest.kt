@@ -40,6 +40,18 @@ class SoundFeedTest {
         private var gone = false
         var lost = 0L
         var fails = false
+
+        /** So many moments that were recorded haven't arrived yet. */
+        @Volatile var late = 0
+
+        /** How long each answer takes. */
+        @Volatile var slowMs = 0L
+
+        /** Its times are so many moments behind. */
+        @Volatile var behind = 0
+
+        /** It doesn't answer, whether asked to wait or not. */
+        @Volatile var dead = false
         val seen: MutableSet<ByteArray> = Collections.newSetFromMap(IdentityHashMap())
 
         override var atUs = 0L
@@ -61,10 +73,11 @@ class SoundFeedTest {
 
         override fun read(into: ByteArray, wait: Boolean): Int = synchronized(lock) {
             seen.add(into)
-            while (wait && buffer.size * 2 < into.size && !fails && !gone) lock.wait()
+            if (slowMs > 0) lock.wait(slowMs)
+            while ((dead || wait && (buffer.size - late) * 2 < into.size) && !fails && !gone) lock.wait(20)
             if (fails || gone) return -3
-            val n = minOf(into.size / 2, buffer.size)
-            if (n > 0) atUs = buffer.first() * 1_000_000 / RATE
+            val n = minOf(into.size / 2, buffer.size - late)
+            if (n > 0) atUs = (buffer.first() - behind) * 1_000_000 / RATE
             val b = ByteBuffer.wrap(into).order(ByteOrder.LITTLE_ENDIAN)
             repeat(n) { b.putShort(number(buffer.poll()!!)) }
             n * 2
@@ -194,6 +207,123 @@ class SoundFeedTest {
     }
 
     @Test
+    fun `sound that the microphone delivers only after stop is waited for, until then and no longer`() {
+        val e = Encoder()
+        val f = feed(mic, e)
+        f.goOn(mic, 2000)
+        mic.late = 2500 * RATE / 1000
+        mic.record(2500)
+        f.stop()
+        assertEquals(4_500_000L, f.untilUs)
+        for (ms in listOf(2000, 1100, 300)) { // it comes in pieces
+            assertFalse("it waits", f.join(100))
+            mic.late = ms * RATE / 1000
+        }
+        assertFalse("it waits", f.join(100))
+        mic.late = 0
+        mic.record(100) // and it goes on
+        assertTrue(f.join(700))
+        assertArrayEquals(of(0L until 4500L * RATE / 1000), e.got.toByteArray())
+        assertTrue(e.ended)
+        assertWiped(e.seen)
+    }
+
+    @Test
+    fun `what the microphone still holds arrives, however late its turn comes`() {
+        val e = Encoder(takes = false)
+        val f = feed(mic, e)
+        f.goOn(mic, 11_000)
+        mic.record(3000)
+        f.stop()
+        assertFalse(f.join(SoundFeed.LATE_MS + 200))
+        mic.slowMs = 30 // the encoder is faster now, and waits for each bit
+        e.takes = true
+        assertTrue(f.join(5000))
+        assertArrayEquals(of(0L until 14_000L * RATE / 1000), e.got.toByteArray())
+    }
+
+    @Test
+    fun `sound that comes bit by bit after stop is waited for, but not for ever`() {
+        val e = Encoder()
+        val f = feed(mic, e)
+        f.goOn(mic, 1000)
+        mic.behind = 60 * RATE // its times never reach the end
+        f.stop()
+        val since = System.nanoTime()
+        while (f.join(20).not()) {
+            mic.record(20)
+            assertTrue("it goes on and on", System.nanoTime() - since < 5_000_000_000)
+        }
+        val ms = (System.nanoTime() - since) / 1_000_000
+        assertTrue("only $ms ms", ms > SoundFeed.LATE_MS - 100)
+        assertTrue(e.ended)
+        assertEquals("all that it read", mic.nowUs * RATE / 1_000_000 - mic.waiting, e.got.size() / 2L)
+    }
+
+    @Test
+    fun `a microphone that gives nothing more after stop, or doesn't even answer, holds it up for a second`() {
+        for (answers in listOf(true, false)) {
+            val m = Mic()
+            val e = Encoder()
+            val f = feed(m, e)
+            f.goOn(m, 1000)
+            until("the queue to be empty") { f.waiting == 0 }
+            m.dead = !answers
+            m.late = 500 * RATE / 1000
+            m.record(500)
+            Thread.sleep(400) // that is before the end, and doesn't count
+            val since = System.nanoTime()
+            f.stop()
+            until("the end") { e.ended }
+            val ms = (System.nanoTime() - since) / 1_000_000
+            assertTrue("$ms ms", ms in SoundFeed.LATE_MS - 100..SoundFeed.LATE_MS + 2000)
+            m.stop()
+            assertTrue(f.join(2000))
+            assertTrue("what it gave is there", e.got.size() >= RATE * 2 - BLOCK)
+            assertEquals(emptyList<String>(), failures)
+        }
+    }
+
+    @Test
+    fun `the end has time as long as something moves on, but not for ever, and none if nothing does`() {
+        val stuck = EndLimit(5000)
+        assertFalse(stuck.over(1_000_000, 7))
+        assertFalse(stuck.over(1_005_000, 7))
+        assertTrue(stuck.over(1_005_001, 7))
+
+        val slow = EndLimit(5000)
+        for (s in 0..15) assertFalse("$s s", slow.over(2_000_000L + s * 1000, s / 4L))
+        assertTrue("fifteen seconds are enough", slow.over(2_015_001, 99))
+
+        val stops = EndLimit(3000)
+        assertFalse(stops.over(0, 1))
+        assertFalse(stops.over(2900, 2))
+        assertFalse(stops.over(5900, 2))
+        assertTrue(stops.over(5901, 2))
+    }
+
+    @Test
+    fun `what the encoder has taken shows that it moves on`() {
+        val e = Encoder(takes = false)
+        val f = feed(mic, e)
+        f.goOn(mic, 3000)
+        assertEquals(0L, f.taken)
+        e.takes = true
+        until("the queue to be empty") { f.waiting == 0 && f.taken == e.got.size().toLong() }
+        assertTrue(f.taken >= 3000L * RATE / 1000 * 2 - BLOCK)
+        f.quit()
+        mic.stop()
+        assertTrue(f.join(2000))
+    }
+
+    @Test
+    fun `a phone that refuses the priority of sound still records`() {
+        var asked = 0
+        soundFirst { asked = it; throw SecurityException("no") }
+        assertEquals(-16, asked)
+    }
+
+    @Test
     fun `an encoder that never takes anything again holds nothing up, and all is wiped`() {
         val e = Encoder(takes = false)
         val f = feed(mic, e)
@@ -315,6 +445,32 @@ class SoundFeedTest {
         // Moment 4000 was recorded at 1.3 s: the next is number 4096.
         assertEquals(1_312_000L, c.next(800, 9_000_000, 1_300_000_000, 4000))
         assertEquals(1_412_000L, c.next(800, 9_000_000, null))
+    }
+
+    @Test
+    fun `if the microphone's buffer ran over, the gap is behind what it held, not before`() {
+        // As measured: read until 1 s, then not for 6 s. It holds 4 s; Android's time is of the newest at once.
+        val c = SoundClock(8000)
+        assertEquals(0L, c.next(8000, 1_000_000, 1_000_000_000, 8000))
+        val full = 8000L + 32_000
+        val at = ArrayList<Long>()
+        // Until Android records again its time is up to 100 ms too late.
+        at.add(c.next(2000, 7_000_000, 7_095_000_000, full))
+        repeat(15) { at.add(c.next(2000, 7_000_000, 7_010_000_000, full + 80)) }
+        assertEquals("before the gap", (0 until 16).map { 1_000_000L + it * 250_000 }, at)
+        assertEquals("behind it", 7_000_000L, c.next(80, 7_010_000, 7_010_000_000, full + 80))
+        assertEquals(7_010_000L, c.next(800, 7_110_000, 7_110_000_000, full + 880))
+    }
+
+    @Test
+    fun `a clock that runs a little differently makes no gap, however long it goes on`() {
+        val c = SoundClock(8000)
+        var last = c.next(800, 100_000, 100_000_000, 800)
+        for (i in 2L..20_000) {
+            val at = c.next(800, i * 100_010, i * 100_010_000, i * 800)
+            assertEquals("at $i", 100_010.0, (at - last).toDouble(), 15.0)
+            last = at
+        }
     }
 
     // ─── What is missing ───────────────────────────────────────────

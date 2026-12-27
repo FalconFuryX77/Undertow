@@ -272,6 +272,7 @@ void main() {
     await t.tap(find.byKey(const Key('rec-button')));
     await until(t, () => find.textContaining(Tx.savedToTheVault).evaluate().isNotEmpty, 'it is in the vault');
     expect(find.text('${Tx.savedToTheVault} ${Tx.soundMissingX('7.5')}'), findsOneWidget);
+    expect(service.session!.entries.map((e) => e.item.title), contains(contains('(7.5 s of sound missing)')), reason: 'and it can be read later');
     unlock.lockVault();
     await until(t, () => !service.isUnlocked, 'the vault locked');
     await end(t);

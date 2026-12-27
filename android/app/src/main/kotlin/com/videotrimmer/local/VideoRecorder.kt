@@ -8,7 +8,6 @@ import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
-import android.os.Process
 import android.os.SystemClock
 import android.view.Surface
 import java.io.ByteArrayOutputStream
@@ -48,6 +47,9 @@ class VideoRecorder(
         private const val VIDEO_TRACK = 1
         private const val AUDIO_TRACK = 2
 
+        /** So long after the end the encoders may do nothing at all ([EndLimit]). */
+        private const val END_MS = 5000L
+
         /** ISO 23091-2: BT.2020 colours, HLG, limited range. */
         private val HLG = byteArrayOf(9, 18, 9, 0)
     }
@@ -86,6 +88,9 @@ class VideoRecorder(
     private var soundUs = 0L
     private var gaps: SoundGaps? = null
     private val cutWait = CutWait()
+
+    /** Taken from the encoders so far. */
+    private var pieces = 0L
 
     val durationMs: Long get() = if (firstPts < 0) 0 else (lastPts - firstPts) / 1000
 
@@ -254,11 +259,11 @@ class VideoRecorder(
 
     private fun drainLoop() {
         // Little work, but 50 pieces a second or more: on a busy phone the sound falls behind if each has to wait for its turn.
-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        soundFirst()
         val info = MediaCodec.BufferInfo()
         val turns = Turns({ drainOne(video, VIDEO_TRACK, info, it) }, if (hasAudio) ({ drainOne(audio!!, AUDIO_TRACK, info, it) }) else null)
         var lastSpace = 0L
-        var deadline = Long.MAX_VALUE
+        val end = EndLimit(END_MS)
         try {
             while (!turns.done && !quit) {
                 beginning?.let {
@@ -282,9 +287,7 @@ class VideoRecorder(
                         requestStop()
                     }
                 }
-                if (stopping && deadline == Long.MAX_VALUE) deadline = now + 5000
-                // An encoder that never reports the end mustn't hold the file open.
-                if (now > deadline) break
+                if (stopping && end.over(now, pieces + (feed?.taken ?: 0))) break
             }
             val o = out
             val f = feed
@@ -294,6 +297,9 @@ class VideoRecorder(
             stopping = true
         } finally {
             early?.wipe()
+            // Before the storage is waited for, which may take long.
+            feed?.quit()
+            mic?.stop()
             try {
                 out?.finish()
             } catch (e: Throwable) {
@@ -315,6 +321,7 @@ class VideoRecorder(
             return Got.ONE
         }
         if (idx < 0) return Got.NOTHING
+        pieces++
         val buf = codec.getOutputBuffer(idx)
         if (buf != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
             val raw = ByteArray(info.size)
@@ -432,8 +439,8 @@ class VideoRecorder(
      */
     fun stop(): String? {
         requestStop()
-        // The encoders get five seconds to end ([drainLoop]). And up to 64 MB may still wait for a slow storage.
-        drain?.join(30_000)
+        // The encoders have a limit ([EndLimit]). And up to 64 MB may still wait for a slow storage.
+        drain?.join(EndLimit.ALL_MS + 25_000)
         return error
     }
 

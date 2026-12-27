@@ -241,7 +241,7 @@ void main() {
       rec.sounds.addAll(['s', 't']);
     }
 
-    test('is in the name of what was recorded while the vault was locked', () async {
+    test('is in the name, and of what was recorded while the vault was locked only there', () async {
       await three();
       expect(await provider.importRecordings(), 3);
       expect(titles(), [
@@ -252,10 +252,14 @@ void main() {
       expect(provider.soundMissing, Duration.zero, reason: 'nobody waits to be told');
     });
 
-    test('of what the open vault recorded it is told to the screen, each time anew', () async {
+    test('is in the name of what the open vault recorded, too, and told to the screen, each time anew', () async {
       await three();
       expect(await provider.importRecordings(startedHere: true), 3);
-      expect(titles(), ['Recording 2026-12-24 14.03.09 (cut short).m4a', 'Recording 2026-12-24 14.03.09.m4a', '$video.mp4']);
+      expect(titles(), [
+        'Recording 2026-12-24 14.03.09 (cut short) (12.0 s of sound missing).m4a',
+        'Recording 2026-12-24 14.03.09.m4a',
+        '$video (3.2 s of sound missing).mp4',
+      ]);
       expect(provider.soundMissing, const Duration(milliseconds: 12099), reason: 'the camera counts its own');
       await provider.importRecordings(startedHere: true);
       expect(provider.soundMissing, Duration.zero);

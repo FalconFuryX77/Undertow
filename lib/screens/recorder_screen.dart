@@ -120,7 +120,8 @@ class _RecorderScreenState extends State<RecorderScreen> {
   }
 
   Future<void> _waitFor(bool Function(RecorderStatus) ok) async {
-    final end = DateTime.now().add(const Duration(seconds: 15));
+    // On a very busy phone the end alone may take 15 seconds.
+    final end = DateTime.now().add(const Duration(seconds: 20));
     while (DateTime.now().isBefore(end)) {
       await _refresh();
       if (ok(_status)) return;

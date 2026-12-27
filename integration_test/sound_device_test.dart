@@ -17,6 +17,7 @@ import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
 import 'package:gesture_unlock/screens/camera_screen.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
+import 'package:gesture_unlock/text/texts.g.dart';
 import 'package:gesture_unlock/vault/vault_index.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
@@ -88,7 +89,10 @@ void main() {
       await waitFor(t, () => there('camera-timer'), 'the video');
       await hold(t, minute);
       await t.tap(key('camera-stop'));
-      await waitFor(t, () => of('camera').length == i, 'it to be in the vault');
+      final saved = find.textContaining(Tx.videoSavedToTheVault);
+      await waitFor(t, () => saved.evaluate().isNotEmpty, 'it to be in the vault');
+      final told = (saved.evaluate().first.widget as Text).data!;
+      expect(of('camera'), hasLength(i));
       final e = of('camera').reduce((a, b) => a.item.createdAt.isAfter(b.item.createdAt) ? a : b);
       final mp4 = await svc.session!.readAll(e), picture = Track.of(mp4, 'vide'), sound = Track.of(mp4, 'soun');
       final frame = sound.steps.reduce(min), gaps = [for (final x in sound.steps) if (x > frame + 1) x - frame];
@@ -96,8 +100,7 @@ void main() {
           'missing ${gaps.fold(0.0, (a, b) => a + b).round()} ms of the sound, in ${gaps.length} gaps, the longest ${gaps.fold(0.0, max).round()} ms; '
           'it ends ${(picture.starts + picture.lasts - sound.starts - sound.lasts).round()} ms before the last picture');
       await waitFor(t, () => there('camera-video'), 'the camera');
-      final told = find.textContaining('of the sound').evaluate().map((e) => (e.widget as Text).data);
-      say('camera $i: the app says ${told.isEmpty ? 'nothing about it' : '"${told.first}"'}');
+      say('camera $i: the app says "$told"');
     }
     await t.pumpWidget(const SizedBox());
     await hold(t, const Duration(seconds: 2));

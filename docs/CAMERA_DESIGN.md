@@ -218,9 +218,23 @@ One screen for photos and videos, without modes.
   Each bit is wiped once the encoder has it, and all of it however the
   recording ends. If that is full, the microphone's own buffer fills: 4
   seconds, or less on a phone that refuses so much. That one belongs to
-  Android, and the app can't wipe it. Only when it runs over is sound lost. At
-  Stop, what was recorded until then is still encoded, for five seconds at
-  most; what the microphone records after it is not in the video.
+  Android, and the app can't wipe it. Only when it runs over is sound lost.
+- **The end of the sound.** At Stop the microphone has not delivered the last
+  bit yet. It is waited for, one second in all, so that a microphone that
+  gives nothing more can't hold up Stop. What was recorded until Stop is still
+  encoded, as long as something moves on: after five seconds in which nothing
+  did (three in the sound recorder) an encoder counts as stuck, and after 15
+  seconds the file is closed in any case (`EndLimit`). What the microphone
+  records after Stop is not in the video. On the emulator Stop takes as long as
+  before: 0.3 seconds for a video, 0.16 for a sound recording. Before the
+  storage is waited for, the microphone is off and what waited is wiped.
+- **A lock doesn't wait for any of that.** The vault closes while the camera is
+  still finishing: 4 milliseconds on the emulator, 50 with the emulator kept
+  busy, when the camera took 4.6 seconds. Then the app's process ends, and with
+  it the camera, the microphone and what waited in memory. If that comes before
+  the file is finished, the end of the video is missing; what was stored until
+  then is kept, encrypted. The capture keys' recorder has a process of its own
+  and goes on, as before.
 - **Why sound was lost before.** What the encoder has finished is taken by the
   thread that also takes the pictures, and it took one piece of sound each
   time round. On the emulator that was too slow: with the queue, but still one
@@ -231,22 +245,31 @@ One screen for photos and videos, without modes.
   four pieces of sound, then a look for a picture. And the thread has the
   priority that Android gives sound. Without that the queue was full in three
   of nine videos on the slower emulator, with it in none of ten.
-- **Sound that is still lost there.** The slower emulator needs about 20
-  milliseconds for one piece of sound, and there are 43 a second: little is
-  left over. In another test the queue did fill up. What is still in it at Stop
-  has five seconds, and that can be too little: once the sound ended 5.2 seconds
-  before the pictures. And from one of six videos the last 2.5 seconds were
-  missing though the queue had room: at Stop the microphone had not delivered
-  them yet, and the app doesn't wait for sound that comes later.
+- **Sound that is still lost.** On the emulator at its normal speed: none, in
+  three videos of a minute. With two busy loops for each of its cores, when it
+  makes 6 pictures a second instead of 29: none in gaps, but two of six videos
+  ended without their last sound, 0.9 and 2.5 seconds, which their names say.
+  Most likely the microphone had not delivered it a second after Stop; that was
+  not measured in those two. With a longer wait it was not seen in three more
+  videos, which proves little: there the last sound came within 0.9 seconds.
+  The emulator's own microphone reports errors in that state.
 - **Sound that is missing** is told from the times of what was recorded: what
   comes after it is late. The seconds are counted, kept with the recording,
-  encrypted, and told at the end, or in the item's name if it was recorded
-  while the vault was locked. In the video it is a gap in its place: the frame
-  before it lasts until the next one begins (`Mp4Writer`, Mp4Export.kt). It counts as a
-  gap when the sound would otherwise be heard more than 35 ms before its
-  picture, however that came about; from 45 ms on it is noticed (ITU-R
-  BT.1359). Else the frames stay evenly spaced, as the encoder made them. A
-  sound recording has no times; there what comes after moves up.
+  encrypted, and told at the end and in the item's name: nobody sees the end
+  if the vault locks first, or if a recording has to wait for room. In the
+  video it is a gap in its place: the frame before it lasts until the next one
+  begins (`Mp4Writer`, Mp4Export.kt). It counts as a gap when the sound would
+  otherwise be heard more than 35 ms before its picture, however that came
+  about; from 45 ms on it is noticed (ITU-R BT.1359). Else the frames stay
+  evenly spaced, as the encoder made them. A sound recording has no times;
+  there what comes after moves up.
+- **Where the gap is.** Android says when the newest sound was recorded, not
+  the sound that is read next. Once the microphone's buffer has run over, that
+  time is at once later by the whole gap, though up to 4 seconds from before
+  the gap are still to be read. Measured on the emulator, with six seconds in
+  which nothing was read. So a later time counts only from the moment it was
+  given for (`SoundClock`). Before, those seconds would have been moved behind
+  the gap.
 - **Sound that is behind at a cut.** A part should have the sound of its own
   pictures. If the sound is a second or more behind, the part goes on until it
   has caught up, over three more key frames at most, about three seconds.

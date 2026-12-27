@@ -76,9 +76,10 @@ bool holds(Uint8List hay, List<int> needle) {
   return false;
 }
 
-/// How long each picture of an MP4 is shown, in milliseconds: its "stts"
-/// box, of the track that has "vmhd" (the picture's).
-List<double> pictureTimes(Uint8List mp4) {
+/// How long each picture of an MP4 is shown, in milliseconds, and the numbers
+/// of those that stand on their own: its "stts" and "stss" boxes, of the
+/// track that has "vmhd" (the picture's).
+({List<double> times, List<int> keys}) pictures(Uint8List mp4) {
   final d = ByteData.sublistView(mp4);
   int find(String box, int from) {
     final n = latin1.encode(box);
@@ -101,8 +102,11 @@ List<double> pictureTimes(Uint8List mp4) {
     final n = d.getUint32(stts + 12 + 8 * i), ms = d.getUint32(stts + 16 + 8 * i) * 1000 / scale;
     out.addAll(List.filled(n, ms));
   }
-  return out;
+  final stss = find('stss', track);
+  return (times: out, keys: [for (var i = 0; i < d.getUint32(stss + 8); i++) d.getUint32(stss + 12 + 4 * i) - 1]);
 }
+
+List<double> pictureTimes(Uint8List mp4) => pictures(mp4).times;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -132,6 +136,20 @@ void main() {
     }
 
     Future<Map<String, Object?>> applied() async => (await camera.invokeMapMethod<String, Object?>('applied'))!;
+
+    /// Goes on filming until [enough]. Not for a fixed time: a slow emulator
+    /// needs a second and more for its first picture.
+    Future<VideoStatus> filming(String what, bool Function(VideoStatus st) enough) async {
+      final w = Stopwatch()..start();
+      while (true) {
+        final st = await VaultCamera.videoStatus();
+        expect(st.recording, isTrue, reason: what);
+        expect(st.ended, isNull, reason: what);
+        if (enough(st)) return st;
+        expect(w.elapsed, lessThan(const Duration(seconds: 60)), reason: '$what: only ${st.duration}, part ${st.part}');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
 
     // ── 0. How long until there is a picture ──
     // Without a screen, so without what Flutter needs to show one.
@@ -303,15 +321,11 @@ void main() {
     }
 
     // ── 5. Every video level, and one cut into parts ──
-    Future<List<(IndexEntry, Map<String, Object?>)>> record(String level, {int seconds = 3, int? partBytes}) async {
+    Future<List<(IndexEntry, Map<String, Object?>)>> record(String level, {int seconds = 3, int parts = 1, int? partBytes}) async {
       c = await open(video: true, quality: CameraQuality(video: level));
       final had = s.entries.map((e) => e.item.id).toSet();
       final r = (await camera.invokeMapMethod<String, Object?>('startVideo', {'key': pub, 'audio': true, 'partBytes': ?partBytes}))!;
-      await Future<void>.delayed(Duration(seconds: seconds));
-      final st = await VaultCamera.videoStatus();
-      expect(st.recording, isTrue);
-      expect(st.ended, isNull);
-      expect(st.duration, greaterThan(const Duration(seconds: 1)));
+      final st = await filming(level, (st) => st.duration >= Duration(seconds: seconds) && st.part >= parts);
       expect(st.left, greaterThan(const Duration(minutes: 1)));
       expect(st.bytes, greaterThan(1000));
       expect(st.rate, greaterThan(0));
@@ -346,7 +360,7 @@ void main() {
       if (want.stereo) expect(snd!['rate'], 48000);
     }
 
-    final parts = await record('small', seconds: 8, partBytes: 200000);
+    final parts = await record('small', seconds: 8, parts: 2, partBytes: 200000);
     for (final (e, probe) in parts) {
       say('${e.item.title}: ${e.byteLength} bytes, ${probe['durationMs']} ms, a frame ${probe['frame']}');
       expect(probe['frame'], isNotNull, reason: 'each part plays by itself');
@@ -373,7 +387,7 @@ void main() {
         final before = ids();
         final r = (await camera.invokeMapMethod<String, Object?>('startVideo', {'key': pub, 'audio': true}))!;
         expect(r['photo'], size == null ? isNull : [size.width, size.height], reason: 'as was said before the video');
-        await Future<void>.delayed(const Duration(seconds: 2));
+        await filming(level, (st) => st.duration >= const Duration(seconds: 2));
         if (photos && size != null) {
           final w = Stopwatch()..start(), took = <int>[];
           for (var i = 0; i < 3; i++) {
@@ -393,8 +407,8 @@ void main() {
           expect((await VaultCamera.videoStatus()).ended, isNull);
           say('$level: no photos during it with this camera');
         }
-        await Future<void>.delayed(const Duration(seconds: 1));
-        final st = await VaultCamera.videoStatus();
+        final had = (await VaultCamera.videoStatus()).duration;
+        final st = await filming(level, (st) => st.duration >= had + const Duration(seconds: 1));
         expect((await VaultCamera.stopVideo())!.error, isNull);
         final (_, mp4) = await newest(before);
         final probe = await VaultRecorder.probeMedia(mp4);
@@ -427,7 +441,7 @@ void main() {
     if (await VaultCamera.videoPhoto('standard') != null) {
       final before = ids();
       await VaultCamera.startVideo(pub);
-      await Future<void>.delayed(const Duration(seconds: 3));
+      await filming('with a photo at the end', (st) => st.duration >= const Duration(seconds: 3));
       final last = VaultCamera.photo();
       expect((await VaultCamera.stopVideo())!.error, isNull);
       expect((await last).data.length, greaterThan(1000), reason: 'the photo just asked for counts');
@@ -445,22 +459,39 @@ void main() {
     var b = await VaultCamera.secondsBefore(true);
     say('seconds before: on ${b.on}, keeps ${b.keeps.inMilliseconds} ms, sound ${b.sound}, off ${b.off}');
     if (b.on) {
-      await Future<void>.delayed(const Duration(seconds: 8));
-      final kept = (await camera.invokeMapMethod<String, Object?>('earlyStatus'))!;
-      say('kept after eight seconds: $kept');
+      // For longer than it keeps, counted from when it is as much as that.
+      Future<Map<String, Object?>> status() async => (await camera.invokeMapMethod<String, Object?>('earlyStatus'))!;
+      final since = Stopwatch()..start();
+      while (((await status())['lengthMs'] as int) < b.keeps.inMilliseconds) {
+        expect(since.elapsed, lessThan(const Duration(seconds: 60)), reason: '${await status()}');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      await Future<void>.delayed(const Duration(seconds: 6));
+      final kept = await status();
+      say('kept after ${since.elapsedMilliseconds} ms: $kept');
       expect(staged(), isEmpty, reason: 'nothing of it is on the storage');
-      expect(kept['lengthMs'], inInclusiveRange(3500, 6500));
+      expect(kept['lengthMs'], greaterThanOrEqualTo(b.keeps.inMilliseconds));
       final had = ids();
       final w = Stopwatch()..start();
       final r = await VaultCamera.startVideo(pub);
       say('a video with ${r.before.inMilliseconds} ms before it began within ${w.elapsedMilliseconds} ms');
       expect(r.before, greaterThan(const Duration(seconds: 3)));
       final pressedAt = DateTime.now();
-      await Future<void>.delayed(const Duration(seconds: 2));
+      await filming('after the seconds before', (st) => st.duration >= r.before + const Duration(seconds: 2));
       expect((await VaultCamera.stopVideo())!.error, isNull);
       final (e, mp4) = await newest(had);
       final probe = await VaultRecorder.probeMedia(mp4);
       say('$probe');
+      // No more was kept than it takes to begin with a picture that stands on
+      // its own: from the second of these on it was too little. They come
+      // after as many pictures as the level has in a second, however long an
+      // emulator needs for them.
+      final p = pictures(mp4), second = p.keys.length > 1 ? p.keys[1] : p.times.length;
+      final group = p.times.take(second).fold(0.0, (a, b) => a + b);
+      say('kept ${r.before.inMilliseconds} ms, the first $second pictures of it last ${group.round()} ms');
+      expect(p.keys.first, 0);
+      expect(r.before.inMilliseconds - group, lessThan(b.keeps.inMilliseconds + 50), reason: 'no more than that');
+      expect(second, lessThanOrEqualTo(o.videoLevels['standard']!.fps + 1), reason: 'one stands on its own every second');
       expect(int.parse(probe['durationMs'] as String), greaterThan(r.before.inMilliseconds + 1000));
       expect(probe['frame'], isNotNull, reason: 'it begins with a picture that stands on its own');
       expect((probe['tracks'] as List).length, r.audio ? 2 : 1);
@@ -495,7 +526,7 @@ void main() {
     await svc2.session!.importBytes(Uint8List(await svc2.session!.roomLeft() - 350000), filler);
     await open(video: true, quality: const CameraQuality(video: 'small'));
     await camera.invokeMethod('startVideo', {'key': pub2, 'audio': true, 'partBytes': 200000});
-    await Future<void>.delayed(const Duration(seconds: 10));
+    await filming('more than there is room for', (st) => st.duration >= const Duration(seconds: 8) && st.part >= 3);
     expect((await VaultCamera.stopVideo())!.error, isNull);
     final all = staged().length;
     final now = await vault2.importRecordings(startedHere: true);
@@ -546,7 +577,7 @@ void main() {
     // ── 7. Another app takes the camera away ──
     await open(video: true);
     await VaultCamera.startVideo(pub);
-    await Future<void>.delayed(const Duration(seconds: 2));
+    await filming('before it is taken away', (st) => st.duration >= const Duration(seconds: 2));
     say('take');
     var st = await VaultCamera.videoStatus();
     for (var i = 0; i < 60 && st.ended == null; i++) {

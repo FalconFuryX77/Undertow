@@ -8,6 +8,18 @@ import android.media.MediaCodec
 import android.os.Process
 import android.os.SystemClock
 
+/**
+ * Gives this thread the priority that Android gives sound: on a busy phone it
+ * mustn't wait for others. A phone may refuse that ([set] throws); then the
+ * recording goes on without.
+ */
+fun soundFirst(set: (Int) -> Unit = Process::setThreadPriority) {
+    try {
+        set(Process.THREAD_PRIORITY_AUDIO)
+    } catch (_: Exception) {
+    }
+}
+
 /** The phone's microphone, for a [SoundFeed]: 16 bits, one or two channels. */
 class Microphone private constructor(
     private val rec: AudioRecord,
@@ -61,8 +73,7 @@ class Microphone private constructor(
     override fun read(into: ByteArray, wait: Boolean): Int {
         if (first) {
             first = false
-            // The thread that reads it does nothing else, and mustn't wait for others.
-            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+            soundFirst() // the thread that reads it does nothing else
         }
         val n = rec.read(into, 0, into.size, if (wait) AudioRecord.READ_BLOCKING else AudioRecord.READ_NON_BLOCKING)
         if (n > 0) {

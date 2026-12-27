@@ -434,10 +434,10 @@ class VaultProvider extends ChangeNotifier {
   /// the open vault made itself.
   Duration soundMissing = Duration.zero;
 
-  /// In the name of what came in while the vault was locked, if sound is
-  /// missing. Of what it records while open, that is said at its end.
-  static String _silent(Duration missing, bool startedHere) {
-    final s = startedHere ? null : secondsMissing(missing);
+  /// In the name, if sound is missing. The screen says so too, but only if
+  /// it is still there at the end, and the recording didn't have to wait.
+  static String _silent(Duration missing) {
+    final s = secondsMissing(missing);
     return s == null ? '' : ' (${Tx.xOfSoundMissing(s)})';
   }
 
@@ -556,7 +556,7 @@ class VaultProvider extends ChangeNotifier {
             continue;
           }
           if (startedHere) soundMissing += r.soundMissing;
-          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}${_silent(r.soundMissing, startedHere)}$mark.${r.ext}';
+          final title = 'Recording ${_stamp(r.startedAt)}${r.complete ? '' : ' (cut short)'}${_silent(r.soundMissing)}$mark.${r.ext}';
           await store(
             r.data.length,
             () => session.importBytes(
@@ -665,7 +665,7 @@ class VaultProvider extends ChangeNotifier {
       final mark = startedHere ? '' : whileLocked;
       final title = video.raw
           ? 'Photo ${_stamp(video.startedAt)}$mark.dng'
-          : 'Video ${_stamp(video.startedAt)}$part$cut${_silent(video.soundMissing, startedHere)}$mark.mp4';
+          : 'Video ${_stamp(video.startedAt)}$part$cut${_silent(video.soundMissing)}$mark.mp4';
       videoProgress.value = 0;
       await store(
         video.length,

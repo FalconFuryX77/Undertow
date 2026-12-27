@@ -59,6 +59,9 @@ class SoundFeed(
 
         /** Moments that are read at a time: two frames of AAC. */
         const val BLOCK = 2048
+
+        /** After [stop] the last sound is still on its way from the microphone. It is waited for so long, in all. */
+        const val LATE_MS = 1000L
     }
 
     private class Block(val pcm: ByteArray, val atUs: Long)
@@ -70,6 +73,14 @@ class SoundFeed(
     /** Nothing more is read: what is in the [queue] is the rest. */
     private var last = false
     @Volatile private var over = false
+
+    /** When the microphone last answered, or its sound found room; and when it was told to [stop]. */
+    @Volatile private var heardNs = 0L
+    private var stoppedNs = 0L
+
+    /** Bytes the encoder has taken: as long as it grows, all goes on. */
+    @Volatile var taken = 0L
+        private set
 
     /** From when on sound was wanted, by the clock of its source. */
     @Volatile var fromUs = 0L
@@ -87,13 +98,18 @@ class SoundFeed(
 
     fun start() {
         fromUs = source.nowUs
+        heardNs = System.nanoTime()
         feeding.start()
         reading.start()
     }
 
     /** Takes only what was recorded until now. The encoder still gets all of it, and then hears that it was all. */
     fun stop() = synchronized(lock) {
-        if (untilUs == null) untilUs = source.nowUs
+        if (untilUs == null) {
+            untilUs = source.nowUs
+            stoppedNs = System.nanoTime()
+            lock.notifyAll()
+        }
     }
 
     /** Ends at once, and wipes what still waits. */
@@ -114,14 +130,23 @@ class SoundFeed(
 
     private fun read() {
         val pcm = ByteArray(BLOCK * frame)
+        var waitedNs = 0L
         try {
             while (!over) {
                 val stopped = untilUs != null
                 val n = source.read(pcm, wait = !stopped)
+                heardNs = System.nanoTime()
                 if (n < 0 && !stopped && !over) throw IllegalStateException("microphone read failed ($n)")
+                if (n < 0) return
+                if (n == 0 && stopped) {
+                    if (waitedNs > LATE_MS * 1_000_000) return
+                    Thread.sleep(10)
+                    waitedNs += System.nanoTime() - heardNs
+                    continue
+                }
                 val wanted = minOf(n, wanted(source.atUs))
                 if (wanted > 0) add(Block(pcm.copyOf(wanted), source.atUs))
-                if (stopped && n < pcm.size || wanted < n) return
+                if (wanted < n) return
             }
         } catch (e: Throwable) {
             onFailure(e)
@@ -151,13 +176,18 @@ class SoundFeed(
         } else {
             queue.add(b)
             queued += b.pcm.size
+            heardNs = System.nanoTime()
             lock.notifyAll()
         }
     }
 
-    /** Waits for what comes next; null: nothing does. */
+    /** Waits for what comes next; null: nothing does, or the microphone doesn't even answer any more after [stop]. */
     private fun next(): Block? = synchronized(lock) {
-        while (queue.isEmpty() && !last && !over) lock.wait()
+        while (queue.isEmpty() && !last && !over) {
+            val left = if (untilUs == null) 0 else LATE_MS - (System.nanoTime() - maxOf(heardNs, stoppedNs)) / 1_000_000
+            if (untilUs != null && left <= 0) break
+            lock.wait(left)
+        }
         queue.poll()?.also {
             queued -= it.pcm.size
             lock.notifyAll()
@@ -188,7 +218,9 @@ class SoundFeed(
         var given = 0
         try {
             while (given < b.pcm.size && !over) {
-                given += encoder.give(b.pcm, given, b.atUs + given / frame * 1_000_000L / rate)
+                val n = encoder.give(b.pcm, given, b.atUs + given / frame * 1_000_000L / rate)
+                given += n
+                taken += n
             }
         } finally {
             b.pcm.fill(0)
@@ -282,21 +314,77 @@ class Turns(private val picture: (Long) -> Got, private val sound: ((Long) -> Go
     }
 }
 
+/**
+ * How long the end of a recording may take. As long as what is left moves on
+ * it may, up to [ALL_MS]; after [stillMs] in which nothing did, an encoder
+ * is stuck and mustn't hold the file open.
+ */
+class EndLimit(private val stillMs: Long) {
+    companion object {
+        const val ALL_MS = 15_000L
+    }
+
+    private var began = -1L
+    private var moved = -1L
+    private var movedAt = 0L
+
+    /** Whether it took too long, at [nowMs]. [moving] grows with whatever moves on. The end began with the first call. */
+    fun over(nowMs: Long, moving: Long): Boolean {
+        if (began < 0) began = nowMs
+        if (moving != moved) {
+            moved = moving
+            movedAt = nowMs
+        }
+        return nowMs - movedAt > stillMs || nowMs - began > ALL_MS
+    }
+}
+
 /** When each bit of sound began, from the times that Android gives for the microphone. */
 class SoundClock(private val rate: Int) {
+    companion object {
+        /** Times that are so much later than before: sound is missing. Less is how exactly Android measures. */
+        const val JUMP_US = 20_000L
+    }
+
+    /** From the moment numbered [from] on: when the one numbered 0 would have begun. [was]: at first. */
+    private class Since(val from: Long, var zeroUs: Long, val was: Long = zeroUs)
+
     private var frames = 0L
     private var nextUs = 0L
+
+    /** The first is for what is read next. More follow while there are gaps in what the microphone's buffer holds. */
+    private val since = ArrayDeque<Since>()
 
     /**
      * When the next [n] moments began, which were just read, at [nowUs].
      * [stampNs]: when the one numbered [stampFrame] was recorded, by Android.
      * Null if it doesn't say: then they follow what was read before, however
      * long that lay in the microphone's buffer.
+     *
+     * The time is that of the last moment that Android recorded, not of the
+     * one read next. If its buffer ran over in between, the gap is behind all
+     * that the buffer held: only from [stampFrame] on is it later. How much
+     * later shows once Android records again: until that moment is read,
+     * a new time for it counts instead of the first.
      */
     fun next(n: Int, nowUs: Long, stampNs: Long?, stampFrame: Long = 0): Long {
         val lasts = n * 1_000_000L / rate
+        if (stampNs != null) {
+            val zero = (stampNs - stampFrame * 1_000_000_000L / rate) / 1000
+            val newest = since.peekLast()
+            when {
+                newest == null -> since.add(Since(0, zero))
+                Math.abs(zero - newest.was) < JUMP_US -> newest.zeroUs = zero
+                else -> {
+                    val better = zero < newest.was && newest.from > frames
+                    if (better) since.pollLast()
+                    since.add(Since(if (better) newest.from else stampFrame, zero))
+                }
+            }
+        }
+        while (since.size > 1 && since.elementAt(1).from <= frames) since.poll()
         val at = when {
-            stampNs != null -> (stampNs + (frames - stampFrame) * 1_000_000_000L / rate) / 1000
+            since.isNotEmpty() -> since.first.zeroUs + frames * 1_000_000L / rate
             frames > 0 -> nextUs
             else -> nowUs - lasts
         }

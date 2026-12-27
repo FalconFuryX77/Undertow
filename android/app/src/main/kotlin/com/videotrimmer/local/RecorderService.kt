@@ -625,7 +625,7 @@ class RecorderThread(
         /** Stop before the phone runs out of space. */
         const val MIN_FREE_BYTES = 200L * 1024 * 1024
 
-        /** An encoder that isn't done so long after the end mustn't hold the file open. */
+        /** So long after the end an encoder may do nothing at all ([EndLimit]). */
         const val END_MS = 3000L
     }
 
@@ -674,16 +674,16 @@ class RecorderThread(
 
             val info = MediaCodec.BufferInfo()
             val gaps = SoundGaps(SAMPLE_RATE)
-            var deadline = Long.MAX_VALUE
+            val end = EndLimit(END_MS)
+            var pieces = 0L
             var done = false
             var frameBuf = ByteArray(2048)
             var lastSpaceCheck = 0L
             while (!done) {
-                if (!running && deadline == Long.MAX_VALUE) {
+                if (!running) {
                     feed.stop()
-                    deadline = SystemClock.elapsedRealtime() + END_MS
+                    if (end.over(SystemClock.elapsedRealtime(), pieces + feed.taken)) break
                 }
-                if (SystemClock.elapsedRealtime() > deadline) break
                 var out = enc.dequeueOutputBuffer(info, 50_000)
                 while (out != MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -692,6 +692,7 @@ class RecorderThread(
                         csd = c
                         writer!!.config(fileStartedAt, SAMPLE_RATE, 1, c)
                     } else if (out >= 0) {
+                        pieces++
                         val buf = enc.getOutputBuffer(out)!!
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
                             if (frameBuf.size < info.size) frameBuf = ByteArray(info.size)
