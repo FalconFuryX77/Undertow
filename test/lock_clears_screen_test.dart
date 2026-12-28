@@ -26,12 +26,13 @@ void main() {
     ));
     await t.pumpAndSettle();
     await t.tap(find.text('import'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 20));
     await t.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('source-list.pdf'), findsOneWidget);
 
     clearVaultFromScreen();
-    await t.pump();
-    await t.pump(const Duration(milliseconds: 50));
+    await t.pump(); // the very next frame: it does not slide out either
 
     expect(find.text('cover'), findsOneWidget);
     expect(find.text('import'), findsNothing);

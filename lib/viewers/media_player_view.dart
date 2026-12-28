@@ -13,6 +13,7 @@ import '../navigation/vault_routes.dart';
 import '../theme/app_fonts.dart';
 import '../vault/crypto_primitives.dart';
 import 'vault_media_server.dart';
+import '../theme/phone_bars.dart';
 import '../theme/ui.dart';
 
 const _accent = Ui.signal;
@@ -168,25 +169,29 @@ class _MediaPlayerViewState extends State<MediaPlayerView> {
   }
 
   /// The same player, filling the screen: turned to landscape for a
-  /// landscape video, system bars hidden. Back (or the button) returns.
+  /// landscape video, system bars hidden. Back (or the button) returns, and
+  /// so does a lock: also one that comes before it has opened.
   Future<void> _fullScreen(VideoPlayerController c) async {
     final landscape = c.value.aspectRatio > 1.0;
-    await SystemChrome.setPreferredOrientations(landscape
-        ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
-        : const [DeviceOrientation.portraitUp]);
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-    if (!mounted) return;
-    await pushVaultRoute(
-      context,
-      PageRouteBuilder<void>(
-        settings: RouteSettings(name: Tx.vaultVideoFull),
-        pageBuilder: (_, _, _) => _FullScreenVideo(controller: c, onToggle: _togglePlay),
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
-      ),
-    );
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    await SystemChrome.setPreferredOrientations(const []);
+    try {
+      await SystemChrome.setPreferredOrientations(landscape
+          ? const [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+          : const [DeviceOrientation.portraitUp]);
+      await PhoneBars.hide();
+      if (!mounted) return;
+      await pushVaultRoute(
+        context,
+        PageRouteBuilder<void>(
+          settings: RouteSettings(name: Tx.vaultVideoFull),
+          pageBuilder: (_, _, _) => _FullScreenVideo(controller: c, onToggle: _togglePlay),
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+        ),
+      );
+    } finally {
+      await PhoneBars.asAtStart();
+      await SystemChrome.setPreferredOrientations(const []);
+    }
     if (mounted) setState(() {});
   }
 

@@ -3,6 +3,320 @@
 Every release of Undertow (called SecretVault until v3.0.0), newest first.
 Security-relevant changes are marked **security**.
 
+## A vault left open locks in time (unreleased)
+
+- **security** A vault left open could still be open hours later. Its time
+  was kept by timers alone, and those stand still while the phone sleeps or
+  Android has frozen the app; coming back into the app then started the time
+  from zero. So it was with "Lock when I leave the app" turned off, and also
+  with it on, if the app was left while Android's file picker or a
+  permission question was open. Now Android tells the app how long it was
+  away, sleep included, before anything is drawn, and a vault whose time is
+  up locks at that moment: what comes on screen is the cover. **By their
+  code, released versions have this too: v2.1.0 to v3.2.1.**
+- **security** With "Lock when I leave the app" off, a vault left while a
+  file picker or a permission question was open did not lock at all, even
+  with the phone awake. It now locks after three minutes. (By their code,
+  released versions have this too: v2.1.0 to v3.2.1.)
+- The times themselves are the ones there were: with the switch on, the
+  vault locks as the app is left, or after three minutes if such a screen of
+  Android's was open; with it off, after the time set under "Lock when
+  idle". With the switch off, an import, an export, a backup, or a recovery
+  code being copied down (for ten minutes at most) still holds the lock off.
+  A restore still gets the cover instead of a lock.
+- **security** With the switch off, sound that was being recorded kept the
+  vault open while the recorder's screen was open, also after the app was
+  left or the screen went off, for as long as the recording ran. **In
+  released versions too: v2.1.0 to v3.2.1.** Now that counts only while the
+  app is in front. Once it is left the vault locks after its idle time, as
+  above, and the recording goes on. The same holds for a video in the
+  vault's camera, which ends at the lock; what was stored of it by then is
+  kept.
+- **security** A PIN takes about a second to check. If the app was left, or
+  the phone fell asleep, in that second, and the app was back before the
+  check had ended, the vault opened, however long that was. Now it opens
+  nothing if "Lock when I leave the app" is on, or if the app was away
+  longer than its time. The PIN has to be typed again; it does not count as
+  a wrong one. The duress PIN, the stop code and a wrong PIN do what they
+  always do, but the same is seen and felt after every PIN: no vibration, no
+  message, and the app starts again at the cover (during a restore the cover
+  just stays, except after the duress PIN). By their code, released versions
+  have the fault too: v2.0.0 to v3.2.1.
+- **security** Found on the emulator: a wrong PIN whose check was cut short
+  like that did not count after all. The count was not yet on the phone's
+  disk when the app's process ended; by the code, nor was the lockout after
+  the fifth. Now the app waits until they are. No release has this fault.
+- A message of the vault that was on screen at a lock slid out over the
+  cover. It now goes at once.
+- **security** If the vault locked just after a sheet, a dialog or a screen
+  of it was closed, the vault stayed on screen until that had finished
+  closing: up to half a second. If it locked while it was opening, its
+  "Add" button stayed on the cover. Right after setup or a move in, the
+  screen of that was seen under the cover sliding in. Now a lock ends all of
+  that at once, and the next thing drawn is the cover. (By their code,
+  released versions have this too: v2.1.0 to v3.2.1, the button since
+  v3.0.0.) One case is left: a lock while setup is still waiting for a
+  server. Setup then stays on screen until the app's process has ended.
+- Tried on an emulator (Android 16): coming back after Home, after the
+  screen was off, from the file picker and from a permission question, and
+  after Android had frozen the app. An emulator doesn't really sleep; a
+  phone that has is not tried yet.
+
+## The vault's camera (unreleased)
+
+Recording and storage:
+
+- A long video is cut into parts of 2 GB at most, at a picture that stands
+  on its own, without stopping: no picture is lost between them. Each part
+  is an item of its own, "(part 2)" in its name. Before, one file grew
+  without a limit.
+- A recording stops by itself, and is kept, while there is still room to
+  move its largest part into the vault.
+- If Android takes the camera away during a video (another app, too hot),
+  the video is finished and kept. Before, the vault's camera did not notice.
+- Encrypting and writing have a thread of their own, with up to 64 MB
+  waiting in memory, so that one slow moment of the storage costs no
+  pictures.
+- A video whose last bytes take long to write is no longer offered for the
+  move into the vault before it is complete.
+- **Sound is no longer thrown away when the phone is busy.** Videos of the
+  vault's camera lost what the encoder had no room for, mostly because the
+  app took too little at a time of what the encoder had finished. Now it takes
+  more, in turns with the pictures; the microphone is read by a thread of its
+  own, and up to 10 seconds of sound wait in memory for the encoder, and up to
+  4 more in the microphone's own buffer if the phone allows that. What waits in
+  the app is wiped once it is used, and however the recording ends. The videos
+  of the capture keys, which no release has yet, are made the same way.
+  **In released versions too: v3.0.0 to v3.2.1.** Measured only on an emulator,
+  in videos of about a minute: before, 10 to 15 seconds of sound were missing
+  from each of three; now nothing from three. The worst case is an emulator
+  that makes about 6 pictures a second instead of 29. Before, on a night when
+  it was that slow by itself, 24 to 25 seconds were missing from each of three;
+  now, kept busy on purpose, up to 3 seconds from four of twelve. Recordings
+  there that ended by themselves, because the storage was full, lacked more: 1
+  to 18 seconds at the end, each of five. A phone that is as slow as that can
+  still lose sound, above all at the end. A real phone was not tried, neither
+  before nor after.
+- **The end of the sound is no longer cut off.** When a video or a sound
+  recording is stopped, the app waits for the last sound from the microphone, a
+  second at most, and lets the encoder finish what waits as long as it gets on
+  with it, 15 seconds at most; before, it had 5 seconds, or 3 in the sound
+  recorder. On the emulator Stop takes no longer than before. Locking the vault
+  waits for none of it.
+- The same for the sound recorder, on its screen and with the volume keys.
+  **The code that throws sound away is in v2.1.0 to v3.2.1.** It was not seen to
+  happen: on the emulator nothing was missing from two recordings of a minute,
+  neither before nor after.
+- If sound is missing all the same, the app says so, with the seconds: at the
+  end, like lost pictures, and always in the name in the vault, "(3.2 s of
+  sound missing)". No notification says it. Less than a tenth of a second is
+  not told, nor is up to 0.3 seconds at the very end.
+- Pictures without sound at the end count as well. On a very slow phone the
+  encoder goes on taking pictures after Stop, or after a recording that ends by
+  itself, until the camera has really stopped. Measured on the emulator, kept
+  busy on purpose: up to 0.3 seconds after Stop, up to 3.8 seconds when it
+  ended by itself. These pictures stay in the video, but have no sound. In a
+  video of several parts the seconds are in the name of the part in which the
+  app noticed them; the part before may lack sound, too, and not say so.
+- **Sound no longer runs ahead of the picture after a gap.** Where sound was
+  missing, what came after was moved up to fill the gap, and so was heard too
+  early until the end of the video. Now the gap stays where it was, and the
+  sound after it is with its picture again, to within 35 milliseconds as far as
+  the times that Android gives are right. That also holds for the seconds that
+  were still in the microphone's own buffer when it ran over: they stay before
+  the gap. A video without such a gap is the same file as before, byte for
+  byte. **In released versions too: v3.0.0 to v3.2.1.** Videos that are already
+  in the vault stay as they are, and what was not recorded stays missing; one
+  that still waits, encrypted, is put right when it moves in.
+- What the vault has no room for waits, encrypted, and now moves in by itself
+  as soon as there is room: something was deleted, or storage was added.
+  Before, only the next unlock tried again.
+- Its key is kept as long as it waits. Before, a recording that waited for
+  more than about a week could never be opened again.
+- A photo that finds no room waits in the same way. Before, it was lost, with
+  an error message. In the released versions (3.0.0 to 3.2.1) a vault is
+  never full by itself, but a photo was lost, with the same message, when the
+  phone had too little storage for the vault to grow (256 MB at a time).
+- The vault no longer begins to grow when the phone has too little storage
+  for it. Before, it filled up the phone first and then failed. Where there is
+  too little for a whole step of 256 MB, it grows by 128, 64, 32 or 16 MB. A
+  photo that still finds no room waits, encrypted, as long as the phone has
+  room for the photo itself.
+- A photo is no longer lost if the vault locks before it is stored, for
+  example when the app is left right after pressing. It is kept, encrypted,
+  and moves in at the next unlock. (Not if the camera is still busy with it
+  when the app's process ends, which follows a lock at once if the app has
+  been left. By the code, not tried.) **By their code, released versions lose
+  it, without a word: v3.0.0 to v3.2.1.**
+- When neither the vault nor the phone can hold a photo, none is taken, and
+  the camera says that the storage is full. Before, it was taken and lost,
+  with an error message. The same holds during a video, and for the capture
+  keys.
+- With the capture keys, a photo that failed or was refused has a buzz of its
+  own, a short rattle. Before, it felt like one that was taken. With vibration
+  off it still isn't noticed until the vault is opened.
+- Stop pressed while a photo is still on its way: the video runs until the
+  photo is there, 1.5 seconds at most, its pictures and its sound alike.
+- The late picture of a photo that had failed can no longer be taken for the
+  next photo. (By the code; never seen.)
+- When something waits because the phone, and not the vault, is full, the
+  camera says so, and no longer suggests adding storage pieces.
+- The camera says how long a video can still be, before and during it, as an
+  estimate ("Room for about 3 min"): until the phone's storage is full, or
+  until the vault can't take all of it, whichever comes first. Once the vault
+  is full it says that what is recorded waits. It warns that storage is
+  almost full under 10 minutes before a video, under 5 minutes during it, and
+  in red under one minute. With less than 10 seconds of storage on the phone a
+  video is not begun. Nothing is deleted or overwritten to make room, unless
+  that was switched on (below).
+- A video that ends by itself (the phone's storage is full, the camera was
+  taken away) is moved in at once, and the screen says why it ended. Before,
+  the screen went on counting.
+- Something that came while the vault was locked, and found no room then,
+  keeps "(while locked)" in its name when it moves in later.
+- A video recorded while others were still moving in is moved in right after
+  them, not only at the next unlock.
+
+The new screen:
+
+- Photos and videos on one screen, without modes: large buttons for both, and
+  a tap on the picture starts a video. In the camera's settings the tap can
+  take a photo instead, or only focus. During a video it takes a photo; only
+  Stop, or leaving the camera, ends a video.
+- Photos can be taken during a video, in the size chosen for photos if the
+  phone can do that, else smaller. The settings say how large for each video
+  level. A photo that fails does not end the video.
+- Four video levels, from 720p up to 4K at 60 pictures a second with H.265 and
+  stereo sound, with what each takes per minute and how long it can be. Three
+  photo sizes up to the camera's largest, raw photos (DNG, encrypted as they
+  are made), 10 bits a colour, less noise reduction and sharpening, flash for
+  photos, brightness. Only what the phone says it has is offered. The levels
+  hold for the capture keys too.
+- Zoom over the phone's whole range, with two fingers, a slider for one thumb,
+  or a button that goes from lens to lens. Hold on the picture to focus there
+  and keep it.
+- The place of a photo taken on the move is the newest one. Before, a more
+  exact one could be kept that was up to a minute old: in a car that can be a
+  kilometre. The place is asked for every ten seconds instead of every second,
+  except at first and while the phone moves faster than on foot.
+- On Android 10 and older the app could end while the vault's camera was open
+  with the place allowed: Android calls there what the app did not have. **In
+  the released v3.2.1 too.** Found in the code; not tried on such a phone.
+- Dark: the picture goes black and the recording goes on. The phone's status
+  bar is hidden with it, and dark navigation buttons are asked for. Android's
+  own green dot for a camera in use, and the thin line that gestures have
+  instead of buttons, stay visible.
+- Can be switched on: recording as soon as the camera opens.
+- Can be switched on: a video begins five seconds before it was started (two
+  at the best level). **security** The camera and the microphone then run from
+  the moment the camera opens; those seconds are kept in memory only, and
+  thrown away unless a video is started. When the app is left they are no
+  longer kept until it is back, also if that is during a video.
+- A buzz when a video starts and ends, which can be switched off.
+- Can be switched on, and off again, with the vault's PIN: when the vault and
+  the phone are both full, a recording goes on and replaces the oldest ones
+  made with this app. **It deletes recordings that are not in the backup for
+  good.** Never favourites, notes or imported files, never while the vault is
+  locked or for a video that began by itself, and never in the backup. The
+  vault then lists what was replaced. At the best
+  level a video may still end by itself; a sound recording always does.
+- "Make room", on the camera and in the vault, while something waits: delete
+  something, the largest first, or add storage pieces.
+- **A video no longer ends because nobody touches the phone.** Before, the
+  vault locked after ten minutes without a touch at the latest, and that ended
+  the video (it was kept); and the phone's screen could go dark during it. The
+  vault does not lock for that reason either while a stopped video is still
+  being finished, for a minute at most.
+- Where photos were taken is asked for after the first one instead of before
+  the camera opens, so that the question is not in the way. The first photo
+  after installing the app therefore has no place.
+- The camera's settings are kept inside the vault, for each vault its own. They
+  are not part of the backup.
+
+Not tried on a real phone yet: 4K, 60 pictures a second, H.265 in hardware,
+10 bits, several lenses, a real flash, and photos in full size during a video.
+The design: [CAMERA_DESIGN.md](docs/CAMERA_DESIGN.md).
+
+## After a full-screen video (unreleased)
+
+- On Android 9 and older the phone's status bar and navigation bar stayed
+  hidden after a vault video had filled the screen, on the cover too. They now
+  come back as they were when the app started, also if the vault locks
+  meanwhile. **In released versions too, up to v3.2.1.** Found in the code; not
+  tried on such a phone.
+
+## Exporting several items (unreleased)
+
+- Several items can be exported at once: long-press an item in the vault
+  (or its menu, Select), pick others, and export them into one folder chosen
+  in Android's own folder picker, with progress and Cancel. Each copy is
+  byte for byte what the vault holds, whatever its size.
+- Settings, "Ask for the PIN when exporting": off at first, so an export asks
+  for no PIN, one file or several. Switched on, both ask for it before the
+  place is chosen, and a wrong one counts towards the lockout. Switching it
+  on or off needs the PIN, as other settings do (below). Each vault has its
+  own switch, kept inside it; it is not part of the backup. Moving the whole
+  vault out always asks. "Copy to phone" in a note never does.
+- Each copy is read back when it is complete. One whose size or SHA-256
+  differs is deleted, and the report names it.
+- Nothing is overwritten: a name that is taken gets " (2)" and so on.
+- Each copy is listed under "What I exported" before it is written. A lock
+  or Cancel stops at once and deletes the copy being written; the finished
+  ones stay and are listed.
+- Items whose full size is only in the backup are left out unless you
+  choose to fetch them first. Notes are left out. Both are said beforehand.
+- Checked on an emulator with Android 16, through its folder picker
+  (`tool/export_several_test.sh`). Not tried: an SD card, or a folder that
+  a cloud app offers.
+
+## Settings ask for the PIN (unreleased)
+
+- **security** Changing a setting about getting into the vault, locking it,
+  or what happens to its data now asks for the PIN of the vault that is
+  open. Before, whoever held the phone with the vault open could turn the
+  locks off, set another way in, disconnect the backup or turn off being
+  erased remotely, with a tap. It asks for: "Lock when I leave the app"
+  and "Lock when idle"; the way in from the cover; on the Backup screen
+  connecting, disconnecting, starting over, automatic backup, uploading
+  while locked, previews first, full size only on Wi-Fi, Tor, what this
+  phone keeps, how long old versions are kept, the stop code, sealed mode,
+  and revoking a phone; remote erase; adding storage pieces and their
+  size; "Ask for the PIN when exporting"; and, in the camera's settings,
+  replacing the oldest recordings.
+- **security** The fifth PIN refused inside an open vault now locks it. That
+  is a wrong one where the app asks for the PIN, or a new PIN that is
+  already taken. They count together with the wrong ones at the lock
+  screen, and the same lockout runs. In v2.1.0 to v3.2.1 the fifth started
+  the lockout, but the vault stayed open, and whoever held the phone could
+  go on trying which PINs are taken. What is running is cut off, as by any
+  lock: an export, a move, a restore. As at the lock screen, wrong PINs are
+  remembered for 24 hours after the last one, and the right PIN doesn't
+  start the count again.
+- **security** Putting away a backup alarm, or the warning that an older
+  copy of the vault file was put back ("I have read this"), asks for the
+  PIN too, so that nobody else can hide it from you. Anyone who has the
+  vault open can still read them. "Later" closes the warning until the next
+  unlock.
+- It asks once for each visit to Settings, and again after the vault locks,
+  the app is left or the phone's screen goes off, or two minutes pass
+  without a touch. Changing the PIN, the decoy, the duress PIN, erasing and
+  moving out ask every time, as before.
+- A cancelled or wrong PIN leaves the setting as it was. It is the same in
+  every vault.
+- Not asked for: looking at settings, the launcher name and icon, the
+  capture keys, backing up now, fetching and restoring.
+
+## Uploading while locked, changed during a backup (unreleased)
+
+- **security** "Keep uploading while locked" switched off, or a stop code
+  set, changed or removed, just as a backup was setting up the upload queue:
+  the change could be undone by that backup, without a word. The same could
+  happen to the note that a stopped queue's login is still to be turned off
+  on the server. A backup now leaves such changes alone, and does not set up
+  a queue that was stopped meanwhile; the next one does. **By their code, in
+  released versions too: v3.1.0 to v3.2.1.**
+- Disconnecting during a backup leaves no upload queue behind.
+
 ## A lock while something is still running (unreleased)
 
 - **security** The check that notices an older copy of the vault file put
@@ -16,7 +330,7 @@ Security-relevant changes are marked **security**.
 - **security** The warning that an older copy of the vault file was put
   back could be lost: it was given once, even if the app was left while the
   PIN was being checked, or the vault locked before it was read. It is now
-  given at each unlock of that vault until it has been closed there, and
+  given at each unlock of that vault until it has been put away there, and
   nothing outside that vault shows that it is due. **In released versions
   too: v3.0.0 to v3.2.1.**
 - **security** A lock waited for the backup server. While an item's full
@@ -28,6 +342,10 @@ Security-relevant changes are marked **security**.
   nothing of the item under way. Cancel while fetching does the same; on a
   dead line it did nothing before. **By their code, a restore in released
   versions has this too: v3.0.0 to v3.2.1.**
+- A file that was just being opened when the vault locked was reported as
+  modified or damaged. Nothing was wrong with it: the lock had wiped its key
+  under the read. It now says that the vault is locked (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
 - **security** If the vault locked while something was still running, what
   came at the end of it could be on the cover: a message about how it went
   (that a decoy vault was created, or the name of an imported file), or a
@@ -50,9 +368,60 @@ Security-relevant changes are marked **security**.
   that could not work. The app now goes to its cover, as after any lock.
 - **security** If the app was left while a new vault or a move in was still
   being made, the vault opened behind the user's back and stayed open until
-  the inactivity lock. It is now made to the end and then locked at once; a
-  restore begun that way runs to its end first. Coming back to the app, also
-  from a system picker, no longer counts as leaving it.
+  the inactivity lock. It is now made to the end and then locked at once.
+  Coming back to the app, also from a system picker, no longer counts as
+  leaving it.
+- "Back" does nothing while a new vault is being made or restored. On a
+  first start it could close the app in the middle of it (by their code, in
+  released versions too: v3.0.0 to v3.2.1).
+- A restore from the backup (at setup, "Restore files from the backup", or
+  one version of a file) is no longer cut off when the app is left. It goes
+  on **under the cover**: leaving the app, the screen going off and the
+  inactivity lock put the cover over the vault instead of locking it, and
+  only the PIN takes it away again. The restore's own progress no longer
+  counts as somebody touching the app. When the restore ends under the
+  cover, the vault locks at once.
+  - **Until then the vault's keys stay in memory**, behind the cover. That
+    is less than a lock gives.
+  - A hard shake stops the restore, wipes the keys and ends the process.
+    Nothing is erased: what is back stays, and "Restore files from the
+    backup" goes on from there.
+  - On the cover a wrong PIN counts toward the lockout and the duress PIN
+    erases everything, as at any lock screen, also if the vault locks while
+    the PIN is still being checked (a hard shake, say): the process then ends
+    once that is done, or after ten seconds. A decoy's PIN closes the vault,
+    ends the restore and the process, and is asked for **once more** by the
+    new one.
+  - **A notification while it runs.** Left alone, Android cut the app's
+    network about 6 seconds after Home or the screen going off, and froze
+    the app about 70 seconds after Home (measured on an emulator, Android
+    16): no progress, and no shake could reach the keys any more. So while a
+    restore runs, and only then, the app now runs as what Android calls a
+    foreground service, with the notification that needs: the name and icon
+    the launcher shows, "Running in the background", silent, nothing on the
+    lock screen, no progress. The app asks for the lowest importance, but
+    Android raises that by one step for such a service, so a small icon (two
+    arrows, Android's own for syncing) stands in the status bar as well. A
+    tap opens the cover. Measured the same way with it: files kept coming
+    for the more than 5 minutes each run lasted, after Home and with the
+    screen off, there also in Android's deep sleep; a shake ended the
+    process within a second. The app
+    does not ask for the notification permission for this. Without it
+    (Android 13 and later) there is no notification, but the app is in the
+    system's list of active apps, with a Stop button.
+  - Where Android refuses that, or ends it (its limit of 6 hours in the
+    background within 24, from Android 15 on; battery use set to
+    "Restricted"), leaving the app **locks the vault** as at any other time,
+    and a vault already under the cover locks at once. "Stop" in the list of
+    active apps and swiping the app out of the recent apps end the process,
+    and the restore with it. What is back stays.
+  - A restore cut off between storing a file and noting that it is already
+    in the backup sent that file to the server again at the next backup, as
+    a second version in conflict with the first (by their code, in released
+    versions too: v3.0.0 to v3.2.1). The two are now one step.
+    An app killed at any moment of a restore leaves a vault that opens, with
+    every file that was back whole (tested for every write to the vault's
+    file).
 
 ## Hidden recorder (unreleased): sound on the assistant button
 
@@ -101,8 +470,12 @@ Security-relevant changes are marked **security**.
 - Locked with the app on screen, a slow phone could show its home screen
   instead of the cover: Android had not yet stopped the app's screen when
   the process ended, three seconds after the lock, and dropped it. The app
-  now comes back by itself then too. The three seconds are unchanged. Not
-  in any released version: none ends its process on a lock.
+  now comes back by itself then too, also if it was opened by its icon, and
+  however long Android takes to drop the screen. (Both failed until the
+  tests opened the app by its icon. After a duress PIN the last of the
+  erase then waited until the app was opened again; the keys were gone
+  before that.) The three seconds are unchanged. Not in any released
+  version: none ends its process on a lock.
 - In the same case a newly chosen name and icon were not shown until a
   later lock.
 
@@ -206,6 +579,10 @@ Security-relevant changes are marked **security**.
   sooner and each growth shows that more was stored.
 - Debug builds keep a launcher entry on MainActivity (the Flutter tool
   needs one), so they show two icons; release builds show only the skin.
+- The gallery says "No photos or videos yet" only once it knows there are
+  none. At a start it could say so for a moment before the pictures came.
+  If the pictures can't be read again, on coming back to the app for
+  example, the ones already shown stay.
 
 ## Stage 4e (unreleased): storage shells for large vaults
 
@@ -310,7 +687,10 @@ Security-relevant changes are marked **security**.
   no network, then removed with its key, sent or not, also on a phone that
   never gets a network again.
 - Opening a decoy vault or using the stop code stops the listening, until
-  the real vault is opened again with its own PIN.
+  the real vault is opened again with its own PIN. The stop code and "Clear
+  cache" do not wait for a check-in that is under way, and an upload queue
+  that was still waiting to be set up as an erase began is not set up after
+  it.
 - Other phones of the backup are told, inside their vault only, when an
   erase was ordered for one of them, with the advice to start over if it
   was not you.

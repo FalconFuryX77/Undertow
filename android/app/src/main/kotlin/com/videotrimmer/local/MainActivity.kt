@@ -120,7 +120,7 @@ class MainActivity : FlutterActivity() {
     private var copiedSensitive = false
 
     /** Videos being streamed into the vault, by handle. */
-    private val exports = HashMap<Int, Mp4Exporter>()
+    private val exports = HashMap<Int, StagedExport>()
     private var nextExport = 1
 
     // ─── Ending the process on lock ─────────────────────────────────
@@ -133,6 +133,17 @@ class MainActivity : FlutterActivity() {
     // in a process of its own, and the queue's worker starts a fresh, empty
     // one when it runs.
 
+    /** To Dart, for what [onStart] has to say. */
+    private var security: MethodChannel? = null
+
+    /**
+     * When the app was left, by a clock that counts sleep and can't be set.
+     * Null once it is in front again. Not already in onStart: under the
+     * phone's lock screen, say, Android can start and stop the activity
+     * without ever resuming it, and the time goes on from the first stop.
+     */
+    private var leftAt: Long? = null
+
     /** Between onStart and onStop: the app is on screen. */
     private var visible = false
 
@@ -140,11 +151,22 @@ class MainActivity : FlutterActivity() {
     private var ending = false
 
     override fun onStart() {
+        // How long the app was away: Dart's timers stood still if the phone
+        // slept, and the vault may have to lock (UnlockProvider). Before
+        // super.onStart(), and so before Flutter tells Dart that the app is
+        // coming back (onResume) and draws anything.
+        leftAt?.let { security?.invokeMethod("away", android.os.SystemClock.elapsedRealtime() - it) }
         super.onStart()
         visible = true
     }
 
+    override fun onResume() {
+        super.onResume()
+        leftAt = null
+    }
+
     override fun onStop() {
+        if (leftAt == null) leftAt = android.os.SystemClock.elapsedRealtime()
         super.onStop()
         visible = false
         // A skin chosen in the vault shows once the app is left locked (Skins).
@@ -170,7 +192,10 @@ class MainActivity : FlutterActivity() {
             return
         }
         try {
-            startActivity(android.content.Intent(this, ReopenActivity::class.java))
+            startActivity(
+                android.content.Intent(this, ReopenActivity::class.java)
+                    .putExtra(ReopenRule.SINCE, android.os.SystemClock.elapsedRealtime()),
+            )
             @Suppress("DEPRECATION")
             overridePendingTransition(0, 0)
         } catch (_: Exception) {
@@ -180,7 +205,7 @@ class MainActivity : FlutterActivity() {
         // Should onStop never come, the process ends anyway: a locked vault
         // matters more than how the app looks. onStop would have applied a
         // chosen skin.
-        mainHandler.postDelayed(::applySkinAndDie, 3000)
+        mainHandler.postDelayed(::applySkinAndDie, ReopenRule.LIMIT_MS)
     }
 
     /** The process ends whatever happens to the skin. */
@@ -190,6 +215,20 @@ class MainActivity : FlutterActivity() {
         } finally {
             die()
         }
+    }
+
+    /** Dart asked for the PIN screen, not the cover, once the app is back. */
+    private var comeBackAt = false
+
+    /** This process is the one that was asked for. */
+    private var cameBackAt = false
+
+    override fun onSaveInstanceState(outState: android.os.Bundle) {
+        super.onSaveInstanceState(outState)
+        // Kept by the system in memory, not on disk. The time: only for the
+        // start that follows at once, not one hours later (left with Home
+        // while ReopenActivity was showing).
+        if (ending && comeBackAt) outState.putLong("at", android.os.SystemClock.elapsedRealtime())
     }
 
     private fun die() {
@@ -207,6 +246,9 @@ class MainActivity : FlutterActivity() {
             exports.clear()
         }
         super.onDestroy()
+        // Dart has ended with this screen, but the service would keep the
+        // process, and what was in its memory.
+        if (SyncService.wanted && !isChangingConfigurations) SyncService.endProcess(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
@@ -245,6 +287,8 @@ class MainActivity : FlutterActivity() {
         // A locked-upload job stored before the classes moved package.
         Thread { Outbox.refreshJob(applicationContext) }.start()
         super.onCreate(savedInstanceState)
+        val at = savedInstanceState?.getLong("at", 0L) ?: 0L
+        cameBackAt = at > 0 && android.os.SystemClock.elapsedRealtime() - at in 0..10_000
         alive = true
         if (jobAfterFinish) finish()
     }
@@ -326,7 +370,8 @@ class MainActivity : FlutterActivity() {
 
         // FLAG_SECURE is applied only inside the vault; the cover app
         // must behave normally (screenshots allowed).
-        MethodChannel(messenger, SECURITY_CHANNEL).setMethodCallHandler { call, result ->
+        security = MethodChannel(messenger, SECURITY_CHANNEL)
+        security?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "setSecureFlag" -> {
                     val enable = call.argument<Boolean>("enable") ?: true
@@ -365,6 +410,20 @@ class MainActivity : FlutterActivity() {
                         ),
                     ),
                 )
+                // Answers once what flutter_secure_storage has written is on
+                // disk. It writes with apply(), which Android puts there up
+                // to 100 ms later: a process that ends before that takes it
+                // along (AuthService). A commit without a change writes what
+                // is left of that, and waits for it. On a thread of its own:
+                // a disk or a key that hangs holds up nothing else.
+                "settingsOnDisk" -> Thread {
+                    val done = try {
+                        applicationContext.getSharedPreferences("FlutterSecureStorage", MODE_PRIVATE).edit().commit()
+                    } catch (_: Exception) {
+                        false
+                    }
+                    mainHandler.post { result.success(done) }
+                }.start()
                 "copySensitive" -> {
                     // Marked sensitive: keyboards keep it out of their
                     // clipboard history, and Android hides its preview.
@@ -405,6 +464,15 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "comeBackAt" -> {
+                    comeBackAt = true
+                    result.success(null)
+                }
+                "cameBackAt" -> {
+                    result.success(cameBackAt)
+                    cameBackAt = false
+                }
+                "leave" -> result.success(moveTaskToBack(true))
                 "endProcess" -> {
                     result.success(true)
                     // After the reply has gone out, so Dart isn't left waiting.
@@ -430,10 +498,23 @@ class MainActivity : FlutterActivity() {
                             val fs = StatFs(Environment.getDataDirectory().path)
                             fs.totalBytes to fs.availableBytes
                         }
-                        result.success(mapOf("total" to totals.first, "free" to totals.second))
+                        val usable = PhoneStorage.free(filesDir) { RecorderService.stagingDir(this) }
+                        result.success(mapOf("total" to totals.first, "free" to totals.second, "usable" to usable))
                     } catch (e: Exception) {
                         result.error("storage", e.message, null)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        val run = MethodChannel(messenger, "app.media/run")
+        run.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> SyncService.start(applicationContext, { run.invokeMethod("ended", null) }) { result.success(it) }
+                "stop" -> {
+                    SyncService.stop(applicationContext)
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }
@@ -660,7 +741,8 @@ class MainActivity : FlutterActivity() {
                             .putExtra(RecorderService.EXTRA_BUTTON, call.argument<Int>("button") ?: -1)
                             .putExtra(RecorderService.EXTRA_PRESSES, call.argument<Int>("presses") ?: 3)
                             .putExtra(RecorderService.EXTRA_ASSIST, call.argument<Boolean>("assist") ?: false)
-                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false),
+                            .putExtra(RecorderService.EXTRA_CAPTURE, call.argument<Boolean>("capture") ?: false)
+                            .let { Quality.from(call).putInto(it) },
                     )
                     result.success(true)
                 }
@@ -724,8 +806,8 @@ class MainActivity : FlutterActivity() {
                         } else {
                             null
                         }
-                        if (kind == RecordingReader.Kind.VIDEO) {
-                            mapOf("video" to true)
+                        if (kind == RecordingReader.Kind.VIDEO || kind == RecordingReader.Kind.RAW) {
+                            mapOf("video" to true) // too large for memory: "videoOpen"
                         } else if (kind == RecordingReader.Kind.PHOTO) {
                             // Not whole (the phone died as it was written): nothing to keep.
                             val photo = RecordingReader.openPhoto(file, pub, key)
@@ -747,6 +829,7 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to rec.startedAtMs,
                                 "durationMs" to rec.durationMs,
                                 "complete" to rec.complete,
+                                "soundMissingMs" to rec.missingUs / 1000,
                             )
                         }
                     } finally {
@@ -769,12 +852,42 @@ class MainActivity : FlutterActivity() {
                     if (f.exists() && !isActive(f)) RecordingFormat.shred(f)
                     true
                 }
+                "keepPhoto" -> inBackground(result) {
+                    // The vault has no room for it: it waits, as the capture keys' photos do.
+                    val file = RecordingFormat.newFile(RecorderService.stagingDir(this))
+                    val writing = VaultCamera.inUse.writer()
+                    writing(listOf(file))
+                    try {
+                        StagedPhoto.write(
+                            file,
+                            call.argument<ByteArray>("key")!!,
+                            call.argument<ByteArray>("jpeg")!!,
+                            call.argument<Number>("at")!!.toLong(),
+                        )
+                    } finally {
+                        writing(emptyList())
+                    }
+                    file.name
+                }
                 "videoOpen" -> inBackground(result) {
                     val file = stagedFile(call.argument<String>("id")!!)
                     val key = call.argument<ByteArray>("key")!!
                     val pub = call.argument<ByteArray>("pub")
                     try {
-                        val ex = if (file.exists() && !isActive(file)) Mp4Exporter.open(file, pub, key) else null
+                        val usable = file.exists() && !isActive(file)
+                        if (usable && RecordingReader.probe(file, pub, key) == RecordingReader.Kind.RAW) {
+                            // Not whole (the phone died as it was written): nothing to keep.
+                            val raw = RawExporter.open(file, pub, key) ?: return@inBackground mapOf("empty" to true)
+                            return@inBackground mapOf(
+                                "handle" to synchronized(exports) { (nextExport++).also { exports[it] = raw } },
+                                "length" to raw.length,
+                                "startedAt" to raw.takenAtMs,
+                                "durationMs" to 0L,
+                                "complete" to true,
+                                "raw" to true,
+                            )
+                        }
+                        val ex = if (usable) Mp4Exporter.open(file, pub, key) else null
                         if (ex == null) {
                             null
                         } else if (ex.scan.count == 0) {
@@ -789,6 +902,8 @@ class MainActivity : FlutterActivity() {
                                 "startedAt" to ex.scan.startedAtMs,
                                 "durationMs" to ex.scan.durationMs,
                                 "complete" to ex.scan.complete,
+                                "soundMissingMs" to ex.scan.missingUs / 1000,
+                                "part" to ex.scan.part,
                                 "width" to (v?.a ?: 0),
                                 "height" to (v?.b ?: 0),
                                 "rotation" to (v?.rotation ?: 0),
@@ -827,7 +942,7 @@ class MainActivity : FlutterActivity() {
      * process) and the hidden recorder's (its own process).
      */
     private fun activePaths(): Set<String> =
-        RecorderState.activePaths(RecorderState.query(this)) + setOfNotNull(VaultCamera.activeFile?.absolutePath)
+        RecorderState.activePaths(RecorderState.query(this)) + VaultCamera.inUse.files.map { it.absolutePath }
 
     private fun isActive(f: File) = f.absolutePath in activePaths()
 
@@ -863,6 +978,8 @@ class MainActivity : FlutterActivity() {
                     "durationUs" to (if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) f.getLong(android.media.MediaFormat.KEY_DURATION) else -1L),
                     "width" to (if (f.containsKey(android.media.MediaFormat.KEY_WIDTH)) f.getInteger(android.media.MediaFormat.KEY_WIDTH) else 0),
                     "height" to (if (f.containsKey(android.media.MediaFormat.KEY_HEIGHT)) f.getInteger(android.media.MediaFormat.KEY_HEIGHT) else 0),
+                    "channels" to (if (f.containsKey(android.media.MediaFormat.KEY_CHANNEL_COUNT)) f.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) else 0),
+                    "rate" to (if (f.containsKey(android.media.MediaFormat.KEY_SAMPLE_RATE)) f.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE) else 0),
                 )
             }
             var samples = 0

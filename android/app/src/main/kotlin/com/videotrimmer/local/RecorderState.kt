@@ -69,7 +69,7 @@ class RecorderState : ContentProvider() {
             putStringArrayList(
                 "active",
                 ArrayList(
-                    listOfNotNull(RecorderService.activeFile, HiddenCamera.activeFile, HiddenCamera.activeVideo)
+                    (listOfNotNull(RecorderService.activeFile, HiddenCamera.activeFile) + HiddenCamera.videosInUse.files)
                         .map(File::getAbsolutePath),
                 ),
             )

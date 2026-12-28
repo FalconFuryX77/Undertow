@@ -275,13 +275,16 @@ void main() {
       await t.pumpAndSettle();
       expect(find.byKey(const Key('recovery-input')), findsNothing);
 
-      // After it has sent what it holds: the code, then the row says so.
+      // After it has sent what it holds: the PIN and the code, then the row says so.
       await t.tap(revoke);
       await t.pumpAndSettle();
       await t.tap(find.byKey(Key('phone-$oldDevice-revokeAfterSending')));
       await t.pump();
       await t.tap(find.byKey(const Key('phones-apply')));
       await t.pumpAndSettle();
+      expect(find.byKey(const Key('recovery-input')), findsNothing, reason: 'the PIN first');
+      await answerPin(t, '12345678');
+      await settle(rounds: 10);
       await t.enterText(find.byKey(const Key('recovery-input')), VaultSync.formatRecoverySecret(rs));
       await t.tap(find.byKey(const Key('recovery-ok')));
       await settle(rounds: 80);
@@ -293,6 +296,8 @@ void main() {
       await t.tap(now);
       await t.pumpAndSettle();
       expect(find.byKey(Key('phone-$oldDevice-keep')), findsNothing);
+      await answerPin(t, '12345678');
+      await settle(rounds: 10);
       await t.enterText(find.byKey(const Key('recovery-input')), VaultSync.formatRecoverySecret(rs));
       await t.tap(find.byKey(const Key('recovery-ok')));
       await settle(rounds: 80);

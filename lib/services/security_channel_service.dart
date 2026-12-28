@@ -130,6 +130,34 @@ class SecurityChannelService {
     }
   }
 
+  /// Whether [settingsOnDisk] asks Android; null: if this is Android.
+  @visibleForTesting
+  static bool? debugAndroid;
+
+  /// Everything written to the app's sealed settings so far is on disk once
+  /// this completes. Android puts a write there up to 100 ms after it said
+  /// that it was done, and a process that ends before that takes it along.
+  /// Never fails, and waits two seconds at most: without an answer by then
+  /// it is as if nobody had asked.
+  static Future<void> settingsOnDisk() async {
+    if (!(debugAndroid ?? Platform.isAndroid)) return;
+    try {
+      await _channel.invokeMethod<void>('settingsOnDisk').timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  /// [returning]: Android brings the app back to the screen, this long after
+  /// it was left, by a clock that runs on while the phone sleeps (Dart's
+  /// timers don't). Said before the app hears that it is coming back, and so
+  /// before a frame. Null: nobody listens any more.
+  static void listenForReturn(void Function(Duration away)? returning) {
+    _channel.setMethodCallHandler(returning == null
+        ? null
+        : (call) async {
+            if (call.method == 'away') returning(Duration(milliseconds: call.arguments as int));
+          });
+  }
+
   /// Ends the app's main process, once a vault has been locked.
   ///
   /// Locking wipes the keys Dart holds as bytes, but not every copy can be
@@ -150,6 +178,38 @@ class SecurityChannelService {
     } catch (_) {}
     try {
       await _channel.invokeMethod('endProcess');
+    } catch (e) {
+      debugPrint('SecurityChannelService error: $e');
+    }
+  }
+
+  /// Right before [endProcessAfterLock]: if the app is on screen, it comes
+  /// back at the PIN screen instead of the cover.
+  static Future<void> askPinAfterEnd() {
+    pinsAsked++;
+    return _tell('comeBackAt');
+  }
+
+  @visibleForTesting
+  static int pinsAsked = 0;
+
+  /// Whether this process is the one [askPinAfterEnd] asked for. True once.
+  static Future<bool> startsAtPin() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('cameBackAt') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Leaves the app as Home does, without closing it.
+  static Future<void> leaveApp() => _tell('leave');
+
+  static Future<void> _tell(String method) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _channel.invokeMethod(method);
     } catch (e) {
       debugPrint('SecurityChannelService error: $e');
     }
@@ -176,10 +236,21 @@ class SecurityChannelService {
   /// screen goes off the app is backgrounded, the vault locks and playback
   /// stops, which is the point.
   /// Free space on the phone's internal storage, in bytes; null if unknown.
+  /// Android counts in what it would delete of other apps' caches.
   static Future<int?> freeBytes() async {
     try {
       final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
       return (m?['free'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// What this app can write there right now, in bytes; null if unknown.
+  static Future<int?> usableBytes() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, Object?>('storageStats');
+      return (m?['usable'] as num?)?.toInt();
     } catch (_) {
       return null;
     }

@@ -1,3 +1,6 @@
+/// "2026-12-26".
+String formatDay(DateTime t) => '${t.year}-${'${t.month}'.padLeft(2, '0')}-${'${t.day}'.padLeft(2, '0')}';
+
 /// "1.4 MB", "820 KB": sizes as people read them (binary units).
 String formatBytes(int bytes) {
   if (bytes <= 0) return '0 B';

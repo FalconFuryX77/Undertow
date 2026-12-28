@@ -10,6 +10,7 @@ import 'package:cryptography/cryptography.dart' show Hmac, SecretKeyData, Sha256
 import '../models/vault_item.dart';
 import 'bulk_crypto.dart';
 import 'crypto_primitives.dart';
+import 'phone_full.dart';
 import 'pin_policy.dart';
 import 'platform_keys.dart';
 import 'shells/piece_io.dart';
@@ -17,9 +18,12 @@ import 'shells/piece_sizes.dart';
 import 'shells/piece_store.dart';
 import 'shells/piece_table.dart';
 import 'vault_index.dart';
+import 'vault_room.dart';
 
+export 'phone_full.dart' show PhoneFullException, phoneIsFull;
 export 'pin_policy.dart' show PinTooShortException;
 export 'shells/piece_store.dart' show NeedsMoreShellsException, ShellsMissingException, PieceInfo, MoveSpreadVaultException;
+export 'vault_room.dart' show VaultRoom;
 
 /// On-disk layout of the vault container.
 ///
@@ -161,7 +165,15 @@ class KeptCopy {
 class VaultCrypto {
   final DeviceBinding binding;
   final KdfParams pinParams;
+
+  /// The container grows by whole steps of so many chunks, so that its size
+  /// says nothing about the import behind it.
   final int growChunks;
+
+  /// Where the phone, or the storage pieces, have too little for that: by
+  /// half steps, quarter steps, and so on, down to this. A file isn't
+  /// refused while there is room for it.
+  int get leastGrowChunks => max(1, growChunks ~/ 16);
 
   /// Batched chunk sealing/opening and random fill (native on Android).
   final BulkCrypto bulk;
@@ -187,6 +199,10 @@ class VaultCrypto {
   final ShellHost? shells;
   final PieceSizes pieceSizes;
 
+  /// The phone's free storage, in bytes (null: not known). The container
+  /// doesn't grow without enough of it.
+  final Future<int?> Function()? phoneFree;
+
   VaultCrypto({
     required this.binding,
     BulkCrypto? bulk,
@@ -196,6 +212,7 @@ class VaultCrypto {
     this.maxPinLength = PinPolicy.maxNewLength,
     this.legacyWrites = false,
     this.shells,
+    this.phoneFree,
     PieceSizes? pieceSizes,
   })  : bulk = bulk ?? defaultBulkCrypto(),
         pieceSizes = pieceSizes ?? PieceSizes.production;
@@ -723,30 +740,9 @@ class VaultContainer {
     try {
       final keys = await session._derive(pin);
       try {
-        final hit = await session._findPinRecord(keys);
-        // Always looked for, so that every guess costs the same.
-        final duress = await session._findDuressSlot(keys);
-        if (duress != null) CryptoPrimitives.wipe(duress.$2);
+        final hit = await session._lookUp(keys, onNoMatch);
         if (hit == null) {
-          if (duress != null) {
-            keys.wipe();
-            await session.close();
-            throw const DuressPinEntered();
-          }
-          if (onNoMatch != null) {
-            // A stop code set before or after the upgrade: either tag.
-            for (final kek in keys.all) {
-              try {
-                await onNoMatch(await VaultSession.stopTagFor(kek));
-              } catch (_) {}
-            }
-          }
-          keys.wipe();
           await session.close();
-          // Only the pre-3.4 key could be tried: whether this PIN opens a
-          // slot under the current key can't be known. An error, not "no".
-          final unknown = session._hwUnknown;
-          if (unknown != null) throw unknown;
           return null;
         }
         if (hit.rewrite && !crypto.legacyWrites && session._hwUnknown == null) {
@@ -769,6 +765,29 @@ class VaultContainer {
     } catch (_) {
       await session.close();
       rethrow;
+    }
+  }
+
+  /// The record of the vault that [pin] opens; null if it opens none. For
+  /// the cover over a vault that a restore keeps open: nothing is opened or
+  /// written, no vault key is kept, and the open session is not asked (it
+  /// may be in the middle of a write that waits for the server). Otherwise
+  /// like [unlockWithPin]: a guess costs the same, a duress PIN throws
+  /// [DuressPinEntered], and [onNoMatch] gets the stop tag.
+  Future<int?> recordOf(Uint8List pin, {Future<void> Function(Uint8List stopTag)? onNoMatch}) async {
+    final reader = await _openSession(pieces: false);
+    try {
+      final keys = await reader._derive(pin);
+      try {
+        final hit = await reader._lookUp(keys, onNoMatch);
+        if (hit == null) return null;
+        CryptoPrimitives.wipe(hit.vk);
+        return hit.record;
+      } finally {
+        keys.wipe();
+      }
+    } finally {
+      await reader.close();
     }
   }
 
@@ -1185,6 +1204,9 @@ class VaultSession {
 
   bool get isOpen => !_closed && _root != null;
 
+  /// Whether it is being locked, or is locked already.
+  bool get isClosing => _closing || _closed;
+
   /// Called with the new commit number after each commit of this vault
   /// (the rollback guard records it).
   void Function(int generation)? onCommitted;
@@ -1244,6 +1266,35 @@ class VaultSession {
 
   Future<int> get capacityBytes async => await _raf.length();
 
+  /// How large a file this vault can still take, in bytes, if the phone
+  /// has the storage for it.
+  Future<int> roomLeft() async => (await room()).total;
+
+  /// What this vault can still take: what is free in its own space, and
+  /// what the container may still grow by with the pieces it has.
+  Future<VaultRoom> room() => _locked(() async {
+        final root = _r;
+        final len = await _raf.length();
+        final total = len ~/ ContainerLayout.chunkSize;
+        final allowed = _allowedChunks(root, total);
+        var free = 0;
+        for (var c = 1; c < total; c++) {
+          if (allowed(c)) free++;
+        }
+        final step = _crypto.leastGrowChunks * ContainerLayout.chunkSize;
+        // An index is written anew, beside the old one, with every change.
+        for (final v in root.selfAndDescendants) {
+          free -= v.indexExtents.fold(2, (n, e) => n + e.length);
+        }
+        final store = _store;
+        return VaultRoom(
+          free: free * ContainerLayout.chunkPayload,
+          steps: _growthLeft(len) ~/ step,
+          stepBytes: _crypto.leastGrowChunks * ContainerLayout.chunkPayload,
+          cost: (n) => store?.costOfGrowing(len, n * step) ?? n * step,
+        );
+      });
+
   int get usedBytes {
     var chunks = 0;
     for (final v in _r.selfAndDescendants) {
@@ -1299,16 +1350,19 @@ class VaultSession {
   /// decrypted and packed on the fly). [read] is asked for at most the
   /// number of bytes given and returns at least one, in order. Nothing is
   /// written outside the container; a lock stops it like [importFile].
+  /// [extras]: what [putExtras] would keep about the new item, in the same
+  /// commit: the vault never holds the one without the other.
   Future<IndexEntry> importStream(
     int length,
     VaultItem meta,
     Future<Uint8List> Function(int max) read, {
     void Function(double)? onProgress,
+    Map<String, Object?> Function(IndexEntry entry)? extras,
   }) {
     return _locked(() async {
       final (chunks, fileKey) =
           await _writeChunks(meta.id, length, _streamed(length, read), onProgress, abortOnLock: true);
-      return _addEntry(meta, chunks, fileKey, length);
+      return _addEntry(meta, chunks, fileKey, length, extras: extras);
     });
   }
 
@@ -1401,7 +1455,10 @@ class VaultSession {
   /// (The item may have been edited between the backup's check and this
   /// call, even to the same length; releasing it then would lose the edit
   /// for good.) This reads and decrypts the whole original once more.
-  Future<IndexEntry> release(String id, ReleasedRecord rl, {required Uint8List macKey, KeptCopy? preview}) {
+  ///
+  /// [extras]: settings entries to set in the same commit.
+  Future<IndexEntry> release(String id, ReleasedRecord rl,
+      {required Uint8List macKey, KeptCopy? preview, Map<String, Object?> Function()? extras}) {
     return _locked(() async {
       if (rolledBack) throw ReleaseRefusedException(Tx.theVaultFileWasFoundRolled);
       final root = _r;
@@ -1430,12 +1487,14 @@ class VaultSession {
         byteLength: old.byteLength,
         released: rl.withPreview(key, preview?.length ?? 0, preview?.mime),
       );
+      final undoExtras = _setExtras(root, extras?.call() ?? const {});
       root.index.entries[idx] = fresh;
       _holdUntilShredded(old.extents);
       try {
         await _commit(root);
       } catch (_) {
         root.index.entries[idx] = old;
+        undoExtras();
         await _shredAfterCommit(fresh.extents);
         CryptoPrimitives.wipe(key);
         rethrow;
@@ -1669,7 +1728,8 @@ class VaultSession {
     await _raf.flush();
   }
 
-  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length) async {
+  Future<IndexEntry> _addEntry(VaultItem meta, List<int> chunks, Uint8List fileKey, int length,
+      {Map<String, Object?> Function(IndexEntry entry)? extras}) async {
     final root = _live;
     final entry = IndexEntry(
       item: meta.copyWith(fileSizeBytes: length),
@@ -1678,10 +1738,12 @@ class VaultSession {
       byteLength: length,
     );
     root.index.entries.insert(0, entry);
+    final undoExtras = _setExtras(root, extras?.call(entry) ?? const {});
     try {
       await _commit(root);
     } catch (_) {
       root.index.entries.remove(entry);
+      undoExtras();
       rethrow;
     }
     return entry;
@@ -1788,7 +1850,14 @@ class VaultSession {
       }
       return out;
     });
-    return _crypto.bulk.openChunks(c.key, sealed, aads);
+    try {
+      return await _crypto.bulk.openChunks(c.key, sealed, aads);
+    } on TamperedDataException {
+      // A lock doesn't wait for a read, and wipes the key under it: that
+      // says nothing about the item.
+      if (_closing) throw StateError(Tx.vaultIsLocked);
+      rethrow;
+    }
   }
 
   /// Decrypts [length] bytes of [entry] starting at [offset], touching only
@@ -1833,32 +1902,45 @@ class VaultSession {
 
   /// Sets several settings entries (null removes one) in a single commit:
   /// either all of them are saved or none.
-  Future<void> putExtras(Map<String, Object?> values) {
+  Future<void> putExtras(Map<String, Object?> values) => changeExtras(() => values);
+
+  /// The same for entries that are changed, not replaced: [change] is called
+  /// once every save before this one is done, and nothing comes between it
+  /// and its own.
+  Future<void> changeExtras(Map<String, Object?> Function() change) {
     return _locked(() async {
       final root = _r;
-      final before = <String, (bool, Object?)>{
-        for (final k in values.keys) k: (root.index.extras.containsKey(k), root.index.extras[k]),
-      };
-      values.forEach((key, value) {
-        if (value == null) {
-          root.index.extras.remove(key);
-        } else {
-          root.index.extras[key] = jsonDecode(jsonEncode(value));
-        }
-      });
+      final undo = _setExtras(root, change());
       try {
         await _commit(root);
       } catch (_) {
-        before.forEach((key, was) {
-          if (was.$1) {
-            root.index.extras[key] = was.$2;
-          } else {
-            root.index.extras.remove(key);
-          }
-        });
+        undo();
         rethrow;
       }
     });
+  }
+
+  /// Sets [values] in [root]'s index, for the next commit. Returns what puts
+  /// back the ones before, should that fail.
+  static void Function() _setExtras(_OpenVault root, Map<String, Object?> values) {
+    final extras = root.index.extras;
+    // Copied first: if one can't be saved, none is set.
+    final copies = {for (final MapEntry(:key, :value) in values.entries) key: jsonDecode(jsonEncode(value))};
+    final before = <String, (bool, Object?)>{for (final k in values.keys) k: (extras.containsKey(k), extras[k])};
+    copies.forEach((key, value) {
+      if (value == null) {
+        extras.remove(key);
+      } else {
+        extras[key] = value;
+      }
+    });
+    return () => before.forEach((key, was) {
+          if (was.$1) {
+            extras[key] = was.$2;
+          } else {
+            extras.remove(key);
+          }
+        });
   }
 
   Future<Uint8List> readAll(IndexEntry entry) async {
@@ -1920,7 +2002,8 @@ class VaultSession {
   }
 
   /// Inserts or replaces item metadata (notes, renames, favourites).
-  Future<void> upsertItem(VaultItem item) {
+  /// [extras]: as for [importStream].
+  Future<void> upsertItem(VaultItem item, {Map<String, Object?> Function(IndexEntry entry)? extras}) {
     return _locked(() async {
       final root = _r;
       final idx = root.index.entries.indexWhere((e) => e.item.id == item.id);
@@ -1931,9 +2014,11 @@ class VaultSession {
       } else {
         root.index.entries.insert(0, IndexEntry(item: item));
       }
+      final undoExtras = _setExtras(root, extras?.call(root.index.entries[idx >= 0 ? idx : 0]) ?? const {});
       try {
         await _commit(root);
       } catch (_) {
+        undoExtras();
         if (previous != null) {
           root.index.entries[idx].item = previous;
         } else {
@@ -1956,6 +2041,40 @@ class VaultSession {
       await _shredAfterCommit(entry.extents);
       CryptoPrimitives.wipe(entry.fileKey);
       CryptoPrimitives.wipe(entry.released?.previewKey);
+    });
+  }
+
+  /// Removes those of several items that are there and, if it is given,
+  /// [still] what they were chosen for; as [delete] does. Sets [extras], of
+  /// what goes (in the order of [ids]), in the same commit: either all of it
+  /// is saved or nothing.
+  Future<void> deleteAll(Set<String> ids,
+      {bool Function(IndexEntry e)? still, Map<String, Object?> Function(List<IndexEntry> gone)? extras}) {
+    return _locked(() async {
+      final root = _r;
+      final entries = root.index.entries;
+      final before = List.of(entries);
+      final byId = {for (final e in before) e.item.id: e};
+      final gone = [for (final id in ids) ?byId[id]].where((e) => still?.call(e) ?? true).toList();
+      final undoExtras = _setExtras(root, extras?.call(gone) ?? const {});
+      entries.removeWhere(gone.contains);
+      for (final e in gone) {
+        _holdUntilShredded(e.extents);
+      }
+      try {
+        await _commit(root);
+      } catch (_) {
+        entries
+          ..clear()
+          ..addAll(before);
+        undoExtras();
+        rethrow;
+      }
+      for (final e in gone) {
+        await _shredAfterCommit(e.extents);
+        CryptoPrimitives.wipe(e.fileKey);
+        CryptoPrimitives.wipe(e.released?.previewKey);
+      }
     });
   }
 
@@ -2280,10 +2399,7 @@ class VaultSession {
         if (mayUse(c)) desired.add(c);
       }
       if (desired.length < own.length) {
-        final step = _crypto.growChunks;
-        final grow = max(1, ((own.length - desired.length) + step - 1) ~/ step) * step;
-        await _fillRandom(total * ContainerLayout.chunkSize, grow * ContainerLayout.chunkSize);
-        await _raf.flush();
+        await _grow(total, own.length - desired.length);
         v.index.grownFrom ??= total;
         continue;
       }
@@ -2601,6 +2717,30 @@ class VaultSession {
     return hit;
   }
 
+  /// One guess at the lock screen: [_findPinRecord], and what a PIN that
+  /// opens nothing means instead (see [VaultContainer.unlockWithPin]).
+  Future<_PinHit?> _lookUp(PinKeys keys, Future<void> Function(Uint8List stopTag)? onNoMatch) async {
+    final hit = await _findPinRecord(keys);
+    // Always looked for, so that every guess costs the same.
+    final duress = await _findDuressSlot(keys);
+    if (duress != null) CryptoPrimitives.wipe(duress.$2);
+    if (hit != null) return hit;
+    if (duress != null) throw const DuressPinEntered();
+    if (onNoMatch != null) {
+      // A stop code set before or after the upgrade: either tag.
+      for (final kek in keys.all) {
+        try {
+          await onNoMatch(await VaultSession.stopTagFor(kek));
+        } catch (_) {}
+      }
+    }
+    // Only the pre-3.4 key could be tried: whether this PIN opens a slot
+    // under the current key can't be known. An error, not "no".
+    final unknown = _hwUnknown;
+    if (unknown != null) throw unknown;
+    return null;
+  }
+
   /// Writes [record]'s PIN slot without a moment where neither the old nor
   /// the new slot is whole on disk: first into the record's pending
   /// position (flushed), then over the slot itself (flushed), then the
@@ -2916,6 +3056,30 @@ class VaultSession {
 
   // ─── Internals: allocation ──────────────────────────────────────
 
+  /// Which of the container's [total] chunks are free for [root] to use.
+  bool Function(int) _allowedChunks(_OpenVault root, int total) {
+    final used = Uint8List(total);
+    used[0] = 1;
+    for (final v in root.selfAndDescendants) {
+      for (final c in v.usedChunks) {
+        if (c < total) used[c] = 1;
+      }
+    }
+    for (final c in _reserved) {
+      if (c < total) used[c] = 1;
+    }
+    final safe = root.safe;
+    return (c) {
+      if (used[c] == 1) return false;
+      // A linked vault that couldn't be read may own any chunk this vault
+      // didn't own already: only those, or fresh space, are safe.
+      if (safe != null && c < root.safeFrom && !safe.contains(c)) return false;
+      final ceiling = root.index.ceiling;
+      final grown = root.index.grownFrom;
+      return c < ceiling || (grown != null && c >= grown);
+    };
+  }
+
   /// Picks [n] free chunks for [target], growing the container if needed.
   /// Returned in ascending order; data is written in that order.
   Future<List<int>> _allocate(_OpenVault target, int n) async {
@@ -2924,27 +3088,8 @@ class VaultSession {
     // grew itself. Any vault may be another's decoy without knowing it.
     while (true) {
       final total = await _raf.length() ~/ ContainerLayout.chunkSize;
-      final used = Uint8List(total);
-      used[0] = 1;
-      for (final v in root.selfAndDescendants) {
-        for (final c in v.usedChunks) {
-          if (c < total) used[c] = 1;
-        }
-      }
-      for (final c in _reserved) {
-        if (c < total) used[c] = 1;
-      }
-
+      final allowed = _allowedChunks(root, total);
       final safe = root.safe;
-      bool allowed(int c) {
-        if (used[c] == 1) return false;
-        // A linked vault that couldn't be read may own any chunk this vault
-        // didn't own already: only those, or fresh space, are safe.
-        if (safe != null && c < root.safeFrom && !safe.contains(c)) return false;
-        final ceiling = root.index.ceiling;
-        final grown = root.index.grownFrom;
-        return c < ceiling || (grown != null && c >= grown);
-      }
 
       final picked = <int>[];
       if (target.index.topDown) {
@@ -2988,17 +3133,36 @@ class VaultSession {
         return picked;
       }
 
-      // Always grow by whole steps, so the file size says nothing about the
-      // size of the import that triggered it.
-      final step = _crypto.growChunks;
-      final grow = max(1, ((n - picked.length) + step - 1) ~/ step) * step;
-      await _fillRandom(
-        total * ContainerLayout.chunkSize,
-        grow * ContainerLayout.chunkSize,
-      );
-      await _raf.flush();
+      await _grow(total, n - picked.length);
       // The new space is this vault's own (see VaultIndex.grownFrom).
       root.index.grownFrom ??= total;
+    }
+  }
+
+  /// What the container may still grow by, in bytes, with the pieces it has.
+  int _growthLeft(int length) => max(0, _store?.roomLeft ?? PieceStore.header + _crypto.pieceSizes.fill - length);
+
+  /// Grows the container, of [total] chunks now, by [needed] chunks at
+  /// least: by whole steps ([VaultCrypto.growChunks]), or where there isn't
+  /// that much, by the largest part of a step there is room for. Looked at
+  /// beforehand: a step half written would fill the phone and be of no use.
+  Future<void> _grow(int total, int needed) async {
+    final length = total * ContainerLayout.chunkSize;
+    final free = await _crypto.phoneFree?.call();
+    final left = _growthLeft(length), least = _crypto.leastGrowChunks;
+    var step = _crypto.growChunks;
+    while (true) {
+      final bytes = max(1, (needed + step - 1) ~/ step) * step * ContainerLayout.chunkSize;
+      final phoneHasIt = free == null || (_store?.costOfGrowing(length, bytes) ?? bytes) + VaultRoom.spareBytes <= free;
+      // Too large for the pieces, even so: refused there, with how many more
+      // it takes.
+      if ((phoneHasIt && bytes <= left) || (step <= least && bytes > left)) {
+        await _fillRandom(length, bytes);
+        await _raf.flush();
+        return;
+      }
+      if (step <= least) throw const PhoneFullException();
+      step = max(least, step ~/ 2);
     }
   }
 

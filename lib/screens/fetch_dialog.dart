@@ -7,10 +7,12 @@ import 'package:provider/provider.dart';
 import '../models/vault_item.dart';
 import '../navigation/vault_routes.dart';
 import '../providers/vault_provider.dart';
+import '../recorder/overwrite.dart';
 import '../services/vault_service.dart';
 import '../sync/vault_sync.dart';
 import '../theme/app_fonts.dart';
 import '../theme/ui.dart';
+import '../util/format.dart';
 import '../vault/vault_container.dart';
 
 /// Brings a released item's full size back from the backup into the vault
@@ -30,6 +32,18 @@ String fetchPrompt(VaultSession s) => VaultSync.alarms(s).any((a) => a.kind == '
 
 String fetchActionLabel(VaultSession s) =>
     VaultSync.alarms(s).any((a) => a.kind == 'unserved') ? 'Try again' : 'Fetch full size';
+
+/// Of an item that gave way when everything was full: what is known of it in
+/// the backup, and when. Never the words of "Free up space" (see [There]).
+String whereItIs(There t) => t.failed != null
+    ? Tx.thereFailed(formatDay(t.failed!))
+    : t.asked
+        ? Tx.thereAsked(formatDay(t.on))
+        : Tx.thereSeen(formatDay(t.on));
+
+/// Of an item with nothing on the phone to show or play.
+String fetchFirst(VaultItem item) =>
+    item.mimeType.startsWith('video/') || item.mimeType.startsWith('audio/') ? Tx.thereFetchToPlay : Tx.thereFetchToOpen;
 
 /// Fetches [item]'s full size with progress, cancellable. True once the
 /// vault holds it again. Failures are shown in the dialog with a retry;

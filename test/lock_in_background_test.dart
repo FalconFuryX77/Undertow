@@ -29,6 +29,7 @@ import 'package:gesture_unlock/screens/settings_screen.dart';
 import 'package:gesture_unlock/screens/storage_screen.dart';
 import 'package:gesture_unlock/screens/vault_home_screen.dart';
 import 'package:gesture_unlock/services/auth_service.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/shake_detector.dart';
 import 'package:gesture_unlock/services/vault_service.dart';
 import 'package:gesture_unlock/sync/auto_backup.dart';
@@ -91,7 +92,7 @@ class _HeldExports extends VaultProvider {
   final Completer<void> hold;
   _HeldExports(this.hold, {required super.vaultService});
   @override
-  Future<bool> exportFile(VaultItem item, ExportSink sink, {String? location}) async {
+  Future<bool> exportFile(VaultItem item, ExportSink sink, ExportLeave leave, {String? location}) async {
     await hold.future;
     return true;
   }
@@ -397,6 +398,7 @@ void _scenarios({required bool away}) {
     await t.tap(find.byKey(const Key('export-confirm')));
     await settle(t);
     await lockNow(t);
+    await settle(t); // closed: until then no PIN opens anything
     if (away) returnToApp(t);
     bool? opened;
     unawaited(unlock.verifyPin(pb('groceries')).then((ok) => opened = ok));
@@ -569,6 +571,8 @@ void _scenarios({required bool away}) {
       final hold = Completer<void>();
       await show(t, StorageScreen(installer: _HeldInstaller(hold, allowed: allowed)));
       await t.tap(find.byKey(const Key('storage-add')));
+      await settle(t);
+      await ownPin(t);
       await lockThenFinish(t, hold);
     });
   }
@@ -592,6 +596,8 @@ void _scenarios({required bool away}) {
         front.hold = hold;
       });
       await t.tap(find.byKey(const Key('start-over')));
+      await settle(t);
+      await ownPin(t);
       for (var i = 0; i < 200 && front.waiting == 0; i++) {
         await settle(t, 1);
       }

@@ -11,8 +11,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
-import android.media.AudioRecord
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -182,6 +180,7 @@ class RecorderService : Service() {
                 if (captureMode) {
                     if (keys == null) keys = CaptureKeys(captureActions)
                     if (camera == null) camera = HiddenCamera(this, stagingDir(this))
+                    camera?.quality = Quality.from(intent)
                 } else if (!recording) {
                     keys = null
                 }
@@ -417,11 +416,23 @@ class RecorderService : Service() {
     // ─── Capture keys ───────────────────────────────────────────────
 
     private val captureActions = object : CaptureKeys.Actions {
-        override fun photo() {
+        override fun photo(): Boolean {
             triggers++
-            val key = armedKey ?: return
-            val c = camera ?: return
-            c.photo(key) { ok -> if (ok) photos++ else lastError = c.lastError }
+            val key = armedKey ?: return false
+            val c = camera ?: return false
+            c.photoRefusal()?.let {
+                lastError = it
+                return false
+            }
+            c.photo(key) { ok ->
+                if (ok) {
+                    photos++
+                } else {
+                    lastError = c.lastError
+                    main.post { keys?.onPhotoFailed() }
+                }
+            }
+            return true
         }
 
         override fun startVideo(): Boolean {
@@ -480,14 +491,7 @@ class RecorderService : Service() {
             if (video || starting) stopCapture() else stopRecording()
         }
 
-        override fun buzz(kind: CaptureKeys.Buzz) = buzz(
-            when (kind) {
-                CaptureKeys.Buzz.PHOTO -> longArrayOf(0, 25)
-                CaptureKeys.Buzz.VIDEO -> longArrayOf(0, 90)
-                CaptureKeys.Buzz.AUDIO -> longArrayOf(0, 25, 90, 25, 90, 25)
-                CaptureKeys.Buzz.STOP -> longArrayOf(0, 60, 120, 60)
-            },
-        )
+        override fun buzz(kind: CaptureKeys.Buzz) = buzz(kind.pattern)
     }
 
     /** Stops the capture keys' video, also one that is still starting. */
@@ -597,7 +601,7 @@ class RecorderService : Service() {
 }
 
 /**
- * Microphone → AAC encoder → encrypted segments. Starts a new file every
+ * Microphone → AAC encoder ([SoundFeed]) → encrypted segments. Starts a new file every
  * [FRAMES_PER_FILE] frames (30 minutes), so no single recording is too big
  * to decrypt in memory when it moves into the vault, and a finished part
  * can move in while recording goes on. [requestStop] asks it to finish.
@@ -611,6 +615,7 @@ class RecorderThread(
     private val onEnded: (RecorderThread, String?) -> Unit,
 ) : Thread("recorder") {
     @Volatile private var running = true
+    @Volatile private var failed: String? = null
 
     companion object {
         const val SAMPLE_RATE = 44100
@@ -619,6 +624,9 @@ class RecorderThread(
 
         /** Stop before the phone runs out of space. */
         const val MIN_FREE_BYTES = 200L * 1024 * 1024
+
+        /** So long after the end an encoder may do nothing at all ([EndLimit]). */
+        const val END_MS = 3000L
     }
 
     fun requestStop() {
@@ -636,25 +644,17 @@ class RecorderThread(
 
     override fun run() {
         var writer: RecordingWriter? = null
-        var record: AudioRecord? = null
+        var record: Microphone? = null
         var codec: MediaCodec? = null
-        var failed: String? = null
+        var sound: SoundFeed? = null
         try {
             writer = newWriter()
             var fileStartedAt = System.currentTimeMillis()
             var csd: ByteArray? = null
             var framesInFile = 0
-            val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            @Suppress("MissingPermission")
-            val rec = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                maxOf(minBuf * 4, 16384),
-            )
+            val rec = Microphone.open(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, 1, bootClock = false)
+                ?: throw IllegalStateException("microphone unavailable")
             record = rec
-            if (rec.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("microphone unavailable")
             val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, 1).apply {
                 setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
@@ -664,46 +664,27 @@ class RecorderThread(
             codec = enc
             enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             enc.start()
-            rec.startRecording()
+            rec.start()
+            val feed = SoundFeed(rec, AacInput(enc, 2), SAMPLE_RATE, 2) {
+                failed = it.message ?: it.toString()
+                running = false
+            }
+            sound = feed
+            feed.start()
 
-            val pcm = ByteArray(4096)
             val info = MediaCodec.BufferInfo()
-            var samples = 0L
-            var eosSent = false
-            var eosDeadline = 0L
+            val gaps = SoundGaps(SAMPLE_RATE)
+            val end = EndLimit(END_MS)
+            var pieces = 0L
             var done = false
             var frameBuf = ByteArray(2048)
             var lastSpaceCheck = 0L
             while (!done) {
-                if (!eosSent) {
-                    if (running) {
-                        val n = rec.read(pcm, 0, pcm.size)
-                        if (n < 0) throw IllegalStateException("microphone read failed ($n)")
-                        if (n > 0) {
-                            val idx = enc.dequeueInputBuffer(100_000)
-                            if (idx >= 0) {
-                                val buf = enc.getInputBuffer(idx)!!
-                                buf.clear()
-                                val take = minOf(n, buf.remaining())
-                                buf.put(pcm, 0, take)
-                                enc.queueInputBuffer(idx, 0, take, samples * 1_000_000L / SAMPLE_RATE, 0)
-                                samples += take / 2
-                            }
-                        }
-                    } else {
-                        val idx = enc.dequeueInputBuffer(100_000)
-                        if (idx >= 0) {
-                            enc.queueInputBuffer(idx, 0, 0, samples * 1_000_000L / SAMPLE_RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            eosSent = true
-                            eosDeadline = SystemClock.elapsedRealtime() + 3000
-                        }
-                    }
-                } else if (SystemClock.elapsedRealtime() > eosDeadline) {
-                    // An encoder that never reports end-of-stream mustn't
-                    // hold the file open forever.
-                    break
+                if (!running) {
+                    feed.stop()
+                    if (end.over(SystemClock.elapsedRealtime(), pieces + feed.taken)) break
                 }
-                var out = enc.dequeueOutputBuffer(info, if (eosSent) 10_000 else 0)
+                var out = enc.dequeueOutputBuffer(info, 50_000)
                 while (out != MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                         val csdBuf = enc.outputFormat.getByteBuffer("csd-0")
@@ -711,12 +692,14 @@ class RecorderThread(
                         csd = c
                         writer!!.config(fileStartedAt, SAMPLE_RATE, 1, c)
                     } else if (out >= 0) {
+                        pieces++
                         val buf = enc.getOutputBuffer(out)!!
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0) {
                             if (frameBuf.size < info.size) frameBuf = ByteArray(info.size)
                             buf.position(info.offset)
                             buf.get(frameBuf, 0, info.size)
-                            writer!!.frame(frameBuf, 0, info.size)
+                            writer!!.lost(gaps.add(info.presentationTimeUs))
+                            writer.frame(frameBuf, 0, info.size)
                             framesInFile++
                         }
                         enc.releaseOutputBuffer(out, false)
@@ -745,13 +728,14 @@ class RecorderThread(
                     }
                 }
             }
+            feed.untilUs?.let { writer!!.lost(gaps.end(feed.fromUs, it)) }
         } catch (e: Throwable) {
             failed = e.message ?: e.toString()
         } finally {
-            try {
-                record?.stop()
-            } catch (_: Throwable) {
-            }
+            // Neither may be used any more when they are let go.
+            sound?.quit()
+            record?.stop()
+            sound?.join(1000)
             record?.release()
             try {
                 codec?.stop()

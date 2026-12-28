@@ -29,6 +29,7 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -73,8 +74,11 @@ class Outbox(context: Context) {
         /** And always leaves this much free on the phone. */
         const val MIN_FREE = 2L shl 30
         val lock = Any()
-        private val calls = Executors.newSingleThreadExecutor()
+        private val calls = CallOrder(lock)
         private val random = SecureRandom()
+
+        /** For [Eraser]: what is still waiting to set the queue up does not do so after an erase. Waits for nothing. */
+        fun eraseBegins() = calls.countStop()
 
         fun dir(c: Context) = File(c.noBackupFilesDir, "rc")
 
@@ -254,78 +258,71 @@ class Outbox(context: Context) {
     // ── Calls from the vault ──
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
-        // Flutter calls this on the main thread: everything runs on [calls].
-        calls.execute {
-            try {
-                // Asking Orbot waits up to seconds for its answer: not under
-                // the queue's lock, which the background job also takes.
-                val out: Any? = if (call.method == Tx.orbot) {
-                    TorProxy.query(ctx, call.argument<String>("signer"))
-                } else if (call.method == "checkin") {
-                    // Stage 4d: the open vault was told this phone is revoked:
-                    // check in now (an order is carried out at once, even with
-                    // the vault open; this process may end here).
-                    listen(force = true).name
-                } else synchronized(lock) {
-                    when (call.method) {
-                        "status" -> status()
-                        "arm" -> {
-                            arm(
-                                call.argument<String>("server")!!,
-                                call.argument<Boolean>("tor") == true,
-                                call.argument<String>("token")!!,
-                                (call.argument<Number>("expires")!!).toLong(),
-                                call.argument<String>("arm")!!,
-                                call.argument<ByteArray>("stop"),
-                                call.argument<List<String>>("pins") ?: emptyList(),
-                                call.argument<String>("torSigner"),
-                                call.argument<Map<String, Any?>>("listen"),
-                            )
-                            null
-                        }
-                        "enqueue" -> enqueue(
-                            call.argument<Boolean>("log") == true,
-                            call.argument<String>("id"),
-                            (call.argument<Number>("counter") ?: 0).toInt(),
-                            call.argument<ByteArray>("data")!!,
-                        )
-                        "entries" -> listEntries()
-                        "read" -> File(qdir, call.argument<String>("name")!!).readBytes()
-                        "remove" -> {
-                            remove(call.argument<String>("name")!!)
-                            null
-                        }
-                        "setStop" -> {
-                            val s = load() ?: throw IllegalStateException("not armed")
-                            val tag = call.argument<ByteArray>("tag")
-                            if (tag == null) s.remove("stop") else s.put("stop", b64(tag))
-                            save(s)
-                            null
-                        }
-                        "setTor" -> {
-                            val s = load() ?: throw IllegalStateException("not armed")
-                            s.put("tor", call.argument<Boolean>("tor") == true)
-                            call.argument<String>("torSigner")?.let { s.put("torSigner", it) }
-                            save(s)
-                            null
-                        }
-                        "stopIfMatches" -> stopIfMatches(call.argument<ByteArray>("tag")!!)
-                        "stop" -> {
-                            stop()
-                            null
-                        }
-                        // How a request to this host would be sent (device tests).
-                        "viaTor" -> viaTor(call.argument<Boolean>("tor") == true, call.argument<String>("host"))
-                        "kick" -> {
-                            kick()
-                            null
-                        }
-                        else -> throw UnsupportedOperationException(call.method)
-                    }
+        // Flutter calls this on the main thread: everything runs on the
+        // threads of [calls], and all but the first two under [lock].
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        calls.ask(call.method, { out, e ->
+            main.post { if (e == null) result.success(out) else result.error("outbox", e.message, null) }
+        }) {
+            when (call.method) {
+                Tx.orbot -> TorProxy.query(ctx, call.argument<String>("signer"))
+                // Stage 4d: the open vault was told this phone is revoked:
+                // check in now (an order is carried out at once, even with
+                // the vault open; this process may end here).
+                "checkin" -> listen(force = true).name
+                "status" -> status()
+                "arm" -> {
+                    arm(
+                        call.argument<String>("server")!!,
+                        call.argument<Boolean>("tor") == true,
+                        call.argument<String>("token")!!,
+                        (call.argument<Number>("expires")!!).toLong(),
+                        call.argument<String>("arm")!!,
+                        call.argument<ByteArray>("stop"),
+                        call.argument<List<String>>("pins") ?: emptyList(),
+                        call.argument<String>("torSigner"),
+                        call.argument<Map<String, Any?>>("listen"),
+                    )
+                    null
                 }
-                android.os.Handler(android.os.Looper.getMainLooper()).post { result.success(out) }
-            } catch (e: Exception) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post { result.error("outbox", e.message, null) }
+                "enqueue" -> enqueue(
+                    call.argument<Boolean>("log") == true,
+                    call.argument<String>("id"),
+                    (call.argument<Number>("counter") ?: 0).toInt(),
+                    call.argument<ByteArray>("data")!!,
+                )
+                "entries" -> listEntries()
+                "read" -> File(qdir, call.argument<String>("name")!!).readBytes()
+                "remove" -> {
+                    remove(call.argument<String>("name")!!)
+                    null
+                }
+                "setStop" -> {
+                    val s = load() ?: throw IllegalStateException("not armed")
+                    val tag = call.argument<ByteArray>("tag")
+                    if (tag == null) s.remove("stop") else s.put("stop", b64(tag))
+                    save(s)
+                    null
+                }
+                "setTor" -> {
+                    val s = load() ?: throw IllegalStateException("not armed")
+                    s.put("tor", call.argument<Boolean>("tor") == true)
+                    call.argument<String>("torSigner")?.let { s.put("torSigner", it) }
+                    save(s)
+                    null
+                }
+                "stopIfMatches" -> stopIfMatches(call.argument<ByteArray>("tag")!!)
+                "stop" -> {
+                    stop()
+                    null
+                }
+                // How a request to this host would be sent (device tests).
+                "viaTor" -> viaTor(call.argument<Boolean>("tor") == true, call.argument<String>("host"))
+                "kick" -> {
+                    kick()
+                    null
+                }
+                else -> throw UnsupportedOperationException(call.method)
             }
         }
     }
@@ -447,7 +444,7 @@ class Outbox(context: Context) {
 
     /** The emergency stop: queue, state and key gone, job cancelled. */
     fun stop() {
-        synchronized(lock) {
+        calls.stop {
             val wm = WorkManager.getInstance(ctx)
             wm.cancelUniqueWork(WORK)
             wm.cancelUniqueWork("$WORK-now")
@@ -803,6 +800,95 @@ class Outbox(context: Context) {
     private fun sha256Header(data: ByteArray) = "sha-256=:${b64(MessageDigest.getInstance("SHA-256").digest(data))}:"
 
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+}
+
+/**
+ * On which thread the calls from Dart run, and in what order, apart from
+ * Android, so that it is tested on its own (CallOrderTest).
+ *
+ * They run on one thread, in the order they are asked for. A check-in waits
+ * there for the server, for up to a minute, and after a lock the process
+ * ends long before that. So a stop ("stop", and the stop code), which must
+ * not be kept waiting, has a thread of its own. It overtakes what was asked
+ * for before it, and must still do what it would have done in its turn:
+ *
+ * - The queue is not set up ("arm") if it was stopped after that was asked
+ *   for: it would be there again, with its login.
+ * - A code that stopped nothing is tried once more in its turn: the queue it
+ *   belongs to may be one that is still waiting to be set up. A "stop" is
+ *   not: it has no code that must match, and a second one would keep out an
+ *   "arm" asked for after the first.
+ *
+ * An erase counts as a stop ([countStop]).
+ */
+class CallOrder(private val lock: Any) {
+    private val inTurn = worker()
+    private val atOnce = worker()
+
+    /**
+     * How often the queue was stopped. Not guarded by [lock]: the main
+     * thread reads it when a call is asked for, an erase adds to it, and
+     * neither may wait for whoever holds the lock.
+     */
+    private val stops = AtomicInteger()
+
+    private fun worker() = Executors.newSingleThreadExecutor { r -> Thread(r).apply { isDaemon = true } }
+
+    /** Runs [work] for [call]. [done] gets what it returned, or what it threw, on the thread it ran on. */
+    fun ask(call: String, done: (Any?, Exception?) -> Unit, work: () -> Any?) {
+        val stopsBefore = stops.get()
+        when (call) {
+            // Asking Orbot waits up to seconds for its answer, and a check-in
+            // for the server's: not under the queue's lock, which the
+            // background job and a stop also take.
+            Tx.orbot, "checkin" -> inTurn.execute { attempt(done, work) }
+            "arm" -> inTurn.execute {
+                attempt(done) {
+                    synchronized(lock) {
+                        if (stops.get() != stopsBefore) throw IllegalStateException("not armed")
+                        work()
+                    }
+                }
+            }
+            "stopIfMatches" -> atOnce.execute {
+                attempt({ out, e ->
+                    // Before the answer: what is asked for after that comes after this.
+                    if (out != true) inTurn.execute { attempt({ _, _ -> }) { synchronized(lock) { work() } } }
+                    done(out, e)
+                }) { synchronized(lock) { work() } }
+            }
+            "stop" -> atOnce.execute { attempt(done) { synchronized(lock) { work() } } }
+            else -> inTurn.execute { attempt(done) { synchronized(lock) { work() } } }
+        }
+    }
+
+    /**
+     * Every stop of the queue but an erase, whoever asks for it, on the caller's thread.
+     * Counted once it is over: an "arm" asked for meanwhile does nothing either.
+     */
+    fun stop(work: () -> Unit) {
+        synchronized(lock) {
+            try {
+                work()
+            } finally {
+                countStop()
+            }
+        }
+    }
+
+    /** By itself for an erase, which destroys the queue in its own way: at once, whoever holds [lock]. */
+    fun countStop() {
+        stops.incrementAndGet()
+    }
+
+    private fun attempt(done: (Any?, Exception?) -> Unit, work: () -> Any?) {
+        val out = try {
+            work()
+        } catch (e: Exception) {
+            return done(null, e)
+        }
+        done(out, null)
+    }
 }
 
 /**

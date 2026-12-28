@@ -42,6 +42,11 @@ class PhoneErasedException implements Exception {
   String toString() => Tx.phoneerasedexception;
 }
 
+/// What a PIN typed on the cover over an open vault opens
+/// ([VaultService.whatOpens]): the [same] vault, an [other] one, or [none].
+/// The names of enum values can be read in the release app.
+enum PinOpens { same, other, none }
+
 /// App-wide owner of the vault container and the currently unlocked session.
 ///
 /// Nothing outside this class holds vault keys. Locking closes the session,
@@ -64,7 +69,11 @@ class VaultService {
   VaultService({VaultCrypto? crypto, Future<Directory> Function()? storageDir})
     : crypto =
           crypto ??
-          VaultCrypto(binding: defaultDeviceBinding(), shells: defaultShellHost()),
+          VaultCrypto(
+            binding: defaultDeviceBinding(),
+            shells: defaultShellHost(),
+            phoneFree: SecurityChannelService.usableBytes,
+          ),
       _dirProvider = storageDir ?? getApplicationSupportDirectory;
 
   VaultSession? get session => (_session?.isOpen ?? false) ? _session : null;
@@ -165,6 +174,10 @@ class VaultService {
   /// upload queue checks (and if so wipes itself). Replaced in tests.
   Future<void> Function(Uint8List stopTag) onWrongPin = (tag) => const PlatformOutbox().stopIfMatches(tag);
 
+  /// Called as the erase after a duress PIN begins: from then on the end of
+  /// the process waits for it as long as for a whole check (UnlockProvider).
+  void Function()? onErasing;
+
   /// Throws [PhoneErasedException] after a duress PIN (Stage 4d): it opens
   /// nothing, and everything on the phone has been erased.
   Future<VaultSession?> unlockWithPin(Uint8List pin) async {
@@ -173,6 +186,7 @@ class VaultService {
     try {
       s = await (await _container()).unlockWithPin(pin, onNoMatch: onWrongPin);
     } on DuressPinEntered {
+      onErasing?.call();
       try {
         await PhoneEraser.erase();
       } catch (_) {
@@ -188,6 +202,33 @@ class VaultService {
       _opened(s, await _watchRollback(s));
     }
     return s;
+  }
+
+  /// The record of the vault this process holds, or was the last to hold.
+  int? _held;
+
+  /// What [pin] opens, for the cover over a vault that a restore keeps
+  /// open, or has just closed. That vault stays as it is and nothing else is
+  /// opened. A PIN that opens nothing, and the duress PIN, do what they do
+  /// in [unlockWithPin].
+  Future<PinOpens> whatOpens(Uint8List pin) async {
+    final int? record;
+    try {
+      record = await (await _container()).recordOf(pin, onNoMatch: onWrongPin);
+    } on DuressPinEntered {
+      try {
+        await lock();
+      } catch (_) {} // whatever became of the restore: the erase comes next
+      onErasing?.call();
+      try {
+        await PhoneEraser.erase();
+      } catch (_) {
+        // See [unlockWithPin].
+      }
+      throw const PhoneErasedException();
+    }
+    if (record == null) return PinOpens.none;
+    return record == (session?.recordIndex ?? _held) ? PinOpens.same : PinOpens.other;
   }
 
   /// The open session's key for the rollback guard. A lock takes it out
@@ -260,6 +301,7 @@ class VaultService {
   Future<void> lock() async {
     final s = _session;
     final rollbackKey = _rollbackKey;
+    if (s != null) _held = s.recordIndex;
     _session = null;
     _rollbackKey = null;
     _rollbackRecord = null;

@@ -53,6 +53,10 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
 
   MediaAccess? _access;
   List<MediaItem> _items = const [];
+
+  /// Whether a list was read since access was given. Until then no [_items]
+  /// means "not known yet", not "none".
+  bool _listRead = false;
   bool _loading = false;
   bool _more = true;
   bool _askedThisRun = false;
@@ -118,7 +122,10 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
     if (a == MediaAccess.all || a == MediaAccess.some) {
       await _reload();
     } else {
-      setState(() => _items = const []);
+      setState(() {
+        _items = const [];
+        _listRead = false;
+      });
     }
   }
 
@@ -128,11 +135,12 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
       if (!mounted) return;
       setState(() {
         _items = first;
+        _listRead = true;
         _more = first.length == _pageSize;
         _selected.retainAll(first.toSet());
       });
     } catch (_) {
-      if (mounted) setState(() => _items = const []);
+      // Says nothing about the phone's pictures: what was known stays.
     }
   }
 
@@ -354,9 +362,6 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
   Widget _body(CoverPalette p) {
     final a = _access;
     final strip = _RecentStrip(items: _items.take(StripDoor.places).toList(), onTap: _onStripTap);
-    if (a == null) {
-      return Column(children: [strip, const Spacer()]);
-    }
     if (a == MediaAccess.none || a == MediaAccess.blocked) {
       return Column(children: [
         strip,
@@ -373,6 +378,9 @@ class _GalleryHomeScreenState extends State<GalleryHomeScreen> with WidgetsBindi
           ),
         ),
       ]);
+    }
+    if (!_listRead) {
+      return Column(children: [strip, const Spacer()]);
     }
     if (_items.isEmpty) {
       return Column(children: [

@@ -471,7 +471,8 @@ Releasing runs only right after an online backup with the full login,
 inside its lock, one item at a time, every condition checked again before
 each: a backup connected, no alarm about the server standing, no alarm
 hold (rollback, junk, untrusted, unserved and changed stop releasing until
-the setting is chosen again, which survives a lock; a refused pin,
+the setting is chosen again, which survives a lock, and so does `gave-way`,
+see CAMERA_DESIGN; a refused pin,
 certificate or Orbot doesn't, since nothing was sent), no
 "Start over" pending, not a vault file found rolled back (until Stage 4d
 also: not a session opened by the duress PIN, which now opens nothing), `verifyForRelease` passed, and the container's own
@@ -561,7 +562,10 @@ Option B, "Keep uploading while locked" in Settings → Backup, on by default.
   The stop code is set inside the vault. The queue keeps only an HMAC of it
   under the code's PIN key (Argon2id plus the hardware binding), so checking
   it costs the lock screen nothing extra and the queue holds nothing it
-  could be guessed from off the phone. It must open no vault.
+  could be guessed from off the phone. It must open no vault. Neither the
+  code nor "Clear cache" waits for a check-in (§10.1) or for Orbot to
+  answer, and a queue that was still waiting to be set up does not stay;
+  nor is one set up after an erase that began while it was waiting.
 - **Size.** The queue uses at most 1 GiB, or a tenth of the free space if
   that's smaller, and never leaves less than 2 GiB free. What doesn't fit
   waits for the next unlock.

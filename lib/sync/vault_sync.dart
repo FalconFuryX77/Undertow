@@ -10,9 +10,12 @@ import 'package:sync_core/sync_core.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/vault_item.dart';
+import '../recorder/overwrite.dart';
 import '../services/export_store.dart';
+import '../vault/crypto_primitives.dart' show TamperedDataException;
 import '../vault/vault_container.dart';
 import '../vault/vault_index.dart';
+import 'auto_backup.dart';
 import 'keep_less.dart';
 import 'outbox.dart';
 import 'previews.dart';
@@ -395,6 +398,8 @@ class BackupAlarm {
   /// when Tor was turned on.
   /// `unserved`: the server said it held a piece of a file as this phone
   /// sealed it, and then did not hand it over as that.
+  /// `gave-way`: the same, of an item that left the phone on the server's
+  /// word when everything was full ([Overwrite]).
   /// `changed`: a file whose original was released from this phone was
   /// changed or deleted in the backup by another phone.
   /// `revoked`, `restricted` (Stage 4d): the backup account no longer lets
@@ -413,6 +418,7 @@ class BackupAlarm {
             'kept trying, and sends only to the real server.',
         final k when k == Tx.orbot => orbotMessage,
         'unserved' => Tx.theBackupServerSaidItHeld(count, count == 1 ? 'piece' : 'pieces', count == 1 ? 'it' : 'them', count == 1 ? 'it' : 'them'),
+        'gave-way' => Tx.theBackupDidNotKeep(count, count == 1 ? 'recording' : 'recordings', count == 1 ? 'it' : 'them', count == 1 ? 'It is' : 'They are'),
         'revoked' => revokedMessage,
         'restricted' => restrictedMessage,
         'order-refused' => Tx.theBackupServerHandedThisPhone,
@@ -517,7 +523,7 @@ class _NoTorClient extends http.BaseClient {
 /// The account, device key and progress journal live inside the vault's
 /// encrypted index, so they exist only while that vault is unlocked, and a
 /// decoy vault knows nothing about the real vault's backup.
-class VaultSync {
+class VaultSync implements BackupOfItems {
   static const String _configKey = 'sync.config';
   static const String _lastKey = 'sync.last';
   static const String _previewsKey = 'sync.previews';
@@ -546,6 +552,37 @@ class VaultSync {
   static const String _lockedKey = 'sync.locked';
   static Map<String, dynamic> _locked(VaultSession s) => Map<String, dynamic>.from((s.extras[_lockedKey] as Map?) ?? const {});
 
+  /// Changes what is noted there now, not a copy read earlier: what was
+  /// noted since stays. [also]: other entries set in the same save.
+  static Future<void> _note(VaultSession s, void Function(Map<String, dynamic> c) change,
+          {Map<String, Object?> also = const {}}) =>
+      s.changeExtras(() {
+        final c = _locked(s);
+        change(c);
+        return {_lockedKey: c.isEmpty ? null : c, ...also};
+      });
+
+  /// The phone has one queue, for every vault and every [VaultSync]. Whoever
+  /// looks at it, changes it and notes that ([op]) has it to themselves
+  /// meanwhile. Never around a request to the server: the Backup screen
+  /// waits for its turn here. The stop code, "Clear cache" and an erase
+  /// don't come this way; they wait for nobody.
+  Future<T> _queueTurn<T>(Future<T> Function() op) async {
+    final previous = _queueTurns[outbox];
+    final done = Completer<void>();
+    _queueTurns[outbox] = done;
+    try {
+      await previous?.future;
+      return await op();
+    } finally {
+      done.complete();
+      if (_queueTurns[outbox] == done) _queueTurns[outbox] = null;
+    }
+  }
+
+  /// The last to ask for their turn, until it is over.
+  static final Expando<Completer<void>> _queueTurns = Expando();
+
   /// Whether this vault keeps uploading while it's locked (on by default):
   /// when backup can't reach the server, what it would have sent is sealed
   /// into a queue that the phone sends when a network appears. The phone
@@ -560,19 +597,15 @@ class VaultSync {
   /// Whether a stop code is set for this vault.
   static bool hasStopCode(VaultSession s) => _locked(s)['tag'] != null;
 
-  Future<void> setLockedUpload(VaultSession s, bool on) async {
-    final c = _locked(s);
-    c.remove('stopped'); // written by versions before 3.3
-    if (on) {
-      c['on'] = true;
-    } else {
-      c['on'] = false;
-      // Wiped now; the next backup sends what it held directly, and turns
-      // the login it had off on the server.
-      if (await _queueIsMine(s)) await outbox.stop();
-    }
-    await s.putExtra(_lockedKey, c);
-  }
+  Future<void> setLockedUpload(VaultSession s, bool on) => _queueTurn(() async {
+        // Wiped now; the next backup sends what it held directly, and turns
+        // the login it had off on the server.
+        if (!on && await _queueIsMine(s)) await outbox.stop();
+        await _note(s, (c) {
+          c['on'] = on;
+          c.remove('stopped'); // written by versions before 3.3
+        });
+      });
 
   /// Sets ([code]) or removes (null) the stop code: typed on the lock
   /// screen, it looks like a wrong PIN and wipes the upload queue and its
@@ -581,17 +614,13 @@ class VaultSync {
   /// Returns whether the code is in force now. It isn't until this vault's
   /// queue exists, which takes one backup with a connection.
   Future<bool> setStopCode(VaultSession s, Uint8List? code) async {
-    final c = _locked(s);
     final tag = code == null ? null : await s.stopTag(code);
-    if (tag == null) {
-      c.remove('tag');
-    } else {
-      c['tag'] = base64Encode(tag);
-    }
-    final mine = await _queueIsMine(s);
-    if (mine) await outbox.setStopTag(tag);
-    await s.putExtra(_lockedKey, c);
-    return mine && tag != null;
+    return _queueTurn(() async {
+      final mine = await _queueIsMine(s);
+      if (mine) await outbox.setStopTag(tag);
+      await _note(s, (c) => tag == null ? c.remove('tag') : c['tag'] = base64Encode(tag));
+      return mine && tag != null;
+    });
   }
 
   /// What the queue holds for this vault (null if it isn't this vault's).
@@ -657,7 +686,7 @@ class VaultSync {
 
   /// The alarms that say something about what the server holds or shows:
   /// each sets the hold, and while one stands nothing is released.
-  static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed'};
+  static const Set<String> holdKinds = {'rollback', 'junk', 'untrusted', 'unserved', 'changed', 'gave-way'};
 
   /// Whether a release may go ahead now, checked before every item.
   bool _mayRelease(VaultSession s) =>
@@ -718,7 +747,12 @@ class VaultSync {
           case MetaOnlyRefusal.moved:
             changed.add(e.item.id); // another phone replaced or deleted it
           case MetaOnlyRefusal.piecesMissing:
-            await _raise(s, 'unserved', 1); // the server lost what it held
+            // the server lost what it held
+            if (Overwrite.there(s, e.item.id) == null) {
+              await _raise(s, 'unserved', 1);
+            } else if (await Overwrite.notWhole(s, e.item.id, DateTime.now())) {
+              await _raise(s, 'gave-way', 1);
+            }
           case MetaOnlyRefusal.notCommitted:
             break; // nothing to build on yet: a later backup
         }
@@ -750,8 +784,14 @@ class VaultSync {
     // 3.
     for (final e in s.entries.where((e) => e.isReleased && e.item.isFavorite && !sealedIds.contains(e.item.id)).toList()) {
       if (!s.isOpen) break;
-      await _fetchBackWith(s, engine, keys, e.item.id);
-      fetched++;
+      final there = Overwrite.there(s, e.item.id);
+      if (there?.failed != null) continue; // only when asked for again
+      try {
+        await _fetchBackWith(s, engine, keys, e.item.id);
+        fetched++;
+      } catch (x) {
+        if (there == null || !s.isOpen || !_notHandedOver(x)) rethrow;
+      }
     }
     // 4.
     var released = 0, bytes = 0;
@@ -833,7 +873,9 @@ class VaultSync {
   /// [withPreview], for media), and its title, tags and thumbnail cleared
   /// in the vault and in the sync journal (which keeps every item's
   /// details otherwise). A refused release changes nothing.
-  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys, {required bool withPreview}) async {
+  /// [extras]: see [VaultSession.release].
+  Future<void> _releaseSealed(VaultSession s, IndexEntry e, ReleaseProof proof, SyncKeys keys,
+      {required bool withPreview, Map<String, Object?> Function()? extras}) async {
     final id = e.item.id;
     Preview? p;
     if (withPreview && previews.wants(e)) {
@@ -863,6 +905,7 @@ class VaultSync {
           ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
           macKey: keys.id,
           preview: kept,
+          extras: extras,
         );
       } on ReleaseRefusedException {
         return;
@@ -890,6 +933,198 @@ class VaultSync {
       if (job is Map) job['meta'] = {Tx.sealed2: true};
     }
     await journal.save(j);
+  }
+
+  // ─── When everything is full (recorder/overwrite.dart) ────────
+
+  /// How long the server is waited for in all, each time something has to
+  /// give way: a video may be running that needs the room.
+  Duration askFor = const Duration(seconds: 10);
+  Duration _asked = Duration.zero;
+
+  @override
+  Future<Elsewhere Function(IndexEntry e)> look(VaultSession s) {
+    _asked = Duration.zero;
+    return _noted(s);
+  }
+
+  /// By this phone's own notes. Only what the backup had whole, as it is
+  /// now; what is half sent, renamed since, still in the queue or of a
+  /// backup that isn't trusted just now can't be told.
+  Future<Elsewhere Function(IndexEntry e)> _noted(VaultSession s) async {
+    if (!status(s).isConnected) return (_) => Elsewhere.never;
+    final j = await VaultJournalStore(s).load();
+    final jobs = (j['jobs'] as Map?) ?? const {};
+    final settling = {...((j['qpieces'] as Map?) ?? const {}).keys, ...((j['qdel'] as Map?) ?? const {}).keys};
+    final keep = keepSettings(s);
+    // The hold after an alarm ends when "Keep on this phone" is chosen
+    // again: with nothing chosen there, the alarm alone counts.
+    final trusted = !(keep.hold && keep.mode != KeepMode.everything) &&
+        !SealedSettings.needsStartOver(s) &&
+        !startOverPending(s) &&
+        !_refused(s) &&
+        !alarms(s).any((a) => holdKinds.contains(a.kind));
+    return (e) {
+      final job = jobs[e.item.id];
+      if (job is! Map) return Elsewhere.never;
+      final whole = trusted &&
+          job['state'] == 'committed' &&
+          job['queued'] != true &&
+          job['manifest'] is String &&
+          DateTime.tryParse('${job['at']}') != null &&
+          !settling.contains(e.item.id) &&
+          jsonEncode(job['meta']) == jsonEncode(_metaFor(e));
+      return whole ? Elsewhere.had : Elsewhere.unsure;
+    };
+  }
+
+  /// Whether the backup account lets this phone in no longer, or only to
+  /// finish sending (Stage 4d): it could fetch nothing back from there. The
+  /// phone hears of it once, and that stays true after the alarm was read.
+  static bool _refused(VaultSession s) {
+    final c = _locked(s), all = alarms(s);
+    return _refusedKinds.any((k) => c['seen.$k'] == true || all.any((a) => a.kind == k));
+  }
+
+  static const Set<String> _refusedKinds = {'revoked', 'restricted'};
+
+  /// Another account, or none, says nothing of that one. True if there was
+  /// something to forget.
+  static bool _forgetRefused(Map<String, dynamic> c) {
+    final had = c.length;
+    c.removeWhere((k, _) => _refusedKinds.any((r) => k == 'seen.$r'));
+    return c.length < had;
+  }
+
+  @override
+  Future<There> ask(VaultSession s, IndexEntry e) async {
+    final (proof, sent) = await _provenBy(s, e);
+    return switch (await _hasNow(s, e.item.id, proof)) {
+      true => There(DateTime.now(), asked: true),
+      null => There(sent, asked: false),
+      false => throw StateError('no longer there'),
+    };
+  }
+
+  /// What the phone noted when the backup had all of [e], and when.
+  Future<(ReleaseProof, DateTime)> _provenBy(VaultSession s, IndexEntry e) async {
+    if ((await _noted(s))(e) != Elsewhere.had) throw StateError('not whole there');
+    final job = ((await VaultJournalStore(s).load())['jobs'] as Map)[e.item.id] as Map;
+    return (
+      ReleaseProof(job['manifest'] as String, job['version'] as String, job['mac'] as String, (job['size'] as num).toInt()),
+      DateTime.parse(job['at'] as String).toLocal(),
+    );
+  }
+
+  @override
+  Future<void> leaveThere(VaultSession s, IndexEntry e, Map<String, Object?> Function(String title) note) async {
+    final id = e.item.id;
+    final (proof, _) = await _provenBy(s, e);
+    final keys = await _identity(s).keys();
+    if (SealedSettings.isOn(s)) {
+      // It changes the journal, which a running backup is writing.
+      if ((_operations[s] ?? 0) > 0) throw StateError('busy');
+      await _releaseSealed(s, e, proof, keys, withPreview: false, extras: () => note(SealedSettings.placeholderTitle));
+      if (s.entryById(id)?.isReleased != true) throw StateError('not released');
+      return;
+    }
+    // A small copy of a photo is made at once. One of a video takes the
+    // phone's encoder, which may be at work for the new one: none is kept.
+    Preview? p;
+    if (e.item.mimeType.startsWith('image/') && previews.wants(e)) {
+      try {
+        p = await previews.make(s, e);
+      } catch (_) {
+        if (!s.isOpen) rethrow;
+      }
+    }
+    try {
+      KeptCopy? kept;
+      if (p case final p?) {
+        var at = 0;
+        kept = KeptCopy(p.length, p.mime, (max) async {
+          final n = max < p.length - at ? max : p.length - at;
+          if (n <= 0) return Uint8List(0);
+          final b = await p.source.readRange(at, n);
+          at += b.length;
+          return b;
+        });
+      }
+      Future<void> leave(KeptCopy? copy) => s.release(
+            id,
+            ReleasedRecord(manifestId: proof.manifestId, version: proof.version, mac: proof.mac, size: proof.size),
+            macKey: keys.id,
+            preview: copy,
+            extras: () => note(e.item.title),
+          );
+      try {
+        await leave(kept);
+      } catch (e) {
+        if (kept == null || !s.isOpen || (e is! NeedsMoreShellsException && !phoneIsFull(e))) rethrow;
+        // Not even the small copy fits. Without one, rather than that
+        // something the backup hasn't got is lost in its stead.
+        await leave(null);
+      }
+    } finally {
+      await p?.close();
+    }
+  }
+
+  /// Whether the backup has all of [proof], asked now: its history is
+  /// checked, that version is the only current one, its manifest says the
+  /// same, and the server says it holds every piece. (Less than
+  /// [SyncEngine.verifyForRelease], which reads the whole file again: so
+  /// nowhere is this called checked, see [There].)
+  /// Null: it couldn't be asked, for want of a connection or of time, or
+  /// because another backup operation is running; nor is it asked if the
+  /// vault is only backed up by hand.
+  Future<bool?> _hasNow(VaultSession s, String id, ReleaseProof proof) async {
+    final left = askFor - _asked;
+    if (left <= Duration.zero || !AutoBackup.isEnabled(s) || (_operations[s] ?? 0) > 0) return null;
+    final clock = Stopwatch()..start();
+    final api = _api(_server(s), tor: usesTor(s), timeout: left);
+    try {
+      return await _untilLocked(s, api, () => _exclusive(s, () async {
+            await _prepareTor(s);
+            final engine = await _engine(api, _identity(s), s);
+            final now = await engine.currentReleaseProof(id, proof);
+            if (now == null || now.version != proof.version) return false;
+            final m = await engine.manifestOf(proof.manifestId);
+            if (m.size != proof.size || m.mac != proof.mac) return false;
+            return (await api.missing([for (final p in m.pieces) p.$1])).isEmpty;
+          })).timeout(left);
+    } catch (e) {
+      if (!s.isOpen) rethrow;
+      // No connection: then what it had when last heard from counts. With
+      // anything else (it refuses this phone, its history doesn't fit, its
+      // certificate is another one) nothing is left to it.
+      return e is TimeoutException || isTransient(e) ? null : false;
+    } finally {
+      api.close();
+      _asked += clock.elapsed;
+    }
+  }
+
+  /// Versions before this one didn't note an item's manifest, without which
+  /// it can't be left in the backup ([look]). Filled in by the first backup
+  /// with a connection after the vault was set to replacing.
+  Future<void> _noteManifests(VaultSession s, SyncEngine engine, VaultJournalStore journal) async {
+    if (!Overwrite.isOn(s)) return;
+    bool lacks(Object? job) => job is Map && job['state'] == 'committed' && job['manifest'] is! String;
+    if (!(((await journal.load())['jobs'] as Map?) ?? const {}).values.any(lacks)) return;
+    final history = await engine.history();
+    final j = await journal.load();
+    var found = false;
+    ((j['jobs'] as Map?) ?? const {}).forEach((id, job) {
+      if (!lacks(job)) return;
+      for (final v in history[id] ?? const <BackupVersion>[]) {
+        if (v.version != (job as Map)['version']) continue;
+        job['manifest'] = v.manifestId;
+        job['at'] = DateTime.now().toUtc().toIso8601String();
+        found = true;
+      }
+    });
+    if (found) await journal.save(j);
   }
 
   /// Brings released item [id]'s original back from the backup into the
@@ -928,14 +1163,17 @@ class VaultSync {
     } on ApiClosedException {
       throw const FetchCancelled();
     } on IntegrityException catch (e) {
+      if (_gaveWay(session, id)) throw SyncSetupException(Tx.thereNotHandedOver, e); // noted where it was found
       await _raise(session, 'unserved', 1);
       throw SyncSetupException(BackupAlarm('unserved', 1, DateTime.now()).message, e);
     } catch (e) {
+      if (_notHandedOver(e) && _gaveWay(session, id)) throw SyncSetupException(Tx.thereNotHandedOver, e);
       if (e is PinMismatchException) await _raise(session, 'pin', 1);
       final cert = _certificateProblem(e);
       if (cert != null) throw cert;
       if (_isNetworkError(e) || (e is ApiException && isTransient(e))) {
-        throw SyncSetupException(Tx.onlyThePreviewIsOnThis, e);
+        final nothingHere = session.isOpen && session.entryById(id)?.released?.previewKey == null;
+        throw SyncSetupException(nothingHere ? Tx.thereNotReached : Tx.onlyThePreviewIsOnThis, e);
       }
       rethrow;
     } finally {
@@ -955,6 +1193,11 @@ class VaultSync {
     onProgress?.call(ids.length, ids.length);
     return ids.length;
   }
+
+  /// A piece that isn't there, or isn't what was sent.
+  static bool _notHandedOver(Object e) =>
+      e is IntegrityException || e is TamperedDataException || (e is ApiException && e.status == 404);
+  static bool _gaveWay(VaultSession s, String id) => s.isOpen && Overwrite.there(s, id) != null;
 
   Future<void> _fetchBackWith(
     VaultSession s,
@@ -981,6 +1224,11 @@ class VaultSync {
 
     try {
       await s.rematerialize(id, length: rl.size, read: read, macKey: keys.id, onProgress: onProgress);
+    } catch (e) {
+      // It gave way on the backup's word alone: then the item says that the
+      // backup didn't keep it, and so does an alarm.
+      if (s.isOpen && _notHandedOver(e) && await Overwrite.notWhole(s, id, DateTime.now())) await _raise(s, 'gave-way', 1);
+      rethrow;
     } finally {
       await it.cancel();
     }
@@ -988,7 +1236,10 @@ class VaultSync {
     final now = DateTime.now();
     fetchedAt.removeWhere((_, v) => now.difference(DateTime.tryParse(v as String? ?? '') ?? now) > const Duration(days: KeepSettings.fetchedDays));
     fetchedAt[id] = now.toIso8601String();
-    await s.putExtra(KeepSettings.fetchedKey, fetchedAt);
+    await s.changeExtras(() => {
+          KeepSettings.fetchedKey: fetchedAt,
+          if (s.extras.containsKey(Overwrite.thereKey)) Overwrite.thereKey: Overwrite.withThere(s, id, null),
+        });
   }
 
   // ── Alarms ──
@@ -1020,28 +1271,30 @@ class VaultSync {
   }
 
   /// Marks the alarm of [kind] as read, or all of them without one.
-  Future<void> dismissAlarm(VaultSession s, [String? kind]) {
-    final rest = kind == null ? const <BackupAlarm>[] : [for (final a in alarms(s)) if (a.kind != kind) a];
-    return s.putExtra(_alarmKey, rest.isEmpty ? null : [for (final a in rest) a.toJson()]);
-  }
+  Future<void> dismissAlarm(VaultSession s, [String? kind]) => s.changeExtras(() {
+        final rest = kind == null ? const <BackupAlarm>[] : [for (final a in alarms(s)) if (a.kind != kind) a];
+        return {_alarmKey: rest.isEmpty ? null : [for (final a in rest) a.toJson()]};
+      });
 
   Future<void> _raise(VaultSession s, String kind, int count) async {
     if (!s.isOpen) return;
-    final all = alarms(s);
-    final old = all.where((a) => a.kind == kind).firstOrNull;
-    all
-      ..removeWhere((a) => a.kind == kind)
-      ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
-    // An alarm about what the server holds or shows stops releasing
-    // originals until the user chooses again (not merely until the alarm
-    // is read). A refused pin or certificate, or the wrong Orbot, sent
-    // nothing, and a release only ever follows a verified backup over the
-    // right connection: those don't.
-    final keep = keepSettings(s);
-    await s.putExtras({
-      _alarmKey: [for (final a in all) a.toJson()],
-      if (holdKinds.contains(kind))
-        KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+    await s.changeExtras(() {
+      final all = alarms(s);
+      final old = all.where((a) => a.kind == kind).firstOrNull;
+      all
+        ..removeWhere((a) => a.kind == kind)
+        ..add(BackupAlarm(kind, (old?.count ?? 0) + count, DateTime.now()));
+      // An alarm about what the server holds or shows stops releasing
+      // originals until the user chooses again (not merely until the alarm
+      // is read). A refused pin or certificate, or the wrong Orbot, sent
+      // nothing, and a release only ever follows a verified backup over the
+      // right connection: those don't.
+      final keep = keepSettings(s);
+      return {
+        _alarmKey: [for (final a in all) a.toJson()],
+        if (holdKinds.contains(kind))
+          KeepSettings.key: KeepSettings(mode: keep.mode, capBytes: keep.capBytes, hold: true).toJson(),
+      };
     });
   }
 
@@ -1053,10 +1306,9 @@ class VaultSync {
   /// dismissed comes back only when it happens again after that).
   Future<void> _raiseOnce(VaultSession s, String kind) async {
     if (alarms(s).any((a) => a.kind == kind)) return;
-    final c = _locked(s);
-    if (c['seen.$kind'] == true) return;
+    if (_locked(s)['seen.$kind'] == true) return;
     await _raise(s, kind, 1);
-    await s.putExtra(_lockedKey, c..['seen.$kind'] = true);
+    await _note(s, (c) => c['seen.$kind'] = true);
   }
 
   /// Turns what the engine found into an alarm, and the error into words.
@@ -1129,7 +1381,10 @@ class VaultSync {
       final info = await orbot.query();
       if (info.signer != null) await s.putExtra(_torSignerKey, info.signer);
     }
-    if (await _queueIsMine(s)) await outbox.setTor(usesTor(s), torSigner: s.extras[_torSignerKey] as String?);
+    // In turn: a backup may be setting the queue up with the route from before.
+    await _queueTurn(() async {
+      if (await _queueIsMine(s)) await outbox.setTor(usesTor(s), torSigner: s.extras[_torSignerKey] as String?);
+    });
   }
 
   /// Asks Orbot whether it is running and where its tunnel is, and takes
@@ -1227,8 +1482,15 @@ class VaultSync {
     final previous = _queue[s] ?? Future<void>.value();
     final done = Completer<void>();
     _queue[s] = done.future;
-    return previous.then((_) => op()).whenComplete(done.complete);
+    _operations[s] = (_operations[s] ?? 0) + 1;
+    return previous.then((_) => op()).whenComplete(() {
+      _operations[s] = _operations[s]! - 1;
+      done.complete();
+    });
   }
+
+  /// How many of them run or wait.
+  static final Expando<int> _operations = Expando();
 
   /// Runs [op], which brings something from the server into the vault. The
   /// vault can't finish closing while a write of its own waits for the
@@ -1523,20 +1785,23 @@ class VaultSync {
         final meta = Map<String, dynamic>.from(m.meta);
         final title = meta['title'] as String? ?? f.fileId;
         onProgress?.call(i, live.length, title);
-        final entry = await _import(engine, session, m, VaultItem.fromMap({...meta, 'id': f.fileId, 'content': null}));
-        // Mark it as backed up already, so it isn't uploaded again.
-        final j = await VaultJournalStore(session).load();
-        final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();
-        jobs[f.fileId] = {
-          'version': f.version,
-          'parent': null,
-          'size': m.size,
-          'mac': m.mac,
-          'meta': currentNow == null || currentNow[f.fileId] == f.version ? _metaFor(entry) : {'_requeue': true},
-          'state': 'committed',
-        };
-        j['jobs'] = jobs;
-        await VaultJournalStore(session).save(j);
+        // Marked as backed up already, in the same commit. Were the app
+        // killed between the two, the next backup would send the file as a
+        // new one, in conflict with the version it came from.
+        await _import(engine, session, m, VaultItem.fromMap({...meta, 'id': f.fileId, 'content': null}), (entry) {
+          final job = {
+            'version': f.version,
+            'parent': null,
+            'size': m.size,
+            'mac': m.mac,
+            'meta': currentNow == null || currentNow[f.fileId] == f.version ? _metaFor(entry) : {'_requeue': true},
+            'state': 'committed',
+          };
+          final j = (session.extras[VaultJournalStore.key] as Map?) ?? const {};
+          return {
+            VaultJournalStore.key: {...j, 'jobs': {...?(j['jobs'] as Map?), f.fileId: job}},
+          };
+        });
         restored++;
       } catch (e) {
         if (!session.isOpen || e is ApiClosedException) rethrow;
@@ -1554,15 +1819,16 @@ class VaultSync {
   }
 
   /// Streams [m]'s content into the vault as [base] (a note's text goes in
-  /// the item itself), each piece checked on the way.
-  Future<IndexEntry> _import(SyncEngine engine, VaultSession session, Manifest m, VaultItem base) async {
+  /// the item itself), each piece checked on the way, and [extras] with it
+  /// ([VaultSession.importStream]).
+  Future<void> _import(SyncEngine engine, VaultSession session, Manifest m, VaultItem base,
+      [Map<String, Object?> Function(IndexEntry entry)? extras]) async {
     if (m.meta['kind'] == 'note') {
       final bytes = BytesBuilder(copy: false);
       await for (final part in engine.contentOf(m)) {
         bytes.add(part);
       }
-      await session.upsertItem(base.copyWith(content: utf8.decode(bytes.takeBytes())));
-      return session.entryById(base.id)!;
+      return session.upsertItem(base.copyWith(content: utf8.decode(bytes.takeBytes())), extras: extras);
     }
     final it = StreamIterator(engine.contentOf(m));
     var pending = Uint8List(0);
@@ -1578,7 +1844,7 @@ class VaultSync {
     }
 
     try {
-      return await session.importStream(m.size, base.copyWith(fileSizeBytes: m.size), read);
+      await session.importStream(m.size, base.copyWith(fileSizeBytes: m.size), read, extras: extras);
     } finally {
       await it.cancel();
     }
@@ -2228,12 +2494,15 @@ class VaultSync {
           throw SyncSetupException(Tx.theNewRecoveryCodeMustBe);
         }
         // The upload queue and its login belong to the old account.
-        final c = _locked(session);
-        if (await _queueIsMine(session)) await outbox.stop();
-        c
-          ..remove('arm')
-          ..remove('revoke');
-        await session.putExtra(_lockedKey, c.isEmpty ? null : c);
+        await _queueTurn(() async {
+          if (await _queueIsMine(session)) await outbox.stop();
+          await _note(session, (c) {
+            c
+              ..remove('arm')
+              ..remove('revoke');
+            _forgetRefused(c);
+          });
+        });
         // The new account needs the server's invite code, if it asks for
         // one: the one given, or the one kept when this vault connected.
         // (Before v3.4 none was passed, so on a server that needs one,
@@ -2378,10 +2647,13 @@ class VaultSync {
     // as sealed, and the reader can still open them.
     final released = fetchableCount(session);
     if (released > 0) throw ReleasedItemsException(released, 'disconnecting');
+    Future<void> stopMine() async {
+      if (await _queueIsMine(session)) await outbox.stop();
+    }
+
+    await _queueTurn(stopMine);
     final c = _locked(session);
-    final hadQueue = c['arm'] != null || c['revoke'] == true;
-    if (await _queueIsMine(session)) await outbox.stop();
-    if (hadQueue) {
+    if (c['arm'] != null || c['revoke'] == true) {
       final cfg = session.extras[_configKey] as Map?;
       if (cfg != null) {
         try {
@@ -2405,20 +2677,30 @@ class VaultSync {
           api.close();
         }
       }
-      c
-        ..remove('arm')
-        ..remove('revoke')
-        ..remove('listen')
-        ..remove('listenUntil')
-        ..remove('listenUnsupported')
-        ..remove('upload');
-      await session.putExtra(_lockedKey, c.isEmpty ? null : c);
     }
-    await session.putExtra(VaultJournalStore.key, null);
-    await session.putExtra(_lastKey, null);
-    await session.putExtra(_configKey, null);
-    // The reader key belongs to that account's backup.
-    await session.putExtras({SealedSettings.configKey: null, SealedSettings.offerKey: null, SealedSettings.declinedKey: null});
+    await _queueTurn(() async {
+      // Again: a backup that was running may have set it up meanwhile. After
+      // this it can't: it finds the account gone.
+      await stopMine();
+      await _note(session, (c) {
+        c
+          ..remove('arm')
+          ..remove('revoke')
+          ..remove('listen')
+          ..remove('listenUntil')
+          ..remove('listenUnsupported')
+          ..remove('upload');
+        _forgetRefused(c);
+      }, also: {
+        VaultJournalStore.key: null,
+        _lastKey: null,
+        _configKey: null,
+        // The reader key belongs to that account's backup.
+        SealedSettings.configKey: null,
+        SealedSettings.offerKey: null,
+        SealedSettings.declinedKey: null,
+      });
+    });
   }
 
   /// The metadata backup sends for [entry] (and keeps in its journal):
@@ -2503,6 +2785,7 @@ class VaultSync {
         if (!isTransient(e)) rethrow; // tried again at the next backup
       }
       final summary = await _run(session, engine, journal, clock, api, onProgress: onProgress, holdForWifi: holdForWifi);
+      await _noteManifests(session, engine, journal);
       ({int released, int bytes, int fetched}) kept = (released: 0, bytes: 0, fetched: 0);
       try {
         kept = await _untilLocked(session, api, () => _keepLess(session, engine, keys));
@@ -2586,8 +2869,11 @@ class VaultSync {
     // Items that were backed up before but are gone from the vault now.
     // Done first: when the account is full, uploads fail, and a deletion
     // should still get through.
+    // But not what gave way to new recordings when everything was full
+    // ([Overwrite]): its owner didn't delete it, and what the backup has of
+    // it stays there.
     final current = {
-      for (final e in entries) ...[e.item.id, previewId(e.item.id)],
+      for (final id in [for (final e in entries) e.item.id, ...Overwrite.gone(session)]) ...[id, previewId(id)],
     };
     final j = await journal.load();
     final jobs = ((j['jobs'] as Map?) ?? {}).cast<String, dynamic>();
@@ -2836,32 +3122,33 @@ class VaultSync {
   /// And if this vault's own queue is gone (wiped that way, or by the stop
   /// code or "Clear cache"), that is noted, so the login it had is turned
   /// off on the server at the next backup. True if it was.
-  Future<bool> claimQueue(VaultSession s) async {
+  Future<bool> claimQueue(VaultSession s) => _queueTurn(() => _claim(s));
+
+  Future<bool> _claim(VaultSession s) async {
     final st = await outbox.status();
     if (!st.supported) return false;
-    final c = _locked(s);
-    final arm = c['arm'] as String?;
+    final arm = _locked(s)['arm'] as String?;
     if (st.armed && arm != null && st.armId == arm) {
       // Mine, as I left it. Its sender heard that this phone is revoked
       // (Stage 4d) and stopped for good: said once, inside the vault.
       if (st.refused == 'revoked') await _raiseOnce(s, 'revoked');
       // An order the locked phone ignored (Stage 4d): said each time a new one is.
       final ignored = st.ignoredOrder;
-      final c = _locked(s);
-      if (ignored != null && c['ignoredSeen'] != ignored) {
+      if (ignored != null && _locked(s)['ignoredSeen'] != ignored) {
         await _raise(s, 'order-refused', 1);
-        await s.putExtra(_lockedKey, c..['ignoredSeen'] = ignored);
+        await _note(s, (c) => c['ignoredSeen'] = ignored);
       }
       return false;
     }
     // Not mine, or unreadable leftovers: gone either way.
     await outbox.stop();
     if (arm == null) return false;
-    c
-      ..['revoke'] = true
-      ..remove('arm')
-      ..remove('stopped');
-    await s.putExtra(_lockedKey, c);
+    await _note(s, (c) {
+      c
+        ..['revoke'] = true
+        ..remove('arm')
+        ..remove('stopped');
+    });
     return true;
   }
 
@@ -2872,44 +3159,55 @@ class VaultSync {
     final st0 = await outbox.status();
     if (!st0.supported) return;
     await claimQueue(session);
+    // As it is now, and looked at again before the queue is set up: the
+    // server is asked in between, and the vault stays in use.
+    final st = await queueStatus(session); // null: not set up
     final c = _locked(session);
-    if (c['revoke'] == true) {
-      // The login a stopped (or switched-off) queue had stops working.
-      await api.revokeUploadTokens();
-      c.remove('revoke');
-      await session.putExtra(_lockedKey, c);
-    }
-    final st = await outbox.status();
     final arm = c['arm'] as String?;
-    final mine = arm != null && st.armed && st.armId == arm;
+    final on = c['on'] != false;
+    // A login that no queue uses (it was stopped, or never set up with it)
+    // stops working. With it goes that of a queue still there, so the note
+    // stays until that has been set up anew.
+    final revoke = c['revoke'] == true;
+    if (revoke) await api.revokeUploadTokens();
     // The locked phone's sender stopped on a refusal: say so, and arm it
     // again (this backup got through, so the server is the right one now).
-    final refused = mine ? st.refused : null;
+    final refused = st?.refused;
     if (refused != null) await _raise(session, refused, 1);
     final listening = erasable(session) && c['listenUnsupported'] != true;
-    if (!lockedUpload(session) && !listening) {
-      if (mine) await outbox.stop();
-      if (arm != null) {
-        await api.revokeUploadTokens();
-        c.remove('arm');
-        c.remove('listen');
-        await session.putExtra(_lockedKey, c);
+    if (!on && !listening) {
+      await _queueTurn(() async {
+        if (await _queueIsMine(session)) await outbox.stop();
+      });
+      if (arm != null && !revoke) await api.revokeUploadTokens();
+      if (arm != null || revoke) {
+        await _note(session, (c) {
+          c
+            ..remove('revoke')
+            ..remove('arm')
+            ..remove('listen');
+        });
       }
       return;
     }
-    final tag = c['tag'] == null ? null : base64Decode(c['tag'] as String);
     final settings = eraseSettings(session);
     // The listener as last armed: armed again when it changes, or when its
     // order-only login has used half its time.
-    final want = '${listening ? settings.signature : '-'}|${lockedUpload(session)}';
+    final want = '${listening ? settings.signature : '-'}|$on';
     final listenUntil = DateTime.fromMillisecondsSinceEpoch((c['listenUntil'] as num?)?.toInt() ?? 0);
     final listenStale = listening &&
         listenUntil.isBefore(DateTime.now().add(Duration(days: (settings.listenDays / 2).ceil())));
-    if (!mine ||
+    if (st == null ||
+        revoke ||
         refused != null ||
         c['listen'] != want ||
         listenStale ||
-        (lockedUpload(session) && (st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))))) {
+        (on && (st.expires == null || st.expires!.isBefore(DateTime.now().add(const Duration(days: 7)))))) {
+      // Noted before a login is fetched: whatever keeps the queue from being
+      // set up with it, the next backup turns it off and sets it up then.
+      if (!revoke) await _note(session, (c) => c['revoke'] = true);
+      DateTime? listens;
+      var unsupported = false;
       Map<String, Object?>? listen;
       if (listening) {
         try {
@@ -2928,36 +3226,54 @@ class VaultSync {
             // The opt-in Android notification (OrderNotice.kt).
             if (settings.notify) 'notify': true,
           };
-          c['listenUntil'] = o.expires.millisecondsSinceEpoch;
+          listens = o.expires;
         } on ApiException catch (e) {
           // A server older than Stage 4d: no listener, and the phone says so.
           if (e.status != 404) rethrow;
-          c['listenUnsupported'] = true;
+          unsupported = true;
         }
       }
-      if (!lockedUpload(session) && arm != null && c['upload'] != false) await api.revokeUploadTokens();
-      final t = lockedUpload(session) ? await api.uploadToken() : (token: '', expires: DateTime.fromMillisecondsSinceEpoch(0));
+      if (!on && arm != null && !revoke && c['upload'] != false) await api.revokeUploadTokens();
+      final t = on ? await api.uploadToken() : (token: '', expires: DateTime.fromMillisecondsSinceEpoch(0));
       final id = arm ?? hex(randomBytes(16));
       final address = ServerAddress.parse(server);
-      await outbox.arm(
-        server: address.uri.toString(),
-        pins: [for (final p in address.pins) ServerAddress.encodePin(p)],
-        tor: usesTor(session),
-        torSigner: session.extras[_torSignerKey] as String?,
-        token: t.token,
-        expires: t.expires,
-        armId: id,
-        stopTag: tag,
-        listen: listen,
-      );
-      c['arm'] = id;
-      c['listen'] = listen == null ? '-|${lockedUpload(session)}' : want;
-      c['upload'] = lockedUpload(session);
-      await session.putExtra(_lockedKey, c);
-    } else if (tag != null && !st.hasStopCode) {
-      await outbox.setStopTag(tag);
+      await _queueTurn(() async {
+        // The queue was stopped since, or locked upload switched, or the
+        // account forgotten, or the vault is being locked: left as it is, to
+        // the next backup.
+        final armed = (await queueStatus(session))?.armId;
+        final now = _locked(session);
+        if (armed != arm || (now['on'] != false) != on || status(session).account != api.account || session.isClosing) return;
+        await outbox.arm(
+          server: address.uri.toString(),
+          pins: [for (final p in address.pins) ServerAddress.encodePin(p)],
+          tor: usesTor(session),
+          torSigner: session.extras[_torSignerKey] as String?,
+          token: t.token,
+          expires: t.expires,
+          armId: id,
+          stopTag: _stopTag(now),
+          listen: listen,
+        );
+        await _note(session, (c) {
+          c
+            ..remove('revoke')
+            ..['arm'] = id
+            ..['listen'] = listen == null ? '-|$on' : want
+            ..['upload'] = on;
+          if (listens != null) c['listenUntil'] = listens.millisecondsSinceEpoch;
+          if (unsupported) c['listenUnsupported'] = true;
+        });
+      });
+    } else if (!st.hasStopCode) {
+      await _queueTurn(() async {
+        final tag = _stopTag(_locked(session));
+        if (tag != null && await _queueIsMine(session)) await outbox.setStopTag(tag);
+      });
     }
   }
+
+  static Uint8List? _stopTag(Map<String, dynamic> c) => c['tag'] == null ? null : base64Decode(c['tag'] as String);
 }
 
 /// Stage 4d: the server takes no erase orders (it is older than Stage 4d).

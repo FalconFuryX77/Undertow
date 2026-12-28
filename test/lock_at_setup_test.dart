@@ -6,7 +6,9 @@
 //
 // And the app is left while the vault is still being made: the work ends,
 // then the vault locks at once, as an open vault does whenever the app is
-// left. A restore goes on until it has ended.
+// left. A restore goes on until it has ended, whenever the app is left;
+// only a panic lock stops it. (The restores inside a vault:
+// restore_goes_on_test.dart.)
 @Timeout(Duration(minutes: 3))
 library;
 
@@ -46,6 +48,9 @@ import 'support/real_server.dart';
 
 const oldPin = '48291357', newPin = '59302468';
 
+// When the app is left during a restore.
+const making = 'the vault is made', recording = 'that is recorded', coming = 'the files come back';
+
 /// Makes small vaults, whatever size setup asks for.
 class _SmallVaults extends VaultService {
   _SmallVaults({super.crypto, super.storageDir});
@@ -77,10 +82,25 @@ class _HeldBinding extends FixedDeviceBinding {
   }
 }
 
+/// Records an unlock (here: that setup is complete) once [hold] is completed.
+class _HeldAuth extends AuthService {
+  Completer<void>? hold;
+  int waiting = 0;
+  @override
+  Future<void> recordSuccess() async {
+    if (hold != null) {
+      waiting++;
+      await hold!.future;
+    }
+    await super.recordSuccess();
+  }
+}
+
 void main() {
   late Directory tmp;
   late VaultService old, vault;
   late _HeldBinding keystore;
+  late _HeldAuth auth;
   late UnlockProvider unlock;
   late int processEnds;
   const copyChannel = MethodChannel('app.media/copy');
@@ -106,7 +126,7 @@ void main() {
     processEnds = 0;
     unlock = UnlockProvider(
       vaultService: vault,
-      authService: AuthService(),
+      authService: auth = _HeldAuth(),
       shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
       afterLock: () async => processEnds++,
     );
@@ -165,7 +185,7 @@ void main() {
         ChangeNotifierProvider<UnlockProvider>.value(value: unlock),
         ChangeNotifierProvider<VaultProvider>(create: (_) => VaultProvider(vaultService: vault)),
       ],
-      child: AppLifecycleScope(child: RootedApp(vault: vault, home: const SetupScreen())),
+      child: AppLifecycleScope(child: RootedApp(vault: vault, home: const SetupScreen(), cover: true)),
     ));
     await settle(t, 3);
   }
@@ -282,7 +302,7 @@ void main() {
       if (away) {
         leaveApp(t);
         await t.pump();
-        unlock.lockVault();
+        expect(vault.isUnlocked, isFalse, reason: 'the files are back: leaving the app locks again');
       } else {
         unlock.triggerPanicLock();
       }
@@ -319,15 +339,6 @@ void main() {
         });
       }
 
-      testWidgets('$how while the files come back', (t) async {
-        if (server == null) return markTestSkipped('python sync server not available');
-        final hold = Completer<void>();
-        final front = await restoreUntil(t, files, hold);
-        await lockNow(t, away: away);
-        hold.complete();
-        await endsAtTheCover(t, front, away: away);
-      });
-
       testWidgets('$how with a problem about the other phones on screen: they are not asked about again', (t) async {
         if (server == null) return markTestSkipped('python sync server not available');
         final hold = Completer<void>();
@@ -351,46 +362,89 @@ void main() {
       });
     }
 
-    /// The app is left while the new vault is being made; the restore into
-    /// it goes on, until it asks for the files.
-    Future<HeldServerFront> leftWhileMade(WidgetTester t, Completer<void> hold) async {
-      final making = keystore.hold = Completer<void>();
-      keystore.forPins = true;
+    /// The app is left at [when]; the restore goes on, until it asks for
+    /// the files, which come once [hold] is completed.
+    Future<HeldServerFront> leftWhile(WidgetTester t, String when, Completer<void> hold) async {
+      final before = Completer<void>();
+      if (when == making) {
+        keystore
+          ..hold = before
+          ..forPins = true;
+      } else if (when == recording) {
+        auth.hold = before;
+      }
       final front = await startRestore(t, files, hold);
-      await until(t, () => keystore.waiting > 0, 'the vault is being made');
+      await until(t, () => switch (when) {
+            making => keystore.waiting > 0,
+            recording => auth.waiting > 0,
+            _ => front.waiting > 0,
+          }, when);
       leaveApp(t);
       await t.pump();
-      making.complete();
+      before.complete();
       await until(t, () => front.waiting > 0, 'the restore goes on');
+      await settle(t, 5);
       expect(vault.isUnlocked, isTrue, reason: 'a lock would cut it off');
+      expect(vault.session!.entries, isEmpty, reason: 'nothing is back yet');
       return front;
     }
 
-    for (final answers in [true, false]) {
-      testWidgets('the app left while the vault is made: it ${answers ? 'ends' : 'fails'}, then the vault locks', (t) async {
+    for (final when in [making, recording, coming]) {
+      for (final answers in [true, false]) {
+        testWidgets('the app left while $when: it ${answers ? 'ends' : 'fails'}, then the vault locks', (t) async {
+          if (server == null) return markTestSkipped('python sync server not available');
+          final hold = Completer<void>();
+          final front = await leftWhile(t, when, hold);
+          front.answers = answers;
+          hold.complete();
+          for (var i = 0; i < 500 && vault.isBusy; i++) {
+            await settle(t, 1);
+            if (!answers) await t.pump(const Duration(seconds: 1)); // it tries again for a while
+          }
+          await settle(t, 2);
+          expect(vault.isUnlocked, isFalse, reason: 'locked at once, not by the inactivity timer');
+          await endedLocked(t, file: answers ? 'report.pdf' : null);
+          await t.runAsync(front.stop);
+        });
+      }
+
+      testWidgets('the app left while $when, and back before it has ended: the cover, and the PIN opens the vault', (t) async {
         if (server == null) return markTestSkipped('python sync server not available');
         final hold = Completer<void>();
-        final front = await leftWhileMade(t, hold);
-        front.answers = answers;
+        final front = await leftWhile(t, when, hold);
+        returnToApp(t);
+        await settle(t, 5);
+        expect(vault.isUnlocked, isTrue, reason: 'coming back is not leaving: the restore is not cut off');
+        expect(unlock.isCovered, isTrue);
+        expect(unlock.state, AccessState.locked);
+        expect(find.byType(GalleryHomeScreen), findsOneWidget);
+        expect(find.byType(SetupScreen), findsNothing);
+        unawaited(unlock.verifyPin(pb(newPin)));
+        await until(t, () => find.byType(SetupScreen).evaluate().isNotEmpty, 'the PIN takes the cover away');
+        expect(find.byType(GalleryHomeScreen), findsNothing);
         hold.complete();
-        for (var i = 0; i < 500 && vault.isBusy; i++) {
-          await settle(t, 1);
-          if (!answers) await t.pump(const Duration(seconds: 1)); // it tries again for a while
-        }
-        await settle(t, 2);
-        expect(vault.isUnlocked, isFalse, reason: 'locked at once, not by the inactivity timer');
-        await endedLocked(t, file: answers ? 'report.pdf' : null);
+        await until(t, () => find.byKey(const Key('phones-later')).evaluate().isNotEmpty, 'asked about the old phone');
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('phones-later')));
+        await endedOpen(t);
         await t.runAsync(front.stop);
       });
     }
 
-    testWidgets('the app left while the vault is made, and back before it has ended: the vault opens', (t) async {
+    testWidgets('back while $coming: nothing is left, and the app is not closed', (t) async {
       if (server == null) return markTestSkipped('python sync server not available');
+      final closed = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
+        if (c.method == 'SystemNavigator.pop') closed.add(c.method);
+        return null;
+      });
+      addTearDown(() => t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
       final hold = Completer<void>();
-      final front = await leftWhileMade(t, hold);
-      returnToApp(t);
+      final front = await restoreUntil(t, files, hold);
+      await t.binding.handlePopRoute();
       await settle(t, 5);
-      expect(vault.isUnlocked, isTrue, reason: 'coming back is not leaving: the restore is not cut off');
+      expect(find.byType(SetupScreen), findsOneWidget);
+      expect(closed, isEmpty, reason: 'the restore would end with the app');
       hold.complete();
       await until(t, () => find.byKey(const Key('phones-later')).evaluate().isNotEmpty, 'asked about the old phone');
       await t.pumpAndSettle();
@@ -398,6 +452,27 @@ void main() {
       await endedOpen(t);
       await t.runAsync(front.stop);
     });
+
+    for (final leftBefore in [false, true]) {
+      testWidgets('a panic lock while $coming${leftBefore ? ', the app left and back before' : ''}: it stops', (t) async {
+        if (server == null) return markTestSkipped('python sync server not available');
+        final hold = Completer<void>();
+        final front = await (leftBefore ? leftWhile(t, coming, hold) : restoreUntil(t, files, hold));
+        if (leftBefore) {
+          returnToApp(t);
+          await settle(t, 5);
+        }
+        await lockNow(t, away: false);
+        expect(vault.isUnlocked, isFalse, reason: 'at once');
+        hold.complete();
+        await endsAtTheCover(t, front, away: false);
+        List<Object>? back;
+        unawaited(vault.unlockWithPin(pb(newPin)).then((s) => back = List.of(s!.entries)));
+        await until(t, () => back != null, 'the PIN opens it');
+        expect(back, isEmpty, reason: 'the restore was stopped');
+        await locked(t);
+      });
+    }
   });
 
   group('a new vault,', () {

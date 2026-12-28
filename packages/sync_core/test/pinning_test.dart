@@ -127,8 +127,9 @@ void main() {
 
     test('the pin of a certificate is what openssl and python compute', () async {
       for (final label in ['right', 'impostor', 'selfmade']) {
-        final pem = File('$tls/$label.pem').readAsStringSync();
-        final b64 = pem.split('\n').where((l) => !l.startsWith('-----') && l.trim().isNotEmpty).join();
+        // By lines: git may have written the file with Windows line endings.
+        final pem = File('$tls/$label.pem').readAsLinesSync();
+        final b64 = pem.where((l) => !l.startsWith('-----') && l.trim().isNotEmpty).join();
         expect(ServerAddress.encodePin(await spkiSha256(base64.decode(b64))), pin(label), reason: label);
       }
     });

@@ -179,7 +179,7 @@ echo "after the duress PIN every shell in use kept its size and was overwritten,
 
 # 9. Settings > Storage pieces, driven by taps: with no shell installed,
 # "Add storage pieces" installs three through Android (Install tapped each
-# time) and the vault takes them in.
+# time) and the vault takes them in. The PIN it asks for first, the phase types.
 for s in "${SUFFIXES[@]}"; do A uninstall "$PKG.$s" >/dev/null 2>&1; done
 # Taps the first node whose text or description contains $1; 1 if none.
 tap_text() {

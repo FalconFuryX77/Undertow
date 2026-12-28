@@ -306,6 +306,10 @@ Every vault follows the same rules, so none can tell where it sits.
   that opens takes it into its own space by lowering its own `g`.
 - **Growth.** When space runs out, the file grows by 256 MiB of random
   filler, and the vault that grew it sets `g` (if unset) to where it began.
+  Where the phone or the storage pieces have less room than that, it grows
+  by 128, 64, 32 or 16 MiB: the largest there is room for. A file whose size
+  is not a whole number of 256 MiB steps beyond its first size says that the
+  storage was nearly full at some time, not what was put in.
 
 ### 8.1 Hosting a decoy
 
@@ -402,7 +406,7 @@ the guarantee rests on the key being gone.
   the phone's keystore could open the file and count the slots holding small
   numbers. Old slots are still read, and rewritten at the vault's next
   commit. Once an older copy has been noticed, the number stored is 1000
-  ahead of the vault's own until the warning has been closed in that vault,
+  ahead of the vault's own until the warning is put away in that vault,
   so every unlock until then notices it again.
 - **Superblock extent list** is capped by its 2 KiB plaintext (roughly 100+
   extents). A very fragmented index fails to commit with `index too fragmented`.
@@ -502,7 +506,7 @@ into every folder and find it gone):
 | `Movies/Clips` (before Stage 5: `Movies/Video Trimmer`) | the cover's own trimmed clips | all | not touched: the cover's work, not the vault's |
 | The keystore | `db0`, `db1`, `rc0`, `k0`–`k3`, flutter_secure_storage's key | | deleted |
 | The keystore | `rc2`, the waiting receipt's key (an erase by an order only) | Stage 4d | kept by the key step; deleted with `no_backup/tr` |
-| The notification channel "Background tasks" | the recorder's | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming; not deleted) |
+| The notification channel "Background tasks" | the recorder's, and that of a restore from the backup | since the hidden recorder | stays (a system setting the app can delete but would make again at the next arming or restore; not deleted) |
 
 **A container with no keys that the app did not erase** reads as erased.
 That happens if the phone's keystore loses the app's keys (Android's own

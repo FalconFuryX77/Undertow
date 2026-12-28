@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 /// The app's root navigator.
 final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
 
+/// The navigator of the cover over a restore (CoverLayer).
+final GlobalKey<NavigatorState> coverNavigatorKey = GlobalKey<NavigatorState>();
+
 /// The app's one messenger: snack bars shown from vault screens live here,
 /// above every route, so removing the routes does not remove them.
 final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -12,15 +15,33 @@ final GlobalKey<ScaffoldMessengerState> rootMessengerKey = GlobalKey<ScaffoldMes
 /// vault itself). Everything the vault pushes sits above one of these.
 final String vaultRoutePrefix = Tx.vault;
 
-/// Tracks the root navigator's routes, so locking can remove every vault
-/// screen at once, without a transition.
+/// Tracks a navigator's routes, so locking can remove every vault screen at
+/// once, without a transition.
 class VaultRouteObserver extends NavigatorObserver {
   final List<Route<dynamic>> stack = [];
 
+  /// Popped, so no longer in [stack], but on screen until their closing
+  /// animation ends. Until then the navigator also keeps every route it was
+  /// told to remove from under them.
+  final List<TransitionRoute<dynamic>> closing = [];
+
   @override
-  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.add(route);
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    // The first of a new navigator (the cover's comes and goes): nothing is
+    // told of the last one's end.
+    if (previousRoute == null) stack.clear();
+    stack.add(route);
+  }
+
   @override
-  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.remove(route);
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    stack.remove(route);
+    if (route is! TransitionRoute) return;
+    closing.add(route);
+    // Disposed of: closed, or its navigator is gone.
+    route.completed.whenComplete(() => closing.remove(route));
+  }
+
   @override
   void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) => stack.remove(route);
   @override
@@ -35,26 +56,42 @@ class VaultRouteObserver extends NavigatorObserver {
 
   /// Removes everything above the first route (the cover app), without a
   /// transition, so the very next frame is the cover app: popUntil animates
-  /// each route out, and that animation would show the vault.
+  /// each route out, and that animation would show the vault. One that is
+  /// running already (something was just closed) ends here too.
   void removeAllAboveFirst() => _removeFrom(1);
 
   /// Removes the first vault screen and everything above it, leaving the
-  /// cover app's own screens alone.
+  /// cover app's own open screens alone. What is closing goes in any case:
+  /// it may be the lock screen, with nothing of the vault open any more. Of
+  /// a screen of the cover's own that only cuts the animation short.
   void removeVaultScreens() {
     final i = stack.indexWhere((r) => (r.settings.name ?? '').startsWith(vaultRoutePrefix));
-    if (i >= 0) _removeFrom(i);
+    _removeFrom(i < 0 ? stack.length : i);
   }
 
   void _removeFrom(int index) {
-    final nav = rootNavigatorKey.currentState;
-    if (nav == null || index >= stack.length) return;
-    for (final r in stack.sublist(index).reversed) {
-      if (r.navigator != null) nav.removeRoute(r);
+    final open = stack.skip(index).toList();
+    // First, every animation still running goes to 0. There Flutter lets go
+    // of a popped route by itself, and only once. (After finalizeRoute the
+    // animation would run on, and end the route a second time.) An opening
+    // one goes there for what moves with it: the round button, on its way
+    // from the cover to the vault, would otherwise stay on the cover.
+    for (final r in [...closing, ...open.whereType<TransitionRoute<dynamic>>()]) {
+      // ignore: invalid_use_of_protected_member
+      final transition = r.controller;
+      if (transition != null && transition.isAnimating) transition.value = 0;
+    }
+    for (final r in open.reversed) {
+      r.navigator?.removeRoute(r);
     }
   }
 }
 
 final VaultRouteObserver vaultRoutes = VaultRouteObserver();
+
+/// The routes of [coverNavigatorKey]: the cover's own screens, and the lock
+/// screen over them.
+final VaultRouteObserver coverRoutes = VaultRouteObserver();
 
 // ─── Opening, closing and saying something in the vault ─────────────────
 //
@@ -138,5 +175,7 @@ void Function(SnackBar message) sayWhileOpen(BuildContext context, bool Function
 /// cover app for seconds after the vault is gone.
 void clearVaultFromScreen() {
   vaultRoutes.removeAllAboveFirst();
-  rootMessengerKey.currentState?.clearSnackBars();
+  rootMessengerKey.currentState
+    ?..clearSnackBars()
+    ..removeCurrentSnackBar(); // or the last one slides out over the cover
 }

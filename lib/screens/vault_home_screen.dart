@@ -8,6 +8,10 @@ import '../services/vault_service.dart';
 import '../theme/ui.dart';
 import '../viewers/file_kind.dart';
 import 'export_dialog.dart';
+import 'export_several.dart';
+import 'fetch_dialog.dart';
+import 'make_room.dart';
+import 'overwrite_sheet.dart';
 import 'camera_screen.dart';
 import 'recorder_screen.dart';
 import 'package:provider/provider.dart';
@@ -20,6 +24,7 @@ import 'file_viewer_screen.dart';
 import 'note_editor_screen.dart';
 import 'backup_screen.dart' show askBackupRecoveryCode;
 import 'settings_screen.dart';
+import 'settings_visit.dart';
 import '../sync/vault_sync.dart';
 import '../vault/crypto_primitives.dart';
 import '../services/picked_copies.dart';
@@ -82,6 +87,23 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
   bool _duressHintDismissed = false;
   StreamSubscription? _panicSub;
 
+  /// The items selected (their ids), to export several at once; null when
+  /// nothing is being selected. It outlives a search or another filter, so
+  /// items can be gathered from several.
+  Set<String>? _selected;
+
+  void _toggle(VaultItem item) => setState(() {
+        final s = _selected ??= {};
+        if (!s.remove(item.id)) s.add(item.id);
+      });
+
+  Future<void> _exportSelected(VaultProvider vault) async {
+    final chosen = _selected ?? const {};
+    // As the vault is now: something may have gone since it was selected.
+    final items = [for (final i in vault.allItems) if (chosen.contains(i.id)) i];
+    if (await exportSeveral(context, items) && mounted) setState(() => _selected = null);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -93,12 +115,13 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
   /// The container is older than the last version this phone saved: an
   /// earlier copy of it was put back (see RollbackGuard). Said at every
-  /// unlock until it has been closed here; a lock only takes it off.
+  /// unlock until it has been put away here with the PIN, so that nobody
+  /// else hides it from the owner; "Later", or a lock, only takes it off.
   Future<void> _warnIfRolledBack() async {
     final vaults = context.read<VaultService>();
     final session = vaults.session;
     if (session == null || !session.rolledBack) return;
-    await showVaultDialog<void>(
+    final read = await showVaultDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(Tx.thisVaultWasRolledBack),
@@ -106,9 +129,17 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           Tx.theVaultFileIsOlderThan,
           key: Key('rollback-warning'),
         ),
-        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK'))],
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Later')),
+          TextButton(
+            key: const Key('rollback-read'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('I have read this'),
+          ),
+        ],
       ),
     );
+    if (read != true || !mounted || !await mayChangeSetting(context)) return;
     vaults.rollbackSeen(session);
   }
 
@@ -252,8 +283,9 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
 
     // The picker left a readable copy in the app's cache. If this screen is
     // gone (the vault locked while the picker was open), nothing below runs,
-    // so remove the copy here.
-    if (!mounted) {
+    // so remove the copy here. Locked on the way back from the picker, it is
+    // still mounted: that ends with the next frame.
+    if (!mounted || !context.read<VaultService>().isUnlocked) {
       await dropPickedCopy(pickedFile);
       return;
     }
@@ -312,7 +344,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     final unlockProvider = context.watch<UnlockProvider>();
 
     // Listen for panic or lock events to auto exit
-    if (unlockProvider.state != AccessState.open) {
+    if (unlockProvider.state != AccessState.open && !unlockProvider.isCovered) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         vaultRoutes.removeAllAboveFirst();
@@ -320,11 +352,55 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
     }
 
     final items = vault.allItems;
-    final totalBytes = items.fold<int>(0, (sum, item) => sum + item.fileSizeBytes);
-    final count = items.length;
 
-    return Scaffold(
-      appBar: AppBar(
+    final panic = IconButton(
+      icon: const Icon(Icons.power_settings_new_rounded, size: 22),
+      tooltip: Tx.panicLock,
+      onPressed: _triggerPanicLock,
+    );
+    final selected = _selected;
+    if (selected != null) {
+      final n = [for (final i in items) if (selected.contains(i.id)) i].length;
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (_, _) => setState(() => _selected = null),
+        child: _scaffold(
+          vault,
+          unlockProvider,
+          AppBar(
+            key: const Key('selecting'),
+            titleSpacing: 4,
+            leading: IconButton(
+              icon: const Icon(Icons.close_rounded, size: 22),
+              tooltip: 'Stop selecting',
+              onPressed: () => setState(() => _selected = null),
+            ),
+            title: Text('$n selected', style: Ui.heading()),
+            actions: [
+              IconButton(
+                key: const Key('select-all'),
+                icon: const Icon(Icons.select_all_rounded, size: 22),
+                tooltip: 'Select all shown',
+                onPressed: () => setState(() => selected.addAll([for (final i in vault.filteredItems) i.id])),
+              ),
+              IconButton(
+                key: const Key('export-selected'),
+                icon: const Icon(Icons.save_alt_rounded, size: 22),
+                tooltip: Tx.exportSelected,
+                onPressed: n == 0 ? null : () => _exportSelected(vault),
+              ),
+              panic,
+              const SizedBox(width: 4),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _scaffold(
+      vault,
+      unlockProvider,
+      AppBar(
         titleSpacing: 4,
         leading: IconButton(
           icon: const Icon(Icons.lock_outline_rounded, size: 22),
@@ -345,14 +421,19 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               pushVaultRoute(context, MaterialPageRoute(builder: (_) => const SettingsScreen()));
             },
           ),
-          IconButton(
-            icon: const Icon(Icons.power_settings_new_rounded, size: 22),
-            tooltip: Tx.panicLock,
-            onPressed: _triggerPanicLock,
-          ),
+          panic,
           const SizedBox(width: 4),
         ],
       ),
+    );
+  }
+
+  Widget _scaffold(VaultProvider vault, UnlockProvider unlockProvider, AppBar bar) {
+    final items = vault.allItems;
+    final totalBytes = items.fold<int>(0, (sum, item) => sum + item.fileSizeBytes);
+    final count = items.length;
+    return Scaffold(
+      appBar: bar,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -382,7 +463,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               action: Tx.typeTheRecoveryCode,
               onAction: () async {
                 void say(String text) {
-                  if (mounted) sayInVault(this.context, SnackBar(content: Text(text)));
+                  if (mounted) sayInVault(context, SnackBar(content: Text(text)));
                 }
 
                 final code = await askBackupRecoveryCode(context, recoveryKeyWhy);
@@ -423,6 +504,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               text: Tx.yourDuressPinWasSetBy,
               onDismiss: () => setState(() => _duressHintDismissed = true),
             ),
+          const ReplacedLine(),
+          const WaitingLine(),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: Ui.gutter),
             child: TextField(
@@ -474,7 +557,7 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
           ),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _selected != null ? null : FloatingActionButton.extended(
         onPressed: () {
           Ui.tick();
           _showImportOptions();
@@ -574,10 +657,22 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
         itemBuilder: (_) => [
           const PopupMenuItem(value: 'open', child: Text('Open')),
           const PopupMenuItem(value: 'export', child: Text('Export')),
+          PopupMenuItem(value: 'select', child: Text(Tx.selectForExport)),
           const PopupMenuItem(value: 'rename', child: Text('Rename')),
           PopupMenuItem(value: 'delete', child: Text(Tx.shred, style: TextStyle(color: Ui.alert))),
         ],
       );
+
+  /// In place of an item's icon while selecting.
+  Widget _mark(VaultItem item) {
+    final on = _selected!.contains(item.id);
+    return Icon(
+      on ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+      key: Key('${on ? 'selected' : 'unselected'}-${item.id}'),
+      color: on ? Ui.signal : Ui.ink3,
+      size: 22,
+    );
+  }
 
   Widget _buildTile(VaultItem item) {
     return Material(
@@ -585,16 +680,17 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        onTap: () => _openItem(item),
+        onTap: () => _selected == null ? _openItem(item) : _toggle(item),
+        onLongPress: () => _toggle(item),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 8, 4, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(children: [
-                Icon(_icon(item), color: Ui.ink2, size: 22),
+                _selected == null ? Icon(_icon(item), color: Ui.ink2, size: 22) : _mark(item),
                 const Spacer(),
-                _menu(item),
+                _selected == null ? _menu(item) : const SizedBox(height: 48),
               ]),
               const Spacer(),
               Text(item.title, style: Ui.body(size: 14), maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -611,11 +707,12 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
   Widget _buildRow(VaultItem item) {
     final isNote = item.content != null;
     return InkWell(
-      onTap: () => _openItem(item),
+      onTap: () => _selected == null ? _openItem(item) : _toggle(item),
+      onLongPress: () => _toggle(item),
       child: Padding(
         padding: const EdgeInsets.fromLTRB(Ui.gutter, 12, 8, 12),
         child: Row(children: [
-          SizedBox(width: 30, child: Icon(_icon(item), color: Ui.ink2, size: 22)),
+          SizedBox(width: 30, child: _selected == null ? Icon(_icon(item), color: Ui.ink2, size: 22) : _mark(item)),
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -632,24 +729,45 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
               if (!isNote && context.read<VaultProvider>().isReleased(item)) _releasedMark(item),
             ]),
           ),
-          _menu(item),
+          _selected == null ? _menu(item) : const SizedBox(height: 48),
         ]),
       ),
     );
   }
 
-  /// A quiet mark on an item whose full size is only in the backup.
-  static Widget _releasedMark(VaultItem item) => Padding(
-        key: Key('released-mark-${item.id}'),
-        padding: const EdgeInsets.only(top: 3),
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.cloud_done_outlined, size: 13, color: Ui.ink3),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(Tx.fullSizeIsInTheBackup3, style: Ui.data(size: 11), maxLines: 1, overflow: TextOverflow.ellipsis),
+  /// A quiet mark on an item whose full size is only in the backup. One that
+  /// gave way when everything was full has its own.
+  Widget _releasedMark(VaultItem item) {
+    final provider = context.read<VaultProvider>(), there = provider.gaveWay(item), failed = there?.failed != null;
+    return Padding(
+      key: Key('released-mark-${item.id}'),
+      padding: const EdgeInsets.only(top: 3),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(
+          failed
+              ? Icons.cloud_off_outlined
+              : there != null
+                  ? Icons.cloud_outlined
+                  : Icons.cloud_done_outlined,
+          size: 13,
+          color: failed ? Ui.alert : Ui.ink3,
+        ),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            there == null
+                ? Tx.fullSizeIsInTheBackup3
+                : !failed && provider.nothingHere(item)
+                    ? fetchFirst(item)
+                    : whereItIs(there),
+            style: failed ? Ui.data(size: 11, color: Ui.alert) : Ui.data(size: 11),
+            maxLines: there == null ? 1 : 2,
+            overflow: TextOverflow.ellipsis,
           ),
-        ]),
-      );
+        ),
+      ]),
+    );
+  }
 
   static IconData _icon(VaultItem item) {
     final m = item.mimeType.toLowerCase();
@@ -698,6 +816,8 @@ class _VaultHomeScreenState extends State<VaultHomeScreen> {
       _openItem(item);
     } else if (action == 'export') {
       await exportWithConfirmation(context, item);
+    } else if (action == 'select') {
+      _toggle(item);
     } else if (action == 'rename') {
       final controller = TextEditingController(text: item.title);
       final newName = await showVaultDialog<String>(

@@ -11,6 +11,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gesture_unlock/camera/camera_quality.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
 import 'package:gesture_unlock/providers/vault_provider.dart';
 import 'package:gesture_unlock/recorder/vault_recorder.dart';
@@ -115,7 +116,8 @@ void main() {
       photos++;
 
       // ── With the screen really off ──
-      await VaultRecorder.arm(pub, vibrate: false, alwaysListen: false, trigger: keys);
+      // And at the level "High": it has stereo sound, on any phone.
+      await VaultRecorder.arm(pub, vibrate: false, alwaysListen: false, trigger: keys, quality: const CameraQuality(video: 'high'));
       await until((s) => s.armed && s.capture, 're-arming');
       ask('screen-off down');
       await until((s) => s.photos == photos + 1, 'a photo with the screen off', seconds: 60, pump: false);
@@ -161,13 +163,16 @@ void main() {
     final clips = items.where((i) => i.category == ItemKind.video).toList();
     expect(clips, hasLength(videos));
     expect(items, hasLength(taken + videos), reason: 'something other than photos and videos moved in');
-    for (final v in clips) {
+    clips.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    for (final (i, v) in clips.indexed) {
       expect(v.title, contains(VaultProvider.whileLocked), reason: v.title);
       final mp4 = await svc.session!.readAll(svc.session!.entryById(v.id)!);
       final probe = await VaultRecorder.probeMedia(mp4);
       final tracks = (probe['tracks'] as List).cast<Map<Object?, Object?>>();
       expect(tracks.any((x) => (x['mime'] as String).startsWith('video/')), isTrue, reason: '${v.title} has no picture');
       expect(tracks.any((x) => (x['mime'] as String).startsWith('audio/')), isTrue, reason: '${v.title} has no sound');
+      final sound = tracks.firstWhere((x) => (x['mime'] as String).startsWith('audio/'));
+      expect((sound['channels'], sound['rate']), i == 0 ? (1, 44100) : (2, 48000), reason: '${v.title} at its level');
       // MediaMetadataRetriever reports the duration as text.
       expect(int.parse(probe['durationMs'] as String), greaterThan(1500), reason: v.title);
     }

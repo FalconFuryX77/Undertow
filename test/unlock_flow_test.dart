@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gesture_unlock/models/vault_state.dart';
 import 'package:gesture_unlock/models/vault_item.dart';
@@ -14,8 +13,30 @@ import 'package:gesture_unlock/vault/crypto_primitives.dart';
 import 'package:gesture_unlock/vault/platform_keys.dart';
 import 'package:gesture_unlock/vault/vault_container.dart';
 import 'package:sensors_plus/sensors_plus.dart';
+import 'package:gesture_unlock/services/export_pin.dart';
 import 'package:gesture_unlock/services/export_store.dart';
+import 'support/late_disk.dart';
 import 'support/pins.dart';
+
+/// The phone's storage fails just when a lockout is to be kept.
+class _NoLockout extends AuthService {
+  @override
+  Future<int> beginLockout() => throw StateError('no storage');
+}
+
+/// The phone's storage fails just when a PIN that opened a vault is noted.
+class _NoSuccess extends AuthService {
+  /// Run as a wrong PIN is counted.
+  final void Function() counting;
+  _NoSuccess(this.counting);
+  @override
+  Future<void> recordSuccess() async => throw StateError('no storage');
+  @override
+  Future<int> recordFailure() {
+    counting();
+    return super.recordFailure();
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +48,7 @@ void main() {
   late Directory tmp;
   late VaultService vault;
   late AuthService auth;
+  late LateDisk disk;
 
   UnlockProvider newUnlock({Stream<AccelerometerEvent>? accel}) => UnlockProvider(
         vaultService: vault,
@@ -48,7 +70,7 @@ void main() {
   }
 
   setUp(() async {
-    FlutterSecureStorage.setMockInitialValues({});
+    disk = LateDisk();
     tmp = await Directory.systemTemp.createTemp('unlock_flow');
     auth = AuthService();
     vault = VaultService(
@@ -164,18 +186,139 @@ void main() {
     expect(await auth.recordFailure(), 5);
   });
 
-  test('a refused PIN change counts as a failed attempt and can start a lockout', () async {
+  /// The app started again on the same phone, after its process ended.
+  Future<UnlockProvider> restarted(UnlockProvider old) async {
+    old.dispose();
+    auth = AuthService();
+    final unlock = newUnlock();
+    await eventually(() => unlock.stateKnown, 'the state to be read');
+    await settle();
+    return unlock;
+  }
+
+  test('the fifth PIN refused inside the vault locks it, and the lockout runs', () async {
+    final ended = <DateTime?>[];
+    final unlock = UnlockProvider(
+      vaultService: vault,
+      authService: auth,
+      shakeDetector: ShakeDetector(accelStream: const Stream.empty()),
+      afterLock: () async {
+        disk.processEnds();
+        ended.add(await AuthService().getLockoutEndTime());
+      },
+    );
+    await settle();
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
+    final session = vault.session!;
+    var saved = 0;
+    unlock.addBeforeLock(() => saved++);
+    for (var i = 1; i < UnlockProvider.maxFailedAttempts; i++) {
+      await unlock.registerRefusedPin();
+      expect(unlock.state, AccessState.open, reason: 'refused $i times');
+      expect(vault.isUnlocked, isTrue);
+    }
+    await unlock.registerRefusedPin();
+    expect(vault.isUnlocked, isFalse, reason: 'locked before anyone can try a sixth');
+    await eventually(() => !session.isOpen, 'the vault to close');
+    expect(saved, 1, reason: 'what was being written is saved, as at any lock');
+    expect(unlock.state, AccessState.lockout);
+    expect(unlock.lockoutRemaining, inInclusiveRange(AuthService.baseLockoutSeconds - 3, AuthService.baseLockoutSeconds));
+    await eventually(() => ended.isNotEmpty, 'the process to end');
+    expect(ended.single, isNotNull, reason: 'the lockout was kept before the process ended');
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
+
+    final again = await restarted(unlock);
+    expect(again.state, AccessState.lockout, reason: 'also after the restart');
+    expect(await again.verifyPin(pb(pin)), isFalse);
+    expect(vault.isUnlocked, isFalse);
+    // The next one is longer, as after wrong PINs at the lock screen.
+    expect(await auth.beginLockout(), AuthService.baseLockoutSeconds * 2);
+    again.dispose();
+  });
+
+  test('wrong PINs at the lock screen and inside the vault count together, across a restart too', () async {
+    var unlock = newUnlock();
+    await settle();
+    for (var i = 0; i < 2; i++) {
+      expect(await unlock.verifyPin(pb('wrong$i')), isFalse);
+      await eventually(() => unlock.state == AccessState.locked, 'the failure message to clear');
+    }
+    unlock = await restarted(unlock);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
+    await unlock.registerRefusedPin();
+    await unlock.registerRefusedPin();
+    expect(vault.isUnlocked, isTrue, reason: 'four so far');
+    unlock.lockVault();
+    await eventually(() => !vault.isUnlocked, 'the lock');
+    unlock = await restarted(unlock);
+    expect(await unlock.verifyPin(pb(pin)), isTrue, reason: 'the right PIN opens, and does not start the count again');
+    await unlock.registerRefusedPin();
+    expect(vault.isUnlocked, isFalse, reason: 'the fifth');
+    expect(unlock.state, AccessState.lockout);
+    unlock.dispose();
+  });
+
+  test('two inside, then three at the lock screen: the lockout', () async {
     final unlock = newUnlock();
     await settle();
     expect(await unlock.verifyPin(pb(pin)), isTrue);
+    await unlock.registerRefusedPin();
+    await unlock.registerRefusedPin();
+    unlock.lockVault();
+    await eventually(() => !vault.isUnlocked, 'the lock');
+    for (var i = 0; i < 3; i++) {
+      expect(unlock.state, AccessState.locked);
+      expect(await unlock.verifyPin(pb('wrong$i')), isFalse);
+      if (i < 2) await eventually(() => unlock.state == AccessState.locked, 'the failure message to clear');
+    }
+    expect(unlock.state, AccessState.lockout);
+    unlock.dispose();
+  });
+
+  test('the fifth locks also while something is running that holds off the other locks', () async {
+    final unlock = newUnlock();
+    await settle();
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
+    final running = Completer<void>();
+    unawaited(vault.whileBusy(() => unlock.withoutAutoLock(() => running.future)));
+    unlock.onAppPaused();
+    unlock.onAppResumed();
+    expect(vault.isUnlocked, isTrue, reason: 'leaving the app does not lock it now');
     for (var i = 0; i < UnlockProvider.maxFailedAttempts; i++) {
       await unlock.registerRefusedPin();
     }
-    expect(vault.isUnlocked, isTrue, reason: 'the open vault is left alone');
-    unlock.lockVault();
+    expect(vault.isUnlocked, isFalse);
+    running.complete();
+    unlock.dispose();
+  });
+
+  test('the vault locks at the fifth even when the lockout cannot be kept', () async {
+    auth = _NoLockout();
+    final unlock = newUnlock();
     await settle();
-    expect(await unlock.verifyPin(pb(pin)), isFalse, reason: 'the lockout applies at the next unlock');
-    expect(unlock.state, AccessState.lockout);
+    expect(await unlock.verifyPin(pb(pin)), isTrue);
+    for (var i = 1; i < UnlockProvider.maxFailedAttempts; i++) {
+      await unlock.registerRefusedPin();
+    }
+    await expectLater(unlock.registerRefusedPin(), throwsStateError);
+    expect(vault.isUnlocked, isFalse);
+    unlock.dispose();
+  });
+
+  test('a PIN that opened the vault but cannot be noted: the vault is locked again before anything else', () async {
+    VaultSession? opened;
+    final sub = vault.onUnlocked.listen((s) => opened = s);
+    bool? openThen;
+    auth = _NoSuccess(() => openThen = vault.isUnlocked || opened!.isOpen);
+    final unlock = newUnlock();
+    await settle();
+    expect(await unlock.verifyPin(pb(pin)), isFalse);
+    expect(opened, isNotNull);
+    expect(openThen, isFalse, reason: 'it has closed by the time the PIN is counted');
+    expect(vault.isUnlocked, isFalse);
+    expect(unlock.state, AccessState.locked);
+    expect(unlock.failedAttempts, 1);
+    await sub.cancel();
     unlock.dispose();
   });
 
@@ -250,7 +393,7 @@ void main() {
       expect(await vp.readDecryptedBytes(item), await src.readAsBytes());
 
       final out = File('${tmp.path}/out.bin');
-      expect(await vp.exportFile(item, FileExportSink(out), location: out.uri.toString()), isTrue);
+      expect(await vp.exportFile(item, FileExportSink(out), (await ExportPin.leave(vault.session!, () async => false))!, location: out.uri.toString()), isTrue);
       expect(await out.readAsBytes(), await src.readAsBytes());
       // Listed in the vault, so it can be deleted from there later.
       final listed = ExportLog.records(vault.session!).single;

@@ -2,6 +2,7 @@ package com.videotrimmer.local
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -24,9 +25,10 @@ import android.os.SystemClock
  * starting: the cover, the launch screen for a moment, the cover.
  *
  * On a slow device Android may take longer to stop the app's screen than
- * the main process waits. It has then dropped that screen, and nothing is
- * left below this one: this one starts the app itself, as its icon would.
- * If the main process is still there after [WAIT_MS], this one ends it.
+ * the main process waits. It then drops that screen, and nothing is left
+ * below this one: this one starts the app itself, as its icon would
+ * ([ReopenRule]). If the main process is still there after [WAIT_MS], this
+ * one ends it.
  */
 class ReopenActivity : Activity() {
     companion object {
@@ -66,7 +68,8 @@ class ReopenActivity : Activity() {
         val waited = SystemClock.elapsedRealtime() - started
         val main = ending
         if (main == null || main != mainProcess() || waited > GIVE_UP_MS) {
-            // A moment later Android has also dropped the screen, if it does.
+            // A moment later Android has also dropped the screen, if it does
+            // and is not slow (ReopenRule).
             handler.postDelayed(::reopen, POLL_MS)
             return
         }
@@ -76,9 +79,16 @@ class ReopenActivity : Activity() {
 
     private fun reopen() {
         if (isFinishing) return
-        if (isTaskRoot) {
+        val since = if (intent.hasExtra(ReopenRule.SINCE)) intent.getLongExtra(ReopenRule.SINCE, 0) else null
+        if (ReopenRule.startsApp(since, SystemClock.elapsedRealtime(), isTaskRoot)) {
             try {
-                packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
+                // The flag: in place of all that is left of the app's task,
+                // a screen Android has yet to drop and this one. Without it
+                // an app that was opened by its icon would not start: its
+                // task has the same intent, so Android would only show that.
+                packageManager.getLaunchIntentForPackage(packageName)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    ?.let(::startActivity)
             } catch (_: Exception) {
             }
         }
@@ -92,4 +102,26 @@ class ReopenActivity : Activity() {
         val am = getSystemService(ActivityManager::class.java) ?: return null
         return am.runningAppProcesses?.firstOrNull { it.processName == packageName }?.pid
     }
+}
+
+/** Whether [ReopenActivity] has to start the app, or Android brings it back by itself. Pure, for ReopenRuleTest. */
+object ReopenRule {
+    /**
+     * In [ReopenActivity]'s intent: when it was opened, by the clock that
+     * can't be set. Nothing is said of why.
+     */
+    const val SINCE = "since"
+
+    /** The main process waits this long for its screen to be stopped, and then ends without. */
+    const val LIMIT_MS = 3000L
+
+    /**
+     * [alone]: no screen is left below. One that is still there says
+     * nothing if the main process took until its limit: its state was not
+     * saved, and a slow Android drops it only later. Should it have been
+     * saved just before, the app starts all the same, but at the cover even
+     * if it was to come back at the PIN screen.
+     */
+    fun startsApp(since: Long?, now: Long, alone: Boolean): Boolean =
+        alone || (since != null && now - since >= LIMIT_MS)
 }

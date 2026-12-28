@@ -38,7 +38,7 @@ class FakeCamera {
 
   final List<String> calls = [];
   Completer<void>? _held, _settling;
-  bool _video = false;
+  bool _video = false, _both = false;
 
   void hold() => _held = Completer<void>();
   void ready() => _held!.complete();
@@ -60,19 +60,20 @@ class FakeCamera {
         final a = call.arguments as Map;
         await _held?.future;
         _video = a['video'] as bool;
+        _both = a['both'] == true;
         return {
           'textureId': 1, 'width': 640, 'height': 480, 'sensorOrientation': 90, 'handlesRotation': true, //
           'front': a['front'], 'canSwitch': true, 'hasFlash': false, 'video': _video,
         };
       case 'settle':
-        expect(_video, isFalse);
+        expect(_video && !_both, isFalse);
         await _settling?.future;
         return true;
       case 'photo':
-        expect(_video, isFalse);
+        expect(_video && !_both, isFalse);
         return {'data': Uint8List.fromList(List.filled(2000, 7)), 'width': 640, 'height': 480, 'located': false};
       case 'startVideo':
-        expect(_video, isTrue);
+        expect(_video || _both, isTrue);
         return {'id': 'aa.bin', 'audio': true};
       case 'startPlainVideo':
         expect(_video, isTrue);
@@ -85,7 +86,7 @@ class FakeCamera {
     m.setMockMethodCallHandler(channel, _answer);
     // Every permission is given at once.
     m.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'),
-        (call) async => {for (final p in call.arguments as List) p: 1});
+        (call) async => call.method == 'requestPermissions' ? {for (final p in call.arguments as List) p: 1} : 1);
     // The key a video is encrypted to.
     m.setMockMethodCallHandler(const MethodChannel('app.media/rec'),
         (call) async => call.method == 'keyPair' ? {'pub': Uint8List(65), 'priv': Uint8List(67)} : null);
@@ -183,8 +184,9 @@ void main() {
 
   for (final ofVault in [true, false]) {
     final name = ofVault ? "the vault's camera" : "the cover's camera";
-    final shutter = find.byKey(Key(ofVault ? 'camera-shutter' : 'cover-camera-shutter'));
-    final videoMode = find.byKey(Key(ofVault ? 'camera-mode-video' : 'cover-camera-video'));
+    final shutter = find.byKey(Key(ofVault ? 'camera-photo' : 'cover-camera-shutter'));
+    // (The vault's has no modes: its Video begins one.)
+    final videoMode = find.byKey(Key(ofVault ? 'camera-video' : 'cover-camera-video'));
     final timer = find.byKey(Key(ofVault ? 'camera-timer' : 'cover-camera-timer'));
     final start = ofVault ? 'startVideo' : 'startPlainVideo';
 
@@ -242,7 +244,7 @@ void main() {
           camera.ready();
           await until(t, () => camera.count('settle') == 1);
           await t.tap(shutter); // still the same press
-          await t.tap(videoMode); // and still for a photo
+          await t.tap(videoMode); // and still the first one
           await settle(t);
           expect(camera.taken, 0);
           settles ? camera.settled() : camera.failSettling();
@@ -256,13 +258,15 @@ void main() {
 
       testWidgets('an early press begins one video, and more presses do not end it', (t) async {
         await show(t);
-        camera.ready();
-        await until(t, () => find.byType(Texture).evaluate().isNotEmpty);
-        camera.hold();
+        if (!ofVault) {
+          camera.ready();
+          await until(t, () => find.byType(Texture).evaluate().isNotEmpty);
+          camera.hold();
+        }
         await t.tap(videoMode);
         await t.pump();
         for (var i = 0; i < 4; i++) {
-          await t.tap(shutter);
+          await t.tap(ofVault ? videoMode : shutter);
         }
         await settle(t);
         expect(camera.taken, 0);
@@ -298,16 +302,29 @@ void main() {
         camera.ready();
         await settle(t);
         expect(find.byType(Texture), findsOneWidget);
-        expect(camera.taken, 0);
+        // (In the vault that was a press of its own.)
+        expect((camera.count('photo'), camera.taken), (0, ofVault ? 1 : 0));
         await done(t);
       });
 
-      testWidgets('changing to a mode that fails to open drops it too', (t) async {
+      testWidgets('changing to a mode, or a camera, that fails to open drops it too', (t) async {
         await show(t);
         camera.ready();
         await until(t, () => find.byType(Texture).evaluate().isNotEmpty);
+        await settle(t);
         camera.hold();
-        await t.tap(videoMode);
+        if (ofVault) {
+          await t.tap(find.byKey(const Key('camera-settings')));
+          await settle(t);
+          await t.ensureVisible(find.byKey(const Key('camera-switch')));
+          await t.pump();
+          await t.tap(find.byKey(const Key('camera-switch')));
+          await t.tap(find.byKey(const Key('camera-panel-done')));
+          await t.pump();
+          expect(camera.count('open'), 2);
+        } else {
+          await t.tap(videoMode);
+        }
         await t.tap(shutter);
         camera.fail();
         await settle(t);
@@ -412,7 +429,7 @@ void main() {
         camera.hold();
         unawaited(pushVaultScreen(const CameraScreen()));
         await until(t, () => camera.count('open') == 1);
-        await press(t, find.byKey(const Key('camera-shutter')), moment);
+        await press(t, find.byKey(const Key('camera-photo')), moment);
       }
 
       testWidgets('as the app is left drops it', (t) async {
@@ -453,18 +470,19 @@ void main() {
         // Its screen left in place, as if the lock had not reached it.
         final first = vault.session;
         vaultRoutes.stack.clear();
-        await t.runAsync(() async {
-          await vault.lock();
-          await unlock.verifyPin(pb('12345678'));
-        });
+        // (Not inside runAsync: the lock waits for what the screen has begun,
+        // which goes on by the test's clock.)
+        var again = false;
+        unawaited(vault.lock().then((_) => unlock.verifyPin(pb('12345678'))).then((_) => again = true));
+        await until(t, () => again);
         expect(vault.session, isNot(same(first)));
         expect(vault.session, isNotNull);
         goOn(moment);
         await settle(t);
-        expect(find.byKey(const Key('camera-shutter')), findsOneWidget);
+        expect(find.byKey(const Key('camera-photo')), findsOneWidget);
         expect(camera.taken, 0);
         await done(t);
-      });
+      }, timeout: const Timeout(Duration(minutes: 1)));
     });
   }
 }

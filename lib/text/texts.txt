@@ -101,7 +101,123 @@ recordingEncryptedAsItGoes: Recording. Encrypted as it goes.
 savingTheVideoToTheVault: Saving the video to the vault…
 theVideoWasnTMovedIn: The video wasn't moved in yet; it's kept, encrypted, and moves in at the next unlock.
 videoSavedToTheVault: Video saved to the vault.
+noRoomItWaits: The vault has no room for it. It is kept, encrypted, and moves in when there is room: add storage pieces in Settings, or delete something.
+noRoomRestWaits: {0} of {1} parts {2} in the vault. {3}, encrypted, until it has more room: add storage pieces in Settings, or delete something.
+phoneFullItWaits: The phone has too little storage left. It is kept, encrypted, and moves in when there is more: delete something in the vault or on the phone.
+phoneFullRestWaits: {0} of {1} parts {2} in the vault. {3}, encrypted, until the phone has more storage: delete something in the vault or on the phone.
+oneWaits: 1 waits
+xWait: {0} wait
+roomForX: Room for {0}
+roomForXInALine: room for {0}
+storageAlmostFullX: Storage almost full · {0}
+noStorageForAVideo: The phone's storage is too full for a video.
+xLeft: {0} left
+waitsForRoomXLeft: waits for room · {0} left
+noRoomWhatYouRecordWaits: No room in the vault. What you record is kept, encrypted, and moves in when there is room.
+moreThanTenHours: more than 10 h
+aboutXH: about {0} h
+aboutXHXMin: about {0} h {1} min
+aboutXMin: about {0} min
+aboutXS: about {0} s
+lessThanTenSeconds: less than 10 s
+videoSavedInXParts: Video saved to the vault, in {0} parts.
+thePhoneIsFullVideoKept: The phone's storage is full. The video ended here and is kept.
 movingTheVideoIntoTheVault: Moving the video into the vault…
+phoneIsHotX: The phone is getting hot. "{0}" would keep it cooler.
+phoneIsHot: The phone is getting hot.
+storageTooSlowX: The phone's storage was too slow: about {0} s of picture are missing.
+soundMissingX: About {0} s of the sound are missing.
+xOfSoundMissing: {0} s of sound missing
+photoSavedVideoGoesOn: Photo saved to the vault. The video goes on.
+photoNotTakenVideoGoesOn: The photo wasn't taken: {0}. The video goes on.
+rawPhotoMissing: The raw photo is missing: {0}
+storageFullNoPhoto: The storage is full, so no photo was taken. Delete something in the vault or on the phone first.
+storageFullNoPhotoVideoGoesOn: The storage is full, so no photo was taken. The video goes on.
+photoLostStorageFull: This photo is lost: the storage filled up before it could be kept. Delete something in the vault or on the phone before the next one.
+photoLost: This photo is lost: it couldn't be stored.
+xRecordingsWait: {0} recordings wait for room ({1})
+oneRecordingWaits: 1 recording waits for room ({0})
+makeRoom: Make room
+makeRoomWhy: What waits moves in by itself as soon as there is room.
+makeRoomPhone: What waits needs free storage on the phone: more storage pieces don't help.
+deleteSomething: Delete something
+deleteSomethingDetail: This vault's files, the largest first
+nothingToDelete: There is nothing in this vault.
+addStoragePieces: Add storage pieces
+addStoragePiecesDetail: Small apps the vault grows into
+tapOnThePicture: A tap on the picture
+startsAVideo: Starts a video
+takesAPhoto: Takes a photo
+onlyFocuses: Only focuses
+whileRecordingATapTakesAPhoto: While a video runs a tap takes a photo, if this phone can. It never stops the video.
+secondsBefore: The seconds before the tap
+secondsBeforeDetail: A video then begins 5 seconds before you started it, 2 at Best. For that the camera and the microphone run from the moment the camera opens, before you press anything, and the battery empties faster. Those seconds are only in memory, and thrown away unless you start a video. Photos are then as large as during a video, except with flash or a raw one.
+secondsBeforeOffHot: The seconds before the tap are off: the phone is too hot.
+secondsBeforeOffMemory: The seconds before the tap are off: the phone is short of memory.
+secondsBeforeOffMicrophone: The seconds before the tap are off while the capture keys record.
+secondsBeforeOffCamera: The seconds before the tap are off: the camera refused.
+recordingWithXBefore: Recording, with the {0} s before. Encrypted as it goes.
+xSBefore: {0} s before
+atOnce: Record as soon as the camera opens
+atOnceDetail: Begins once there is a picture and the microphone is allowed. A full vault doesn't stop it: the video is kept, encrypted, and moves in when there is room.
+atOnceNoMicrophone: Not recording: the microphone isn't allowed yet. Press Video, and Android asks.
+atOnceNoPicture: Not recording: the camera shows no picture yet. Press Video to try again.
+buzzesOfTheKeysWithSound: A tick for a photo, a short rattle if it failed, one buzz when a video starts, three ticks when sound starts, two buzzes when either stops.
+buzzesOfTheKeys: A tick for a photo, a short rattle if it failed, one buzz when a video starts, two when it stops.
+replaceWhenFull: When everything is full, replace the oldest
+replaceWhenFullDetail: Off, a recording ends when the storage is full. On, it goes on, and this vault's oldest recordings are deleted for it.
+replaceAsk: Replace the oldest when everything is full?
+replaceCaution: This can cost you recordings.
+replaceWhat: Once this vault and the phone are both full, every new recording deletes the oldest photos, videos and sound recordings made with this app, as many as it needs. They are not asked for one by one.
+replaceBackup: What the backup says it has in full goes first: it stays in the backup, and in the vault's list, but a video can't be played then until it is fetched back. The backup is only asked: what it holds is not read back and compared first, as "Free up space" does. What the backup doesn't have is gone for good.
+replaceSafe: Never deleted: favourites, notes, and files you imported. To keep a recording, make it a favourite.
+replaceNotWhile: Nothing is deleted while the vault is locked, nor for a video that began by itself.
+replaceLimits: It can't always keep a recording going: at the level Best, a video may still end when everything is full. A sound recording always ends then.
+replaceNoBackup: This vault has no backup. Set one up first, so that nothing is lost.
+replaceSetUpBackup: Set up the backup
+holdToTurnOn: Hold to turn on
+fullOldestAreReplaced: Full: the oldest recordings are being replaced.
+xLeftThenReplaced: Storage almost full: {0} left, then the oldest recordings are replaced.
+fullNextReplaces: Full: the next recording replaces the oldest.
+xOlderReplaced: {0} older recordings were replaced
+oneOlderReplaced: 1 older recording was replaced
+replacedShow: Show
+replacedSeen: Done, clear this list
+replacedGone: Gone for good
+replaceForWaiting: Replace the oldest?
+replaceForWaitingWhat: So that what waits can move in, these would be taken off this phone.
+replaceStays: Stays in the backup
+replaceNow: Hold to replace them
+makeRoomAnotherWay: Make room another way
+thereAsked: The backup says it has all of it (asked on {0}).
+thereSeen: In the backup when last seen on {0}.
+thereFailed: The backup did not hand it over whole on {0}.
+thereSmallCopy: This is a smaller copy.
+thereFetchToPlay: Not on this phone: it has to be fetched back before it can be played.
+thereFetchToOpen: Not on this phone: it has to be fetched back before it can be opened.
+thereNotHandedOver: The backup said it has all of this, but did not hand it over whole. The item stays in the list, and you can try again. Ask whoever runs the server: if they can't bring it back, it is lost.
+thereNotReached: It is not on this phone, and the backup could not be reached; try again with a connection.
+theBackupDidNotKeep: The backup server said it had all of {0} {1} that this phone gave up when everything was full, and then did not hand {2} over whole. {3} still in the vault's list, where you can try again. Ask whoever runs the server. Until you mark this as read, nothing more is given up on this server's word.
+buzzAtStartAndStop: Buzz when a video starts and stops
+dark: Dark
+darkRecording: Recording goes on. A tap brings the picture back. Android's green camera dot and the line at the bottom may stay visible.
+darkIdle: A tap brings the picture back. Android's green camera dot and the line at the bottom may stay visible.
+focusHeld: Focus held · let go
+xAMinute: {0} a minute
+xVideo: {0} video
+smootherMotion: smoother motion
+stereoSound: stereo sound
+photoWhileFilmingX: If you take a photo while filming: {0}
+noPhotosWhileFilming: No photos while filming
+lessProcessing: Less processing
+lessProcessingDetail: No noise reduction or sharpening
+rawPhotoToo: Raw photo too
+rawPhotoTooDetail: The sensor's own picture, about {0}. Not during a video.
+tenBitColour: 10 bit colour
+tenBitColourDetail: Finer, for High and Best. Not every player shows it right.
+flashForPhotos: Flash for photos
+flashForPhotosDetail: Off again whenever the camera opens. Not during a video.
+cameraQualityForKeysToo: The capture keys use the same quality.
 fromNowOnOnlyThisOrder: From now on only this order on the strip opens the lock screen; three taps on the title do nothing. If you forget the order, nothing can reset it, and this vault can no longer be opened on this phone. Only a backup, restored with your recovery code, would bring your files back.
 wayInToThisLockScreen: Way in to this lock screen
 exportNeedsTheFullSizeWhich: Export needs the full size, which is in the backup. Fetch it first?
@@ -397,3 +513,27 @@ soundUnreadable: This phone can't read the sound of this video. Nothing was save
 soundVideoDamaged: This video failed its integrity check: it was modified or damaged on disk. Its sound was not saved.
 soundPhoneFull: There is not enough free space on this phone. Nothing was saved.
 soundNotSavedX: The audio could not be saved ({0}).
+exportSeveralTitle: Export decrypted copies?
+exportSeveralWhatXX: Unencrypted copies of {0} ({1}) will be saved in a folder you choose next, each exactly as it is stored here, with the date, place and phone it may name.\n\nThey stay there until you delete them, and anyone who gets the phone, or connects it to a computer, can read them. The vault keeps a list of what you exported (Settings, What I exported), where you can delete the copies later.
+exportSeveralNone: The full size of what you selected is only in the backup.
+exportSeveralNotesX: Notes are not files and are left out: {0}.
+exportSeveralFetchX: Fetch {0} from the backup first
+exportSeveralFetchDetail: Their full size is only there. Off: they are left out.
+exportSeveralAtXX: Exporting {0} of {1}
+exportSeveralChecking: Reading the copy back…
+exportSeveralDone: Export
+exportSeveralAllX: {0} exported. Each copy was read back and is the same as in the vault. Settings, What I exported, lists them.
+exportSeveralSomeXX: {0} of {1} exported. Each of those was read back and is the same as in the vault. Settings, What I exported, lists them.
+exportSeveralZero: Nothing was exported.
+exportSeveralNotX: Nothing was exported: {0}
+exportWhyDiffers: The copy was not the same as in the vault.
+exportWhyStopped: Stopped.
+exportWhyNotHere: Its full size is not on this phone.
+exportWhyNotFetched: Its full size could not be fetched from the backup.
+exportWhyDamaged: What the vault holds of it is damaged.
+exportWhyNoRoom: There is no room left there.
+exportWhyLeft: An incomplete copy could not be deleted. It is still in the folder, and listed under What I exported.
+selectForExport: Select
+exportSelected: Export the selected
+askForThePinWhenExporting: Ask for the PIN when exporting
+askForThePinWhenExportingDetail: Before a file, or several, are saved outside the vault. Moving the whole vault out always asks; "Copy to phone" in a note never does.

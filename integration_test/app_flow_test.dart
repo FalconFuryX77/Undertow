@@ -280,6 +280,9 @@ void main() {
       FocusManager.instance.primaryFocus?.unfocus();
       await settle(t, 800);
       await scrollToAndTap(t, find.text('Connect'));
+      // Asked for once in this visit to Settings: not for the switch, nor
+      // for starting over, below.
+      await confirmPin(t, realPin);
       // The code is shown and confirmed before the account is created.
       await waitFor(t, find.byKey(const Key('recovery-code')));
       final code = t.widget<HiddenCode>(find.byKey(const Key('recovery-code'))).code;

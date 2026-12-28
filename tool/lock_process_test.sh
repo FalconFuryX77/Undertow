@@ -25,7 +25,8 @@ set -uo pipefail
 DEVICE="${1:?device id}"
 ADB="${ADB:-adb}"
 PKG="${PKG:-com.videotrimmer.local}"
-ACT="$PKG/com.videotrimmer.local.MainActivity"
+# As its icon opens it: how the app comes back after a lock depends on that.
+ICON="-a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/com.videotrimmer.local.Pictures"
 APK="build/app/outputs/flutter-apk/app-debug.apk"
 SHOTS="build/tmp/lock_process"
 FAIL=0
@@ -95,7 +96,7 @@ grant_media "$ADB" "$DEVICE" "$PKG"
 mkdir -p "$SHOTS"
 sh input keyevent KEYCODE_WAKEUP >/dev/null; sh wm dismiss-keyguard >/dev/null 2>&1 || true
 "$ADB" -s "$DEVICE" logcat -c; "$ADB" -s "$DEVICE" logcat -b crash -c 2>/dev/null || true
-sh am start -n "$ACT" >/dev/null
+sh am start $ICON >/dev/null
 
 # ─── Phase 0: lock button ────────────────────────────────────────────
 l="$(wait_line "phase0 unlocked" 180)" || { fails_in_log; bad "phase 0 never reached an open vault"; exit 1; }
@@ -129,7 +130,7 @@ sleep 3
 [ "$(media_pid)" = "$MEDIA" ] || bad "Home: the recorder's process changed"
 recorder_up || bad "Home: the recorder stopped"
 no_dialogs "Home"
-sh am start -n "$ACT" >/dev/null
+sh am start $ICON >/dev/null
 l="$(wait_line "phase2 cover" 60)" || bad "Home: the app did not open at the cover again"
 say "Home: reopened at the cover ($l)"
 "$ADB" -s "$DEVICE" exec-out screencap -p > "$SHOTS/after_home.png" 2>/dev/null || true

@@ -35,6 +35,10 @@ class AuthService {
     : _storage = storage ?? const FlutterSecureStorage();
 
   // ─── Lockout Persistence ────────────────────────────────
+  //
+  // A wrong PIN is counted, and a lockout set, once that is on disk
+  // ([SecurityChannelService.settingsOnDisk]): the process may end right
+  // after, and nobody is to learn that a PIN was wrong before it counts.
 
   Future<void> setLockoutEndTime(DateTime endTime) async {
     await _storage.write(key: _lockoutEndKey, value: endTime.toIso8601String());
@@ -48,6 +52,7 @@ class AuthService {
         value: jsonEncode({'boot': clock.boot, 'end': clock.elapsed + dur, 'dur': dur}),
       );
     }
+    await SecurityChannelService.settingsOnDisk();
   }
 
   Future<DateTime?> getLockoutEndTime() async {
@@ -180,6 +185,7 @@ class AuthService {
       final clock = await _bootClock();
       if (clock != null) await _anchorFailureWindow(clock);
     }
+    await SecurityChannelService.settingsOnDisk();
   }
 
   // ─── Settings Persistence ───────────────────────────────

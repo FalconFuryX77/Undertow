@@ -56,6 +56,9 @@ class EraserTest {
         val receipts = mutableListOf<ByteArray>()
         val atSigning = mutableListOf<String>()
         val log = mutableListOf<String>()
+
+        /** What each "begins" found ([look]). */
+        val begun = mutableListOf<String>()
         var failKeysOnce = false
         val original = ByteArray(3 * 1024 * 1024 + 123) { (it * 7).toByte() }
         val outside = File(root, "outside.txt").apply { writeText("not the app's") }
@@ -89,6 +92,19 @@ class EraserTest {
                 Files.createSymbolicLink(File(cache, "link").toPath(), outside.toPath())
             } catch (_: Exception) {
             }
+        }
+
+        /** How far the erase has come: the last step done, what was asked of Android, and what is left. */
+        fun look(): String {
+            val flag = File(noBackup, Eraser.FLAG)
+            val container = File(files, Eraser.CONTAINER)
+            val whole = container.exists() && container.readBytes().contentEquals(original)
+            return "step=${if (flag.exists()) flag.readText() else "none"} asked=$log container=$whole " +
+                "files=${File(noBackup, "rc/s").exists()},${File(cache, "file_picker/secret.jpg").exists()}"
+        }
+
+        override fun begins() {
+            begun += look()
         }
 
         override fun stopOtherProcesses() {
@@ -293,6 +309,60 @@ class EraserTest {
         assertFalse("never two at once", overlapped)
         p.checkErased()
         p.root.deleteRecursively()
+    }
+
+    // ── The upload queue hears of an erase (Outbox.eraseBegins) ──
+
+    private val untouched = "step=none asked=[] container=true files=true,true"
+
+    @Test
+    fun theQueueHearsOfAnEraseBeforeItsFirstStep() {
+        val ways = listOf<Pair<String, (Phone) -> Unit>>(
+            "run" to { Eraser(it).run() },
+            "runThroughKeys" to { Eraser(it).runThroughKeys() },
+            "startOrder" to { Eraser.startOrder(it, pending()) },
+        )
+        for ((way, erase) in ways) {
+            val p = Phone()
+            erase(p)
+            assertEquals(way, listOf(untouched), p.begun)
+            p.root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theQueueHearsOfAnInterruptedEraseBeforeItGoesOn() {
+        val ways = listOf<Pair<String, (Phone) -> Unit>>(
+            "run" to { Eraser(it).run() },
+            "resumeAtStart" to { Eraser.resumeAtStart(it) { rest -> rest.run() } },
+        )
+        for ((way, goOn) in ways) {
+            for (stop in Eraser.Step.values().filter { it != Eraser.Step.DONE }) {
+                val p = Phone()
+                try {
+                    Eraser(p) { if (it == stop) throw Interrupted() }.run()
+                } catch (_: Interrupted) {
+                }
+                val left = p.look()
+                goOn(p)
+                assertEquals("$way after $stop", listOf(untouched, left), p.begun.take(2))
+                p.checkErased()
+                p.root.deleteRecursively()
+            }
+        }
+    }
+
+    private fun source(name: String) =
+        listOf("src/main/kotlin", "app/src/main/kotlin", "android/app/src/main/kotlin")
+            .map { File(it, "com/videotrimmer/local/$name") }.first { it.exists() }.readText().replace("\r", "")
+
+    /** [Eraser.OnPhone] needs an Android phone, so that it tells the queue is read in the code. */
+    @Test
+    fun onThePhoneItIsTheQueueThatHears() {
+        val told = Regex("""(?m)^ +override fun begins\(\) = Outbox\.eraseBegins\(\)$""")
+        assertTrue(told.containsMatchIn(source("Eraser.kt").substringAfter("\n    class OnPhone(")))
+        val counted = Regex("""(?m)^ +fun eraseBegins\(\) = calls\.countStop\(\)$""")
+        assertTrue(counted.containsMatchIn(source("Outbox.kt")))
     }
 
     // ── The receipt (Stage 4d part 2) ──
